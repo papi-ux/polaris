@@ -50,6 +50,7 @@ namespace game_library {
       return {};
     }
 
+#ifdef POLARIS_TESTS
     std::string trim_copy(std::string_view text) {
       auto begin = text.begin();
       auto end = text.end();
@@ -64,7 +65,6 @@ namespace game_library {
       return std::string(begin, end);
     }
 
-#ifdef POLARIS_TESTS
     std::string strip_inline_comment(std::string_view value) {
       char quote = '\0';
       bool seen_non_space = false;
@@ -197,6 +197,7 @@ namespace game_library {
     constexpr std::string_view heroic_flatpak_app_id = "com.heroicgameslauncher.hgl";
     constexpr std::string_view lutris_flatpak_app_id = "net.lutris.Lutris";
 
+#if defined(POLARIS_TESTS) && defined(__linux__)
     /**
      * @brief Whether PATH holds an executable by this name.
      *
@@ -204,10 +205,6 @@ namespace game_library {
      * spawning keeps the scan from paying for a shell that can only fail.
      */
     bool binary_on_path(std::string_view name) {
-    #if defined(_WIN32)
-      (void) name;
-      return false;
-    #else
       const char *path_env = std::getenv("PATH");
       if (!path_env || !*path_env) {
         return false;
@@ -229,8 +226,8 @@ namespace game_library {
         }
         remaining.remove_prefix(separator + 1);
       }
-    #endif
     }
+#endif
 
 #ifdef POLARIS_TESTS
     struct heroic_config_root_t {
