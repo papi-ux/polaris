@@ -1,4 +1,4 @@
-import { judgedVideoFrameLoss } from './diagnostics-export.js'
+import { judgedVideoFrameLoss } from './session-evidence.js'
 
 export function metricNumber(value) {
   const parsed = Number(value)
@@ -57,7 +57,7 @@ export function buildLiveSummary({ stats = {}, qualityGrade = 'F', qualityScore 
 
   return {
     quality: `${qualityGrade} · ${qualityScore}`,
-    qualityDetail: qualityScore >= 90 ? 'Locked in' : qualityScore >= 75 ? 'Playable' : 'Needs tuning',
+    qualityDetail: qualityScore >= 90 ? 'Locked In' : qualityScore >= 75 ? 'Playable' : 'Needs tuning',
     qualityTone: gradeTone,
     latency: formatLiveNumber(latency, 0, ' ms'),
     latencyTone: Number.isFinite(latency)

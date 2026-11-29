@@ -6,6 +6,7 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include "play_history.h"
 #include "generated/polaris_v1_contract.h"
 #ifdef __linux__
   #include "platform/linux/process_environment.h"
@@ -87,6 +88,12 @@
 #include "nvhttp.h"
 #include "beat_times.h"
 #include "game_library_scanner.h"
+#include "library_catalog_host.h"
+#include "library_catalog_poster_response.h"
+#ifdef __linux__
+  #include "moonlight_poster.h"
+#endif
+#include "library_catalog_artwork.h"
 #include "platform/common.h"
 #ifdef POLARIS_BUILD_PYROWAVE
   #include "platform/linux/pyrowave_encode.h"
@@ -268,20 +275,6 @@ namespace nvhttp {
       return cache;
     }
 
-    nlohmann::json current_artwork_manifest_unlocked(const std::filesystem::path &appdata, std::string_view uuid) {
-      auto manifest = game_artwork::current_manifest(appdata, uuid);
-      if (const auto metadata = game_artwork::load_artwork_override(appdata, uuid)) {
-        manifest = game_artwork::decorate_manifest_with_artwork_override(std::move(manifest), *metadata);
-      }
-      return manifest;
-    }
-
-    nlohmann::json current_artwork_manifest(const std::filesystem::path &appdata, std::string_view uuid) {
-      if (!game_artwork::recover_interrupted_artwork_override(appdata, uuid)) return nullptr;
-      auto lock = game_artwork::acquire_artwork_override_read_lock();
-      return current_artwork_manifest_unlocked(appdata, uuid);
-    }
-
     struct artwork_staging_root_t {
       explicit artwork_staging_root_t(std::filesystem::path value): path(std::move(value)) {}
       artwork_staging_root_t(const artwork_staging_root_t &) = delete;
@@ -370,10 +363,14 @@ namespace nvhttp {
 
         const auto result = curl_easy_perform(curl);
         long status_code = 0;
+        curl_off_t retry_after = 0;
         char *effective_url = nullptr;
         if (result == CURLE_OK) {
           curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
           curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective_url);
+#if LIBCURL_VERSION_NUM >= 0x074200
+          curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &retry_after);
+#endif
         }
         const std::string final_url = effective_url == nullptr ? request.url : std::string(effective_url);
         curl_slist_free_all(headers);
@@ -388,6 +385,7 @@ namespace nvhttp {
           static_cast<unsigned int>(status_code),
           std::move(body.bytes),
           final_url,
+          static_cast<std::int64_t>(retry_after),
         };
       };
     }
@@ -3537,13 +3535,7 @@ namespace nvhttp {
       // lookup_for_identity for why a fallback would undo the correction.
       const auto estimate = beat_times::lookup_for_identity(data, curated, app.steam_appid, app.name);
 
-      if (!estimate) {
-        // Ask about it once, in the background. This request is already being answered
-        // and nineteen games would be nineteen round trips; the next one serves it. The
-        // id still travels, so the answer replaces the wrong entry instead of joining it.
-        beat_times::request_lookup(app.steam_appid, curated.empty() ? app.name : curated);
-        return std::nullopt;
-      }
+      if (!estimate) return std::nullopt;
 
       nlohmann::json beat;
       beat["matched_name"] = estimate->matched_name;
@@ -3563,35 +3555,6 @@ namespace nvhttp {
         beat["url"] = estimate->url;
       }
       return beat;
-    }
-
-    /**
-     * @brief How long the owning launcher says this game has been played.
-     *
-     * Nothing when no launcher owns the answer, rather than zero. A game nobody has
-     * played and a game nothing can speak for are different things: one should read
-     * "Not started", the other should draw no gauge at all, and a zero cannot say which.
-     *
-     * Steam only for now. Lutris reports the same figure in the listing the scanner
-     * already reads, but reaching it means spawning the lutris CLI, which does not belong
-     * in the path that answers a library request.
-     */
-    std::optional<nlohmann::json> play_time_for_app(const proc::ctx_t &app) {
-      if (app.steam_appid.empty()) {
-        return std::nullopt;
-      }
-
-      const auto snapshot = game_library::steam_playtime_snapshot();
-      const auto found = snapshot.by_app_id.find(app.steam_appid);
-      if (found == snapshot.by_app_id.end()) {
-        return std::nullopt;
-      }
-
-      return nlohmann::json {
-        {"seconds", found->second.minutes * 60},  // normalised, so Lutris seconds can join later
-        {"source", "steam"},
-        {"read_at", snapshot.read_at},
-      };
     }
 
     nlohmann::json launch_mode_contract_for_app(const proc::ctx_t &app) {
@@ -3657,25 +3620,6 @@ namespace nvhttp {
       return contract;
     }
 
-    std::optional<double> refresh_rate_hz_value(const display_device::FloatingPoint &value) {
-      return std::visit(
-        [](const auto &refresh_rate) -> std::optional<double> {
-          using value_t = std::decay_t<decltype(refresh_rate)>;
-          if constexpr (std::is_same_v<value_t, display_device::Rational>) {
-            if (refresh_rate.m_denominator == 0) {
-              return std::nullopt;
-            }
-
-            return static_cast<double>(refresh_rate.m_numerator) /
-                   static_cast<double>(refresh_rate.m_denominator);
-          } else {
-            return refresh_rate;
-          }
-        },
-        value
-      );
-    }
-
     // The active display's mode, preferring the configured output, then the
     // primary display, then any active one. Unlike the launch-rate hint this
     // wants the panel a session would actually cover, so the first matching
@@ -3690,7 +3634,7 @@ namespace nvhttp {
           continue;
         }
 
-        const auto refresh_rate_hz = refresh_rate_hz_value(device.m_info->m_refresh_rate);
+        const auto refresh_rate_hz = display_device::refresh_rate_hz(device.m_info->m_refresh_rate);
         if (!refresh_rate_hz || *refresh_rate_hz <= 0 ||
             device.m_info->m_resolution.m_width == 0 || device.m_info->m_resolution.m_height == 0) {
           continue;
@@ -3799,92 +3743,22 @@ namespace nvhttp {
       return planner;
     }
 
-    fs::path legacy_covers_directory() {
-      const auto configured_parent = fs::path(config::sunshine.config_file).parent_path();
-      return (configured_parent.empty() ? platf::appdata() : configured_parent) / "covers";
-    }
-
-    fs::path configured_artwork_image(const proc::ctx_t &app) {
-      const fs::path configured = app.image_path;
-      if (configured.empty() || configured.is_absolute()) {
-        return configured;
-      }
-
-      // A relative name is a bundled image: a runtime-injected entry's, or a launcher's such as
-      // lutris.png and heroic.png. Artwork resolution must use the same validated path as the
-      // legacy cover endpoint; read against the working directory the name found nothing, so a
-      // launcher had no poster in Nova and a title such as "Virtual Display" fell through to a
-      // coincidental SteamGridDB game match.
-      const auto validated = proc::validate_app_image_path(app.image_path);
-      if (proc::uses_bundled_utility_artwork(app)) {
-        return validated;
-      }
-      // Validation answers with the generic box art for a name it cannot find. For anything but
-      // a utility entry that is no poster: as a local image it would outrank real artwork.
-      return validated == proc::validate_app_image_path({}) ? configured : fs::path {validated};
-    }
-
-    std::vector<game_artwork::local_candidate_t> local_artwork_candidates(const proc::ctx_t &app) {
-      const auto candidate = game_artwork::select_legacy_poster(
-        legacy_covers_directory(),
-        app.uuid,
-        app.steam_appid,
-        configured_artwork_image(app)
-      );
-      if (!candidate) {
-        return {};
-      }
-      return {*candidate};
-    }
-
-    void promote_local_artwork_poster(const proc::ctx_t &app) {
-      const auto appdata = platf::appdata();
-      const auto candidates = local_artwork_candidates(app);
-      const bool bundled_utility = proc::uses_bundled_utility_artwork(app);
-      // An entry whose image was cleared stops showing the copy of the old one.
-      (void) game_artwork::retire_orphaned_local_poster(appdata, app.uuid, candidates);
-      bool candidate_already_cached = false;
-      if (bundled_utility && !candidates.empty()) {
-        const auto cached_before = game_artwork::scan_cached_assets(appdata, app.uuid);
-        candidate_already_cached = std::any_of(
-          cached_before.begin(), cached_before.end(), [&](const auto &asset) {
-            return asset.kind == game_artwork::kind_e::poster &&
-                   asset.source == candidates.front().source;
-          });
-      }
-      // A changed image replaces its copy, so a second cover pick reaches Nova.
-      if (!candidates.empty() &&
-          ((bundled_utility && !candidate_already_cached) ||
-           game_artwork::local_poster_needs_copy(appdata, app.uuid, candidates.front()))) {
-        (void) game_artwork::cache_local_poster(appdata, app.uuid, candidates.front());
-      }
-      if (bundled_utility) {
-        // Old builds searched utility and desktop titles as if they were games (Virtual
-        // Display -> Virtual Boy: Wario Land, Low Res Desktop -> Low Magic Age). Retire only that
-        // automatic cache, whether or not the bundled image could be copied as the local poster:
-        // no game's artwork belongs on these entries. An explicit Artwork Studio override remains
-        // authoritative and can still be cleared back to the bundled image.
-        (void) game_artwork::remove_cached_source_assets(
-          appdata, app.uuid, game_artwork::source_e::steamgriddb);
-      }
-    }
-
     // The manifest Nova reads for an entry. A utility or desktop entry never advertises an
     // automatic SteamGridDB match, even one whose file outlived its removal, so a stale file
     // cannot stand in for the entry's own image.
-    nlohmann::json artwork_manifest_for(const std::filesystem::path &appdata, const proc::ctx_t &app) {
-      if (!proc::uses_bundled_utility_artwork(app)) return current_artwork_manifest(appdata, app.uuid);
+    nlohmann::json artwork_manifest_for(const std::filesystem::path &appdata, const proc::ctx_t &app,
+        std::shared_ptr<const library_catalog::state> catalog = library_catalog::host()->snapshot()) {
       if (!game_artwork::recover_interrupted_artwork_override(appdata, app.uuid)) return nullptr;
       auto lock = game_artwork::acquire_artwork_override_read_lock();
-      auto assets = game_artwork::scan_cached_assets(appdata, app.uuid);
-      std::erase_if(assets, [](const game_artwork::asset_t &asset) {
-        return asset.source == game_artwork::source_e::steamgriddb;
-      });
-      auto manifest = game_artwork::make_manifest(app.uuid, assets);
-      if (const auto metadata = game_artwork::load_artwork_override(appdata, app.uuid)) {
-        manifest = game_artwork::decorate_manifest_with_artwork_override(std::move(manifest), *metadata);
+      try {
+        const auto posters = library_catalog::local_artwork_candidates(app, appdata);
+        return library_catalog::read_media(appdata, *catalog, app.uuid, app.name,
+                                          proc::uses_bundled_utility_artwork(app), posters, {},
+                                          proc::artwork_launcher_record(app)).manifest;
+      } catch (const std::exception &e) {
+        BOOST_LOG(debug) << "Could not read artwork for " << app.uuid << ": " << e.what();
+        return nullptr;
       }
-      return manifest;
     }
   }  // namespace
 
@@ -5233,6 +5107,12 @@ namespace nvhttp {
 
   static_assert(client_launch_key_bytes == crypto::cipher::key_size);
 
+  static void bind_play_history(rtsp_stream::launch_session_t &session, const proc::ctx_t &app) {
+    if (!session.watch_only && !session.input_only && proc::records_play_history(app)) {
+      session.history_game_uuid = app.uuid;
+    }
+  }
+
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, bool input_only, const args_t &args, const crypto::named_cert_t* named_cert_p, bool profile_worker,
                                                                   const proc::ctx_t *topology_app,
                                                                   vrr_policy::admission_e vrr_admission) {
@@ -6267,29 +6147,9 @@ namespace nvhttp {
     const auto target = profile_artwork_target(candidate, identity);
     auto reject = [] { return profile_api_response_t{404, {{"status", false}}}; };
     if (!target) return reject();
-    const auto cache = appdata / "spaces-library-artwork";
-    const auto cache_id = profile_artwork_cache_id(*target);
-    if (!cache_id) return reject();
-    auto plan = game_artwork::providers::plan_steam_library_assets(*target, transport);
-    nlohmann::json requested = nlohmann::json::array();
-    std::erase_if(plan, [&](const auto &item) {
-      if (!item.kind || game_artwork::find_cached_asset(cache, *cache_id, *item.kind)) return true;
-      const auto kind = std::string(game_artwork::kind_name(*item.kind));
-      if (std::find(requested.begin(), requested.end(), kind) == requested.end()) requested.push_back(kind);
-      return false;
-    });
-    // The existing bounded executor preserves valid bytes on partial provider failures.
-    (void) game_artwork::providers::execute_download_plan(cache, *cache_id, plan, transport);
-    if (profile_artwork_target(candidate, identity) != target) return reject();
-    auto manifest = profile_artwork_manifest(appdata, identity, *target);
-    nlohmann::json remaining = nlohmann::json::array();
-    for (const auto &kind : requested) {
-      if (!manifest["assets"].contains(kind.get<std::string>())) remaining.push_back(kind);
-    }
-    manifest["resolution"] = {
-      {"status", requested.empty() ? "healthy" : remaining.empty() ? "updated" : "partial_failure"},
-      {"requested_kinds", requested}, {"remaining_kinds", remaining},
-    };
+    auto manifest = profile_artwork_manifest(appdata,identity,*target);
+    manifest["resolution"] = {{"status","healthy"},{"requested_kinds",nlohmann::json::array()},
+                              {"remaining_kinds",nlohmann::json::array()}};
     return {200, std::move(manifest)};
   }
 
@@ -8041,20 +7901,21 @@ namespace nvhttp {
     // Keep an owned copy alive through parsing; the running generation's frozen entry wins over
     // a catalogue edit when this is the same-app resume door.
     std::optional<proc::ctx_t> topology_app;
-#ifdef __linux__
     if (!is_input_only) {
       if (current_appid > 0 && (appid == current_appid ||
           (!appuuid_str.empty() && appuuid_str == current_app_uuid))) {
         topology_app = proc::proc.running_app_context();
-      } else {
-        const auto &apps = proc::proc.get_apps();
+      }
+#ifdef __linux__
+      else {
+        const auto apps = proc::proc.get_apps();
         const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &candidate) {
           return candidate.id == appid_str || candidate.uuid == appuuid_str;
         });
         if (app != apps.end()) topology_app = *app;
       }
-    }
 #endif
+    }
     auto launch_session = make_launch_session(launch_host_audio, is_input_only, args, named_cert_p.get(),
       false, topology_app ? &*topology_app : nullptr);
     if (!launch_session) {
@@ -8154,6 +8015,7 @@ namespace nvhttp {
       }
     } else if (appid > 0 || !appuuid_str.empty()) {
       if (appid == current_appid || (!appuuid_str.empty() && appuuid_str == current_app_uuid)) {
+        if (topology_app) bind_play_history(*launch_session, *topology_app);
         // We're basically resuming the same app
 
         BOOST_LOG(debug) << "Resuming app [" << proc::proc.get_last_run_app_name() << "] from launch app path...";
@@ -8358,6 +8220,7 @@ namespace nvhttp {
           }
         } catch (...) {}
 
+        bind_play_history(*launch_session, admitted_app);
         auto err = proc::proc.execute_and_raise(admitted_app, launch_session, [&]() {
           return publish_authorized_launch(named_cert_p, perm, [&]() {
             return proc::proc.raise_session_for_admitted_launch(launch_session);
@@ -8518,10 +8381,7 @@ namespace nvhttp {
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       resume_host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
-    std::optional<proc::ctx_t> topology_app;
-#ifdef __linux__
-    topology_app = proc::proc.running_app_context();
-#endif
+    const auto topology_app = proc::proc.running_app_context();
     auto launch_session = make_launch_session(resume_host_audio, false, args, named_cert_p.get(),
       false, topology_app ? &*topology_app : nullptr, vrr_policy::admission_e::resume);
     if (!launch_session) {
@@ -8530,6 +8390,7 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "A resume parameter is malformed");
       return;
     }
+    if (topology_app) bind_play_history(*launch_session, *topology_app);
     launch_session->lifecycle_generation = *launch_generation;
     const bool watch_only = launch_session->watch_only;
 
@@ -9010,23 +8871,112 @@ namespace nvhttp {
       return;
     }
 
-    auto status_guard = proc::proc.try_session_status_guard();
-    if (!status_guard.owns_snapshot()) {
-      fg.disable();
-      response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
-      response->close_connection_after_response = true;
+    const auto catalog = library_catalog::host()->snapshot();
+    std::optional<proc::ctx_t> app;
+    {
+      auto status_guard = proc::proc.try_session_status_guard();
+      if (!status_guard.owns_snapshot()) {
+        fg.disable();
+        response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
+        response->close_connection_after_response = true;
+        return;
+      }
+      // A Space profile has its own one-entry /applist and no access to desktop posters.
+#ifdef __linux__
+      if (!multiseat::profile_service_for(named_cert_p->uuid))
+#endif
+      {
+        const auto args = request->parse_query_string();
+        app = proc::proc.published_app_for_asset(get_arg(args, "appid", ""), *catalog);
+      }
+    }
+
+    SimpleWeb::CaseInsensitiveMultimap headers {{"X-Content-Type-Options", "nosniff"}};
+    if (!app || !game_artwork::is_valid_uuid(app->uuid)) {
+      // An older published row can have a configured image without UUID media.
+      // Unknown, hidden and Space-only IDs retain the neutral legacy response.
+      const auto path = proc::validate_app_image_path(app ? app->image_path : std::string {});
+      std::ifstream box(path, std::ios::binary);
+      headers.emplace("Content-Type", game_artwork::image_mime_type(path).value_or("image/png"));
+      headers.emplace("Cache-Control", "private, no-cache");
+      response->write(SimpleWeb::StatusCode::success_ok, box, headers);
+    } else {
+      const auto appdata = platf::appdata();
+      if (!game_artwork::recover_interrupted_artwork_override(appdata, app->uuid)) return;
+      library_catalog::write_current_poster(response, request, appdata, *catalog, *app, std::move(headers), [&] {
+#ifdef __linux__
+        return moonlight_poster::title_png(app->name, proc::resolve_bundled_asset("moonlight-polaris-mark.png"),
+                                           proc::resolve_bundled_asset(moonlight_poster::font_asset));
+#else
+        return library_catalog::read_bytes(proc::validate_app_image_path({}), game_artwork::maximum_asset_bytes);
+#endif
+      });
+    }
+    fg.disable();
+    response->close_connection_after_response = true;
+  }
+
+  void paired_game_cover(resp_https_t response, req_https_t request, const fs::path &appdata) {
+    print_req<PolarisHTTPS>(request);
+    const auto client = get_verified_cert(request);
+    if (!client) {
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
       return;
     }
-    auto args = request->parse_query_string();
-    auto app_image = proc::proc.get_app_image(util::from_view(get_arg(args, "appid")));
+    if (!(client->perm & PERM::list)) {
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+#ifdef __linux__
+    // Desktop games advertise this URL even when listed from a desktop-enabled Space.
+    // Games published by a Space have a separate, scoped space-artwork URL.
+    if (const auto space = multiseat::profile_service_for(client->uuid);
+        space && !space->client_spaces(client->uuid).desktop_allowed) {
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+#endif
+    const auto uuid = request->path_match[1].str();
+    const auto catalog = library_catalog::host()->snapshot();
+    const auto apps = proc::proc.get_apps(*catalog);
+    const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &entry) {
+      return boost::iequals(entry.uuid, uuid);
+    });
+    if (app == apps.end()) {
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
+    SimpleWeb::CaseInsensitiveMultimap headers {{"X-Content-Type-Options", "nosniff"}};
+    if (!game_artwork::is_valid_uuid(app->uuid)) {
+      // Older published rows without a media UUID can still have a configured picture.
+      const auto path = proc::validate_app_image_path(app->image_path);
+      std::ifstream input(path, std::ios::binary);
+      const auto mime = game_artwork::image_mime_type(path);
+      if (!input || !mime) {
+        response->write(SimpleWeb::StatusCode::client_error_not_found);
+        return;
+      }
+      headers.emplace("Content-Type", *mime);
+      headers.emplace("Cache-Control", "private, no-cache");
+      response->write(SimpleWeb::StatusCode::success_ok, input, headers);
+      return;
+    }
+    if (!game_artwork::recover_interrupted_artwork_override(appdata, app->uuid)) {
+      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+      return;
+    }
+    // This compatibility URL keeps the stock box for a missing or cleared role.
+    // The manifest and /artwork/poster continue to describe the actual role.
+    library_catalog::write_current_poster(response, request, appdata, *catalog, *app, std::move(headers), [] {
+      return library_catalog::read_bytes(proc::validate_app_image_path({}), game_artwork::maximum_asset_bytes);
+    });
+  }
 
-    fg.disable();
-
-    std::ifstream in(app_image, std::ios::binary);
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "image/png");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
-    response->close_connection_after_response = true;
+  void register_paired_game_cover(https_server_t &server, fs::path appdata) {
+    server.resource["^/polaris/v1/games/([^/]+)/cover$"]["GET"] =
+      [appdata = std::move(appdata)](resp_https_t response, req_https_t request) {
+        paired_game_cover(std::move(response), std::move(request), appdata);
+      };
   }
 
   void getClipboard(resp_https_t response, req_https_t request) {
@@ -9312,16 +9262,12 @@ namespace nvhttp {
       features["adaptive_bitrate_control"] = true;
       features["game_library"] = true;
       features["library_emulators_v1"] = true;
-      // Declared so a client can light up the UI conditionally instead of
-      // guessing from the presence of a field. Both landed in v1.3.5 and are
-      // served on the game object as `play_time` and `beat_time`.
+      // Polaris records streamed time on this host by saved game UUID.
       features["library_playtime_v1"] = true;
-      // The estimate itself comes from the bundled dataset and is always
-      // served; `beat_times_lookup` only decides whether unknown titles are
-      // resolved over the network, so it is reported separately rather than
-      // making the feature look absent.
+      // The library serves known completion estimates from the local dataset.
+      // Listing an unknown title does not request an online lookup.
       features["library_beat_times_v1"] = true;
-      features["library_beat_times_lookup"] = config::sunshine.beat_times_lookup;
+      features["library_beat_times_lookup"] = false;
       // Served per game as `display_planner`, computed from the host's
       // fallback display mode. Announced so a client can build its resolution
       // UI against the capability rather than sniffing the first game object.
@@ -10487,6 +10433,10 @@ namespace nvhttp {
         return;
       }
 #endif
+      if (!(client->perm & PERM::list)) {
+        response->write(SimpleWeb::StatusCode::client_error_forbidden);
+        return;
+      }
       const auto advertised_codec_support = advertised_codec_support_for_http(true);
       // Per-host, not per-game: every game plans from the same host display,
       // so the planner is computed once and attached to each game unchanged.
@@ -10504,14 +10454,10 @@ namespace nvhttp {
         else if (key == "offset") try { offset = std::stoi(val); } catch (...) {}
       }
 
-      auto apps = proc::proc.get_apps();
-      // Read once for the whole listing; the snapshot refreshes current Heroic settings
-      // without rewriting apps.json or requiring existing imports to be imported again.
-      const auto has_heroic_games = std::any_of(apps.begin(), apps.end(), [](const auto &app) {
-        return boost::iequals(app.source, "heroic") && !app.heroic_app_name.empty();
-      });
-      const auto heroic_runtimes = has_heroic_games ? game_library::heroic_runtime_snapshot() :
-                                                    game_library::heroic_runtime_snapshot_t {};
+      const auto catalog = library_catalog::host()->snapshot();
+      auto apps = proc::proc.get_apps(*catalog);
+      const game_library::heroic_runtime_snapshot_t heroic_runtimes;
+      const auto history = play_history::host().snapshot();
       nlohmann::json games = nlohmann::json::array();
 
       // The library's desktop tile is the entry named Desktop. The Low Res Desktop sample that
@@ -10529,12 +10475,7 @@ namespace nvhttp {
       const bool desktop_offers_its_own_screen =
         library_desktop_offers_own_screen(apps, settings_metadata::host_virtual_display_available());
 
-      // Read once for the whole library, because the file holds every app Steam knows.
-      std::set<std::string> steam_appids;
-      for (const auto &app : apps) {
-        if (!app.steam_appid.empty()) steam_appids.insert(app.steam_appid);
-      }
-      const auto steam_launch_options = game_library::steam_launch_option_counts(steam_appids);
+      const std::map<std::string, int> steam_launch_options;
 
       int idx = 0;
       for (auto &app : apps) {
@@ -10575,13 +10516,21 @@ namespace nvhttp {
         game[v1::game::installed] = true;
         game[v1::game::hdr_supported] = advertised_codec_support.hevc_mode == 3;
         game[v1::game::cover_url] = "/polaris/v1/games/" + app.uuid + "/cover";
-        promote_local_artwork_poster(app);
-        game[v1::game::artwork] = artwork_manifest_for(platf::appdata(), app);
+        library_catalog::promote_local_artwork_poster(app, platf::appdata());
+        auto artwork = artwork_manifest_for(platf::appdata(), app, catalog);
+        // The legacy cover route can serve box.png even when this game has no poster.
+        if (!artwork.is_null()) game[v1::game::poster_available] = artwork.at("assets").contains("poster");
+        game[v1::game::artwork] = std::move(artwork);
         game[v1::game::last_launched] = app.last_launched;
-        game.update(proc::launcher_metadata_for_app(app, heroic_runtimes));
-        if (const auto play_time = play_time_for_app(app)) {
-          game[v1::game::play_time] = *play_time;
+        if (history) {
+          const auto played = history->find(app.uuid);
+          if (played != history->end() && played->second.milliseconds >= 1000) {
+            game[v1::game::play_time] = {{"seconds", played->second.milliseconds / 1000},
+              {"source", "polaris"}, {"read_at", played->second.last_streamed}};
+          }
         }
+        game.update(proc::launcher_metadata_for_app(app, heroic_runtimes));
+
         // Only one particular game has a completion time. A launcher's or an emulator's title is
         // an ordinary word, and the lookup finds a game that shares it: Heroic was given the hours
         // of a game called Heroic Dungeon. Skipping here also keeps it from asking at all.
@@ -10608,7 +10557,16 @@ namespace nvhttp {
         nlohmann::json genre_arr = nlohmann::json::array();
         for (const auto &g : app.genres) genre_arr.push_back(g);
         game[v1::game::genres] = genre_arr;
-        game[v1::game::mangohud] = app.env_vars.count("MANGOHUD") > 0 && app.env_vars.at("MANGOHUD") == "1";
+        const auto fields = library_catalog::metadata_gaps(*catalog, app.uuid, app.name, app.catalog_metadata,
+          {!proc::uses_bundled_utility_artwork(app), proc::artwork_launcher_record(app)});
+        if (app.catalog_metadata.size() > app.catalog_metadata.count("genres") || !fields.empty()) {
+          auto information = app.catalog_metadata.is_object() ? app.catalog_metadata : nlohmann::json::object();
+          for (const auto &[key, field] : fields.items()) information[key] = field.at("value");
+          game[v1::game::catalog_metadata] = std::move(information);
+          if (genre_arr.empty() && fields.contains("genres")) game[v1::game::genres] = fields.at("genres").at("value");
+        }
+        game[v1::game::mangohud] = (app.env_vars.count("MANGOHUD") > 0 && app.env_vars.at("MANGOHUD") == "1") ||
+                                   (proc::can_use_mangohud_tool(app) && catalog->requests_mangohud(app.uuid));
 
         games.push_back(game);
         idx++;
@@ -10662,14 +10620,6 @@ namespace nvhttp {
         response->write(SimpleWeb::StatusCode::client_error_not_found); return;
       }
       auto asset = game_artwork::find_cached_asset(cache, *cache_id, *kind);
-      if (!asset) {
-        const auto transport = make_artwork_transport("");
-        auto plan = game_artwork::providers::plan_steam_library_assets(*target, transport);
-        std::erase_if(plan, [&](const auto &item) { return item.kind != kind; });
-        (void) game_artwork::providers::execute_download_plan(cache, *cache_id, plan, transport);
-        asset = game_artwork::find_cached_asset(cache, *cache_id, *kind);
-      }
-      // Permission can change while downloading. Do not publish stale access.
       if (!asset || profile_artwork_target(client, identity) != target) {
         response->write(SimpleWeb::StatusCode::client_error_not_found); return;
       }
@@ -10696,67 +10646,6 @@ namespace nvhttp {
     };
 #endif
 
-    // Game cover art
-    auto polarisGameCover = [](resp_https_t response, req_https_t request) {
-      print_req<PolarisHTTPS>(request);
-      if (!get_verified_cert(request)) {
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
-        return;
-      }
-
-      // Extract UUID from path: /polaris/v1/games/{uuid}/cover
-      auto path = request->path;
-      auto start = path.find("/games/") + 7;
-      auto end = path.find("/cover");
-      if (start == std::string::npos || end == std::string::npos) {
-        response->write(SimpleWeb::StatusCode::client_error_not_found);
-        return;
-      }
-      std::string uuid = path.substr(start, end - start);
-
-      // Find the app and its image
-      auto apps = proc::proc.get_apps();
-      for (auto &app : apps) {
-        if (app.uuid == uuid) {
-          std::string image_path = proc::validate_app_image_path(app.image_path);
-
-          // Check polaris covers directory first
-          if (!app.steam_appid.empty()) {
-            const std::string cover_stem = config::sunshine.config_file.substr(
-              0, config::sunshine.config_file.rfind('/')) + "/covers/steam_" + app.steam_appid;
-            for (const auto &ext : {".png", ".jpg", ".jpeg", ".webp"}) {
-              const std::string cover_path = cover_stem + ext;
-              if (access(cover_path.c_str(), F_OK) == 0) {
-                image_path = cover_path;
-                break;
-              }
-            }
-          }
-
-          // Try reading the image file
-          try {
-            auto data = file_handler::read_file(image_path.c_str());
-            SimpleWeb::CaseInsensitiveMultimap headers;
-            std::string content_type = "image/png";
-            auto ext = fs::path(image_path).extension().string();
-            boost::algorithm::to_lower(ext);
-            if (ext == ".jpg" || ext == ".jpeg") {
-              content_type = "image/jpeg";
-            } else if (ext == ".webp") {
-              content_type = "image/webp";
-            }
-            headers.emplace("Content-Type", content_type);
-            headers.emplace("Cache-Control", "max-age=86400");
-            response->write(data, headers);
-            return;
-          } catch (...) {}
-          break;
-        }
-      }
-
-      response->write(SimpleWeb::StatusCode::client_error_not_found);
-    };
-
     // Cached artwork assets. Only cache-owned files selected by game_artwork are served.
     auto polarisGameArtwork = [](resp_https_t response, req_https_t request) {
       print_req<PolarisHTTPS>(request);
@@ -10771,7 +10660,8 @@ namespace nvhttp {
         return;
       }
 
-      const auto apps = proc::proc.get_apps();
+      const auto catalog = library_catalog::host()->snapshot();
+      const auto apps = proc::proc.get_apps(*catalog);
       const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
         return boost::iequals(candidate.uuid, asset_request->uuid);
       });
@@ -10785,28 +10675,34 @@ namespace nvhttp {
         response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
         return;
       }
+      if (asset_request->kind == game_artwork::kind_e::poster) {
+        SimpleWeb::CaseInsensitiveMultimap headers;
+        headers.emplace("X-Content-Type-Options", "nosniff");
+        library_catalog::write_current_poster(response, request, appdata, *catalog, *app, std::move(headers));
+        return;
+      }
       auto artwork_lock = game_artwork::acquire_artwork_override_read_lock();
-      const auto asset = game_artwork::find_cached_asset(appdata, app->uuid, asset_request->kind);
-      // A utility or desktop entry never serves an automatic SteamGridDB match, even one whose
-      // file outlived its removal.
-      if (!asset || (asset->source == game_artwork::source_e::steamgriddb && proc::uses_bundled_utility_artwork(*app))) {
+      const auto manifest = library_catalog::artwork_manifest(appdata, *catalog, app->uuid, app->name, proc::uses_bundled_utility_artwork(*app),
+        proc::artwork_launcher_record(*app), library_catalog::local_artwork_candidates(*app, appdata));
+      const std::string kind(game_artwork::kind_name(asset_request->kind));
+      const auto &images = manifest.at("assets");
+      if (!images.contains(kind)) {
         response->write(SimpleWeb::StatusCode::client_error_not_found);
         return;
       }
-
-      std::ifstream input(asset->path, std::ios::binary);
-      if (!input.is_open()) {
-        response->write(SimpleWeb::StatusCode::client_error_not_found);
-        return;
-      }
-
-      const auto manifest = current_artwork_manifest_unlocked(appdata, app->uuid);
-      const auto revision = manifest.value("revision", std::string {});
       SimpleWeb::CaseInsensitiveMultimap headers;
-      headers.emplace("Content-Type", asset->mime_type);
+      headers.emplace("Content-Type", images.at(kind).at("mime_type").get<std::string>());
       headers.emplace("X-Content-Type-Options", "nosniff");
-      headers.emplace("ETag", "\"" + revision + "\"");
+      headers.emplace("ETag", "\"" + manifest.at("revision").get<std::string>() + "\"");
       headers.emplace("Cache-Control", "private, no-cache");
+      if (const auto *bytes = library_catalog::packaged_bytes(*catalog, manifest, kind)) {
+        response->write(SimpleWeb::StatusCode::success_ok, *bytes, headers);
+        return;
+      }
+      const auto asset = game_artwork::find_cached_asset(appdata, app->uuid, asset_request->kind);
+      if (!asset) { response->write(SimpleWeb::StatusCode::client_error_not_found); return; }
+      std::ifstream input(asset->path, std::ios::binary);
+      if (!input) { response->write(SimpleWeb::StatusCode::client_error_not_found); return; }
       response->write(SimpleWeb::StatusCode::success_ok, input, headers);
     };
 
@@ -10834,112 +10730,12 @@ namespace nvhttp {
       }
 
       const auto appdata = platf::appdata();
-      const auto api_key = config::steamgriddb_api_key();
-      const auto transport = make_artwork_transport(api_key);
-      // Promote existing host artwork before attempting either remote provider.
-      promote_local_artwork_poster(*app);
-      // Remove artwork in the console turns automatic lookup off for an entry. From then on only
-      // an explicit pick in Nova brings downloaded artwork back.
-      const bool automatic_lookup = game_artwork::automatic_artwork_lookup_enabled(appdata, app->uuid);
-
-      if (automatic_lookup && game_artwork::is_valid_steam_appid(app->steam_appid)) {
-        (void) game_artwork::providers::execute_download_plan(
-          appdata,
-          app->uuid,
-          game_artwork::providers::plan_steam_assets(app->steam_appid),
-          transport
-        );
-      }
-
-      const auto kind_is_missing = [&](game_artwork::kind_e kind) {
-        return !game_artwork::find_cached_asset(appdata, app->uuid, kind).has_value();
-      };
-      static constexpr std::array<game_artwork::kind_e, 4> resolvable_kinds {
-        game_artwork::kind_e::poster,
-        game_artwork::kind_e::hero,
-        game_artwork::kind_e::logo,
-        game_artwork::kind_e::icon,
-      };
-      const bool bundled_utility = proc::uses_bundled_utility_artwork(*app);
-      // Whatever is still missing once local promotion and the free Steam assets have run is
-      // exactly the set this request goes on to ask a remote provider for, so it is also what
-      // the response reports as requested.
-      std::vector<game_artwork::kind_e> requested_kinds;
-      for (const auto kind : resolvable_kinds) {
-        if (!automatic_lookup || (bundled_utility && kind != game_artwork::kind_e::poster)) continue;
-        if (kind_is_missing(kind)) {
-          requested_kinds.push_back(kind);
-        }
-      }
-      const bool any_kind_missing = !requested_kinds.empty();
-
-      if (any_kind_missing && !bundled_utility && nonblank_artwork_api_key(api_key)) {
-        try {
-          // The exact Steam app id lookup first, then a title search whose result must carry the
-          // entry's title exactly. No match downloads nothing rather than another game's artwork.
-          const auto game_id = game_artwork::providers::automatic_steamgriddb_game(app->name, app->steam_appid, transport);
-          if (game_id) {
-            std::vector<game_artwork::providers::request_t> downloads;
-            for (const auto &list_request : game_artwork::providers::plan_steamgriddb_assets(*game_id)) {
-              if (!list_request.kind || !kind_is_missing(*list_request.kind)) continue;
-              const auto list_response = transport(list_request, game_artwork::maximum_asset_bytes);
-              if (!list_response || list_response->status_code < 200 || list_response->status_code >= 300) {
-                continue;
-              }
-              const std::string list_body(list_response->body.begin(), list_response->body.end());
-              for (const auto &candidate : game_artwork::providers::parse_steamgriddb_assets(
-                     *list_request.kind,
-                     list_body
-                   )) {
-                downloads.push_back({
-                  game_artwork::provider_e::steamgriddb,
-                  game_artwork::providers::operation_e::download,
-                  candidate.kind,
-                  candidate.url,
-                  false,
-                });
-              }
-            }
-            (void) game_artwork::providers::execute_download_plan(
-              appdata,
-              app->uuid,
-              downloads,
-              transport
-            );
-          }
-        } catch (...) {
-          // Upstream and parsing failures preserve all previously valid cache entries.
-        }
-      }
-
-      auto manifest = artwork_manifest_for(appdata, *app);
-
-      // Clients cannot tell a successful no-op from a silent failure by diffing a manifest,
-      // so the response says what this call actually did. Nova refuses a resolve response
-      // without this block, which is why its library artwork update reported the server as
-      // unsupported against every build that has ever shipped.
-      std::vector<game_artwork::kind_e> remaining_kinds;
-      for (const auto kind : requested_kinds) {
-        if (kind_is_missing(kind)) {
-          remaining_kinds.push_back(kind);
-        }
-      }
-
-      auto &resolution = manifest["resolution"];
-      resolution["status"] =
-        requested_kinds.empty() ? "healthy" :
-        remaining_kinds.empty() ? "updated" :
-                                  "partial_failure";
-      // custom_preserved is the client's call: it knows about studio-protected artwork that
-      // the host has no record of.
-      resolution["requested_kinds"] = nlohmann::json::array();
-      for (const auto kind : requested_kinds) {
-        resolution["requested_kinds"].push_back(std::string(game_artwork::kind_name(kind)));
-      }
-      resolution["remaining_kinds"] = nlohmann::json::array();
-      for (const auto kind : remaining_kinds) {
-        resolution["remaining_kinds"].push_back(std::string(game_artwork::kind_name(kind)));
-      }
+      library_catalog::promote_local_artwork_poster(*app,appdata);
+      auto manifest = artwork_manifest_for(appdata,*app);
+      // Existing Studio clients require a resolution receipt. No
+      // remote lookup is started by this read. The granted host worker fills missing roles independently.
+      manifest["resolution"] = {{"status","healthy"},{"requested_kinds",nlohmann::json::array()},
+                                {"remaining_kinds",nlohmann::json::array()}};
 
       SimpleWeb::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
@@ -11224,7 +11020,7 @@ namespace nvhttp {
           return;
       }
       artwork_preview_cache().clear_game(app->uuid);
-      const auto manifest = current_artwork_manifest(appdata, app->uuid);
+      const auto manifest = artwork_manifest_for(appdata, *app);
       SimpleWeb::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
       headers.emplace("Cache-Control", "private, no-store");
@@ -11243,9 +11039,10 @@ namespace nvhttp {
         return;
       }
       const auto apps = proc::proc.get_apps();
-      if (std::none_of(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
+      const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
             return boost::iequals(candidate.uuid, route->uuid);
-          })) {
+          });
+      if (app == apps.end()) {
         response->write(SimpleWeb::StatusCode::client_error_not_found);
         return;
       }
@@ -11255,7 +11052,7 @@ namespace nvhttp {
         return;
       }
       artwork_preview_cache().clear_game(route->uuid);
-      const auto manifest = current_artwork_manifest(appdata, route->uuid);
+      const auto manifest = artwork_manifest_for(appdata, *app);
       SimpleWeb::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
       headers.emplace("Cache-Control", "private, no-store");
@@ -11419,7 +11216,7 @@ namespace nvhttp {
       }
     };
 
-    // Toggle MangoHud for a game (sets/clears MANGOHUD=1 in env)
+    // Toggle MangoHud for a game. A change applies on its next launch.
     auto polarisToggleMangoHud = [](resp_https_t response, req_https_t request) {
       print_req<PolarisHTTPS>(request);
       if (!get_verified_cert(request)) {
@@ -11443,40 +11240,17 @@ namespace nvhttp {
           return;
         }
 
-        // Update apps.json
-        std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-        auto file_tree = nlohmann::json::parse(content);
-        bool found = false;
-        if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
-          for (auto &app_node : file_tree["apps"]) {
-            if (app_node.value("uuid", "") == game_id) {
-              if (!app_node.contains("env") || !app_node["env"].is_object()) {
-                app_node["env"] = nlohmann::json::object();
-              }
-              if (enabled) {
-                app_node["env"]["MANGOHUD"] = "1";
-              } else {
-                app_node["env"].erase("MANGOHUD");
-                if (app_node["env"].empty()) app_node.erase("env");
-              }
-              found = true;
-              break;
-            }
-          }
-          if (found) {
-            file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-            proc::proc.set_app_mangohud_configured(game_id, enabled);
-            // Do NOT call proc::refresh() here — it would terminate the running stream.
-            // The env change takes effect on the next game launch.
-          }
-        }
-
+        const bool found = confighttp::set_paired_game_mangohud(game_id, enabled);
         nlohmann::json output;
         output["status"] = found;
         output["mangohud"] = enabled;
         SimpleWeb::CaseInsensitiveMultimap headers;
         headers.emplace("Content-Type", "application/json");
         response->write(output.dump(), headers);
+      } catch (const std::invalid_argument &e) {
+        SimpleWeb::CaseInsensitiveMultimap headers;
+        headers.emplace("Content-Type", "application/json");
+        response->write(SimpleWeb::StatusCode::client_error_conflict, nlohmann::json{{"status", false}, {"error", e.what()}}.dump(), headers);
       } catch (std::exception &e) {
         nlohmann::json err;
         err["error"] = e.what();
@@ -12901,6 +12675,7 @@ namespace nvhttp {
       bool mirror_desktop_requested = false;
       bool force_private_requested = false;
 #if defined(__linux__)
+      auto virtual_backend = virtual_display::backend_e::NONE;
       mirror_desktop_requested = explicit_mirror_desktop_requested(args);
       force_private_requested = force_private_after_desktop_steam_shutdown_requested(args);
       const bool paired_virtual_lock =
@@ -12960,7 +12735,8 @@ namespace nvhttp {
         std::string topology_reject_reason;
         if (!stream_display_policy::selection_valid_fresh(
               effective_selection,
-              topology_reject_reason
+              topology_reject_reason,
+              &virtual_backend
             )) {
           if (launch_selection.pinned) {
             proc::refuse_app_launch_as_unavailable(app, topology_reject_reason);
@@ -13105,6 +12881,41 @@ namespace nvhttp {
       );
 
 #ifdef __linux__
+      // Preview the validated app selection. The virtual-display check above already
+      // identified its backend. Reading the Gamescope version cache never spawns a process.
+      if (optimization_app && args.count("codec") == 1 &&
+          lower_copy(get_arg(args, "codec")) == "pyrowave" && explicit_hdr != false) {
+        nlohmann::json expectation {{"state", "checked_at_launch"}};
+        const auto *path = stream_path::find(resolved_topology);
+        using source_e = pyrowave_availability::sdr_source_e;
+        source_e source = source_e::none;
+        if (path && !mirror_desktop) {
+          if (virtual_backend == virtual_display::backend_e::KWIN_VIRTUAL_OUTPUT) {
+            source = source_e::kwin_virtual_output;
+          } else if (path->runtime == stream_path::runtime_kind_e::GAMESCOPE) {
+            const auto build = platf::gamescope_build::cached_default();
+            if (build && !build->executable.empty()) {
+              expectation["gamescope_source"] = build->source;
+              expectation["gamescope_stamp"] = build->stamp;
+              // "unstamped" means the selected executable returned a recognized stock
+              // version banner. A failed or unrecognized probe stays unknown.
+              if (build->stamp == "unstamped") source = source_e::gamescope_build;
+            }
+          } else if (path->runtime == stream_path::runtime_kind_e::LABWC &&
+                     !optimization_app->virtual_display && !named_cert_p->always_use_virtual_display &&
+                     config::video.linux_display.private_runtime != "gamescope" &&
+                     stream_path::binary_on_path("labwc") && stream_path::binary_on_path("wlr-randr")) {
+            source = source_e::private_labwc;
+          }
+        }
+        if (source != source_e::none) {
+          expectation["state"] = "unavailable";
+          expectation["reason_code"] = source == source_e::private_labwc ? "headless_hdr_unavailable" :
+                                       source == source_e::gamescope_build ? "gamescope_build_not_hdr" : "display_not_hdr";
+          expectation["message"] = pyrowave_availability::sdr_source_message(source);
+        }
+        deterministic_output["hdr_expectation"] = std::move(expectation);
+      }
       put_optimization_launch_policy(deterministic_output, args, game);
 #endif
 
@@ -13211,7 +13022,7 @@ namespace nvhttp {
     https_server.resource["^/polaris/v1/session/ai-optimizer$"]["POST"] = polarisSetAiOptimizer;
     https_server.resource["^/polaris/v1/session/cursor$"]["POST"] = polarisSetCursorVisibility;
     https_server.resource["^/polaris/v1/games$"]["GET"] = polarisGames;
-    https_server.resource["^/polaris/v1/games/.+/cover$"]["GET"] = polarisGameCover;
+    register_paired_game_cover(https_server, platf::appdata());
     https_server.resource["^/polaris/v1/games/[^/]+/artwork/(poster|hero|logo|icon)$"]["GET"] = polarisGameArtwork;
     https_server.resource["^/polaris/v1/games/[^/]+/artwork/resolve$"]["POST"] = polarisResolveGameArtwork;
     https_server.resource["^/polaris/v1/games/[^/]+/artwork/candidates$"]["GET"] = polarisSearchGameArtworkMatches;
@@ -13458,6 +13269,7 @@ namespace nvhttp {
     state->server.default_resource["GET"] = not_found<PolarisHTTPS>;
     state->server.resource["^/applist$"]["GET"] = applist;
     state->server.resource["^/appasset$"]["GET"] = appasset;
+    register_paired_game_cover(state->server, fs::path(config::stream.file_apps).parent_path());
     // Representative v1 body uses the same production blocking status-view primitive.
     // The tested production wrapper must prevent this body from running while End is pending.
     state->server.resource["^/polaris/v1/session/status$"]["GET"] = [](resp_https_t response, req_https_t request) {

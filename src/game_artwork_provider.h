@@ -40,6 +40,8 @@ namespace game_artwork::providers {
     kind_e kind;
     std::string asset_url;  ///< the image an apply stores, the one parse_steamgriddb_assets returns for this entry
     std::string preview_url;  ///< SteamGridDB's thumbnail when it sends one, otherwise asset_url
+    std::string artist;
+    std::string asset_id;
   };
 
   /** Sanitized metadata safe to expose for a caller-selected provider match. */
@@ -58,6 +60,7 @@ namespace game_artwork::providers {
     // Empty means the request URL was the effective URL. A transport that
     // follows a redirect must report the final URL for a second allowlist check.
     std::string final_url;
+    std::int64_t retry_after_seconds = 0;
   };
 
   using transport_t = std::function<std::optional<transport_response_t>(
@@ -100,11 +103,12 @@ namespace game_artwork::providers {
   std::optional<request_t> plan_steamgriddb_search(std::string_view title);
 
   /**
-   * The SteamGridDB game an automatic lookup may take from a search answer: the first result
+   * The SteamGridDB game an automatic lookup may take from a search answer: a unique result
    * whose title equals the entry's title once case, spacing, punctuation and trademark signs
    * are ignored. A result that is only similar is never taken, so an entry SteamGridDB does not
    * know, such as Low Res Desktop, gets no artwork instead of another game's (Low Magic Age).
    */
+  std::string automatic_title_key(std::string_view title);
   std::optional<std::uint64_t> select_steamgriddb_title_match(std::string_view title, std::string_view response_body);
 
   /** Plan SteamGridDB's exact game lookup for a Steam app id, without embedding the API key. */
@@ -147,6 +151,7 @@ namespace game_artwork::providers {
   std::vector<choice_candidate_t> parse_steamgriddb_choices(
     kind_e kind,
     std::string_view response_body,
-    std::size_t maximum_choices
+    std::size_t maximum_choices,
+    bool use_full_image = false
   );
 }

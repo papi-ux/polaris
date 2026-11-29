@@ -54,7 +54,7 @@ function addRemappingEntry() {
         <summary class="cursor-pointer list-none">
           <div class="flex items-start justify-between gap-4">
             <div class="min-w-0">
-              <div class="section-kicker">Windows virtual display</div>
+              <div class="section-kicker">Windows Virtual Display</div>
               <div class="mt-2 text-sm font-medium text-silver">{{ $t('config.dd_options_header') }}</div>
               <div class="mt-1 text-sm text-storm">Use this when Polaris should verify, activate, or fully manage a Windows display target instead of only trusting what the client requested.</div>
             </div>

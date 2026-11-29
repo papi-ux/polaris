@@ -7,8 +7,8 @@ const sample = overrides => ({ version: 1, supported: true, epoch: 'epoch-a', re
   reason: 'choose_game', selected: null, ...overrides })
 const themes = ['polaris', 'portable-chrome', 'oled', 'miami', 'director', 'high-contrast']
 const checklist = page => page.locator('[data-epic-private-setup]')
-const region = page => page.getByRole('region', { name: 'Epic Private Stream setup' })
-const retry = page => region(page).getByRole('button', { name: 'Check again' })
+const region = page => page.getByRole('region', { name: 'Epic Private Stream Setup' })
+const retry = page => region(page).getByRole('button', { name: 'Check Again' })
 
 async function host(page, theme = 'polaris') {
   const state = { mode: 'valid', facts: sample(), reads: 0, scans: 0, writes: [], pending: [] }
@@ -45,7 +45,9 @@ async function host(page, theme = 'polaris') {
 }
 async function visit(page) {
   await page.goto('/#/apps')
-  await page.getByRole('button', { name: 'Import Games', exact: true }).click()
+  // The import review opens from Add games → Review Games (the Library's first screen, #739).
+  await page.locator('[data-library-add]').click()
+  await page.locator('[data-library-add-review]').click()
   await expect(checklist(page).locator('summary')).toBeVisible()
 }
 async function open(page) {

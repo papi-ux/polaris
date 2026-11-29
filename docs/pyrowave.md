@@ -4,10 +4,10 @@ PyroWave is an experimental video codec for a wired gigabit local network. Of th
 clients, the separate Nova Beta app for Android can play it, and so can Nova 1.5.0 for Linux and
 Steam Deck, which is in Beta, subject to its device check; stable Nova for Android doesn't offer it.
 Nova is the client built alongside Polaris.
-Moonlight cannot play it on any platform, and no iPhone, iPad, Mac or Windows client can: if you
-stream from one of those, nothing changes and there is nothing to turn on. Every frame is a key
-frame, so the client decodes each one much faster than H.264, HEVC or AV1, and the stream needs much
-more bandwidth for the same picture. Details are in the [PyroWave reference](pyrowave-reference.md).
+Stock Moonlight cannot decode PyroWave. It can stream from Polaris using H.264, HEVC or AV1,
+depending on the device. Every PyroWave frame is a key frame, so the client decodes each one much
+faster than H.264, HEVC or AV1, and the stream needs much more bandwidth for the same picture.
+Details are in the [PyroWave reference](pyrowave-reference.md).
 
 ## Is it for you?
 
@@ -146,6 +146,7 @@ stream above your setting only to its 2 Mbps floor, and stops cutting at half th
 | No picture ever, and `systemctl --user status polaris` on the host shows Polaris failed or restarted. | A Polaris 1.4.13-beta.2 or beta.3 package, whose Vulkan video encoder crashes as a stream starts. | [Update to the latest release](pyrowave-reference.md#a-host-that-ran-a-polaris-1413-beta). |
 | KDE host with a display in HDR: the host refuses the stream with a message naming HDR, or RTSP error 503, SDR too. On Polaris 1.4.13, Nova connects, shows no picture, then the stream ends. | Capture goes through kms, and KWin's HDR frames come in a format PyroWave cannot read. | Turn HDR off on the host display, or use HEVC or AV1 ([other fixes](pyrowave-reference.md#a-kde-host-with-a-display-in-hdr)). |
 | Refused with **Request HDR when host supports it** on. | The host refuses PyroWave HDR unless the captured display is in HDR, and it has not been shown end to end. | Turn **Request HDR when host supports it** off. |
+| Nova reports that this stream can only use SDR, or Polaris refuses PyroWave HDR at launch. | Polaris can identify private labwc, a verified SDR Gamescope build or an available KWin virtual output before Play. If the producer is still unknown, Polaris checks it at launch. An HDR-capable Gamescope build keeps the HDR request for negotiation. | Turn off HDR for this stream, or choose a route that can capture HDR10. |
 | Soft picture, and Nova says "PyroWave asks for about N Mbps at this resolution and frame rate." | The bitrate is too low, often from a **Quality Preset** (10, 20 or 50 Mbps). | Raise **Video bitrate**, or lower the resolution or frame rate. |
 | Stutter or dropped frames. | The link cannot carry the bitrate: Wi-Fi, or a 100 Mbps adapter or port. | Wired gigabit on every link, Wi-Fi off on the client, or a lower mode and bitrate ([why](pyrowave-reference.md#limits)). |
 | A stream used another codec after you chose PyroWave. | A **Quality Preset** picked afterwards set the codec. | Set **Video bitrate** and choose PyroWave again. |

@@ -72,6 +72,10 @@ namespace portal {
 #ifdef POLARIS_BUILD_WAYLAND
   platf::capture_route_t portal_route_without_kwin_session_for_tests(std::string_view gamescope, std::string_view failure);
 #endif
+  bool polaris_gamescope_source_for_tests(std::string_view stream_mode, std::string_view private_runtime,
+                                          bool game_mode_screen);
+  bool portal_prefer_sdr_formats_for_tests(int client_dynamic_range, bool polaris_gamescope, bool producer_hdr);
+  bool screencast_may_serve_for_tests(bool polaris_gamescope, bool private_portal_bus);
 }
 
 namespace platf {
@@ -137,6 +141,98 @@ TEST(PortalGrabPolicyTests, APortalCaptureNamesTheNodeItTookAndTheFirstItCouldNo
     EXPECT_EQ(route.route, c.route) << c.gamescope << "/" << c.kwin;
     EXPECT_EQ(route.fallback_reason, c.fallback) << c.gamescope << "/" << c.kwin;
   }
+}
+
+// #799: on a KDE desktop a Gamescope Stream whose gamescope node failed opened the desktop's own
+// ScreenCast portal, which showed the host a picker and would have streamed the desktop.
+TEST(PortalGrabPolicyTests, PolarisGamescopeIsTheGamescopeStreamAndNotGameMode) {
+  EXPECT_TRUE(portal::polaris_gamescope_source_for_tests("gamescope_stream", "gamescope", false));
+  // A Gamescope Stream is never the desktop's, whatever runtime the generation names.
+  EXPECT_TRUE(portal::polaris_gamescope_source_for_tests("gamescope_stream", "labwc", false));
+  EXPECT_TRUE(portal::polaris_gamescope_source_for_tests("gamescope_stream", "", false));
+  EXPECT_TRUE(portal::polaris_gamescope_source_for_tests("", "gamescope", false));
+  // A host in Steam Game Mode streams the session's own gamescope through the session's portal.
+  EXPECT_FALSE(portal::polaris_gamescope_source_for_tests("desktop_display", "", true));
+  EXPECT_FALSE(portal::polaris_gamescope_source_for_tests("gamescope_stream", "gamescope", true));
+  for (const auto mode : {"desktop_display", "headless_dongle", "host_virtual_display", "desktop_takeover",
+                          "headless_stream", "windowed_stream"}) {
+    EXPECT_FALSE(portal::polaris_gamescope_source_for_tests(mode, "", false)) << mode;
+    EXPECT_FALSE(portal::polaris_gamescope_source_for_tests(mode, "labwc", false)) << mode;
+  }
+  EXPECT_FALSE(portal::polaris_gamescope_source_for_tests("", "labwc", false));
+  EXPECT_FALSE(portal::polaris_gamescope_source_for_tests("", "", false));
+}
+
+TEST(PortalGrabPolicyTests, OnlyAPrivateGamescopePortalMayServePolarisGamescope) {
+  EXPECT_FALSE(portal::screencast_may_serve_for_tests(true, false));
+  EXPECT_TRUE(portal::screencast_may_serve_for_tests(true, true));
+  // Every other generation keeps the portal it always had.
+  EXPECT_TRUE(portal::screencast_may_serve_for_tests(false, false));
+  EXPECT_TRUE(portal::screencast_may_serve_for_tests(false, true));
+}
+
+TEST(PortalGrabPolicyTests, AGamescopeStartedWithoutHdrIsOfferedEightBitOnly) {
+  // The launch settled SDR before capture, so a client that still asked for HDR does not open a
+  // mixed offer on a producer that cannot send PQ.
+  EXPECT_TRUE(portal::portal_prefer_sdr_formats_for_tests(1, true, false));
+  // An HDR-enabled gamescope keeps the HDR negotiation (and #522's refusal) for an HDR stream.
+  EXPECT_FALSE(portal::portal_prefer_sdr_formats_for_tests(1, true, true));
+  // A desktop portal source is unchanged: its mixed offer and its is_hdr check stay as they were.
+  EXPECT_FALSE(portal::portal_prefer_sdr_formats_for_tests(1, false, false));
+  EXPECT_FALSE(portal::portal_prefer_sdr_formats_for_tests(1, false, true));
+  // An SDR stream is offered 8-bit formats everywhere.
+  for (const bool gamescope : {false, true}) {
+    for (const bool hdr : {false, true}) {
+      EXPECT_TRUE(portal::portal_prefer_sdr_formats_for_tests(0, gamescope, hdr)) << gamescope << hdr;
+    }
+  }
+}
+
+TEST(PortalGrabPolicyTests, ACaptureThatTheDesktopPortalMayNotServeEndsBeforeCreatingASession) {
+  const auto grab_path = std::filesystem::path(POLARIS_SOURCE_DIR) / "src/platform/linux/portal_grab.cpp";
+  std::ifstream grab_in(grab_path);
+  ASSERT_TRUE(grab_in.good());
+  std::ostringstream grab_out;
+  grab_out << grab_in.rdbuf();
+  const auto grab = grab_out.str();
+  const auto fn_start = grab.find("static std::shared_ptr<pipewire_capture::capture_t> ensure_global_capture(");
+  ASSERT_NE(fn_start, std::string::npos);
+  const auto fn_end = grab.find("static void release_prepared_capture(", fn_start);
+  ASSERT_NE(fn_end, std::string::npos);
+  const auto fn = grab.substr(fn_start, fn_end - fn_start);
+
+  const auto allowed = fn.find("const bool screencast_allowed = screencast_may_serve(polaris_gamescope, private_portal_bus_configured());");
+  const auto wait = fn.find("find_gamescope_node_within(k_gamescope_node_wait)");
+  const auto refuse = fn.find("else if (!screencast_allowed) {");
+  const auto create = fn.find("else if (!ensure_session_unlocked(generation)) {");
+  ASSERT_NE(allowed, std::string::npos);
+  ASSERT_NE(wait, std::string::npos) << "a missing node is looked for again before the attempt ends";
+  ASSERT_NE(refuse, std::string::npos);
+  ASSERT_NE(create, std::string::npos);
+  EXPECT_LT(allowed, wait);
+  EXPECT_LT(wait, refuse);
+  EXPECT_LT(refuse, create) << "the refusal must come before the only portal session creation";
+  const auto refusal = fn.substr(refuse, create - refuse);
+  EXPECT_NE(refusal.find("return nullptr;"), std::string::npos);
+  EXPECT_EQ(refusal.find("ensure_session_unlocked"), std::string::npos);
+  // The file's one portal session creator is ensure_session_unlocked, and the call above is its
+  // only caller.
+  const auto creator = grab.find("return create_portal_session(");
+  ASSERT_NE(creator, std::string::npos);
+  EXPECT_EQ(grab.find("return create_portal_session(", creator + 1), std::string::npos);
+  constexpr std::string_view create_call = "create_portal_session(capture_type";
+  const auto create_call_pos = grab.find(create_call);
+  ASSERT_EQ(create_call_pos, creator + std::string_view("return ").size());
+  EXPECT_EQ(grab.find(create_call, create_call_pos + create_call.size()), std::string::npos);
+  const auto definition = grab.find("static bool ensure_session_unlocked(");
+  ASSERT_NE(definition, std::string::npos);
+  constexpr std::string_view session_call = "ensure_session_unlocked(generation)";
+  const auto call = grab.find(session_call);
+  ASSERT_NE(call, std::string::npos);
+  EXPECT_LT(definition, call);
+  EXPECT_EQ(call, fn_start + create + std::string_view("else if (!").size());
+  EXPECT_EQ(grab.find(session_call, call + session_call.size()), std::string::npos)
+    << "no other path may open a session through ensure_session_unlocked";
 }
 
 #ifdef POLARIS_BUILD_WAYLAND

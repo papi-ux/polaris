@@ -10,8 +10,9 @@
 
 #ifdef __linux__
 
-  #include "executable_path.h"
+  #include "session_launch_linux.h"
   #include "gamescope_process.h"
+  #include "src/launch_failure.h"
   #include "src/logging.h"
 
   #include <chrono>
@@ -310,6 +311,50 @@ namespace stream_runtime {
       return state == private_group_state_e::drained;
     }
 
+    /// How long the owned gamescope gets to shut itself down before its group is ended.
+    constexpr auto owned_leader_shutdown_grace = 3s;
+
+    /**
+     * Stop the owned gamescope the way it stops itself, then end whatever is left of its group.
+     *
+     * SIGTERM to the leader alone lets gamescope shut down in order: its compositor thread stops,
+     * its Wayland server shuts Xwayland down, wl_display_destroy unlinks gamescope-0 and its lock,
+     * and it sends SIGTERM to its own children. SIGTERM to the whole group killed Xwayland under a
+     * compositor still reading from it, so gamescope aborted in handle_io_error (an X11 I/O error
+     * in XPending or XQueryTree) and left its sockets behind (#797). The group sweep that follows
+     * still ends anything the leader left, and SIGKILLs what ignores SIGTERM.
+     */
+    bool drain_private_process_group_leader_first(
+      pid_t pgid,
+      int leader_pidfd,
+      const std::function<bool()> &authority_still_current,
+      std::chrono::milliseconds grace
+    ) {
+      if (!pidfd_targets_pid(leader_pidfd, pgid) || !authority_still_current()) {
+        return false;
+      }
+      if (!pidfd_has_exited(leader_pidfd)) {
+        const auto asked = std::chrono::steady_clock::now();
+        if (syscall(SYS_pidfd_send_signal, leader_pidfd, SIGTERM, nullptr, 0) != 0 && errno != ESRCH) {
+          BOOST_LOG(warning) << "gamescope_runtime: could not ask owned gamescope group="sv << pgid
+                             << " to shut down: "sv << std::strerror(errno) << "; ending its group"sv;
+        } else {
+          while (!pidfd_has_exited(leader_pidfd) && std::chrono::steady_clock::now() - asked < grace) {
+            std::this_thread::sleep_for(20ms);
+          }
+          const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked);
+          if (pidfd_has_exited(leader_pidfd)) {
+            BOOST_LOG(info) << "gamescope_runtime: owned gamescope group="sv << pgid
+                            << " shut itself down in "sv << waited.count() << " ms"sv;
+          } else {
+            BOOST_LOG(warning) << "gamescope_runtime: owned gamescope group="sv << pgid << " did not shut down within "sv
+                               << waited.count() << " ms; ending its group"sv;
+          }
+        }
+      }
+      return drain_private_process_group(pgid, leader_pidfd, authority_still_current);
+    }
+
     bool rollback_spawned_private_group(pid_t child, int leader_pidfd) {
       const auto group_state = private_group_state(child);
       if (group_state == private_group_state_e::unknown) {
@@ -347,21 +392,42 @@ namespace stream_runtime {
       return socket_exists(name);
     }
 
-    /// Read $XDG_RUNTIME_DIR/polaris-gamescope-force (1/true → HDR wanted).
-    bool read_hdr_force() {
-      const char *rt = std::getenv("XDG_RUNTIME_DIR");
-      if (!rt || !*rt) {
-        return false;
+    // The owned runtime's argv. `--steam` (Steam integration) focuses only windows
+    // with a Steam app ID, Steam's own windows and its streaming client, and gamescope
+    // takes that ID from the window's process (its Steam scope or reaper) or from
+    // STEAM_GAME. A launch that does not use Steam has neither, so under `--steam` its
+    // window is never focused and the stream stays black (issue #800). Without it,
+    // gamescope focuses the top window. Ownership checks never read `--steam`.
+    std::vector<std::string> owned_runtime_argv(
+      const std::string &executable,
+      const start_params_t &params,
+      bool hdr_enabled
+    ) {
+      const auto width = std::to_string(std::max(params.width, 640));
+      const auto height = std::to_string(std::max(params.height, 480));
+      const auto refresh = std::to_string(std::max(params.refresh_hz, 30));
+
+      std::vector<std::string> args {executable, "--backend", "headless", "--expose-wayland"};
+      if (params.steam_integration) {
+        args.emplace_back("--steam");
       }
-      std::ifstream f(std::string(rt) + "/polaris-gamescope-force");
-      std::string line;
-      if (!f || !std::getline(f, line)) {
-        return false;
+      for (const auto &arg : {"--xwayland-count"s, "2"s, "-W"s, width, "-H"s, height, "-r"s, refresh, "-w"s, width, "-h"s, height}) {
+        args.push_back(arg);
       }
-      while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) {
-        line.pop_back();
+      if (hdr_enabled) {
+        args.emplace_back("--hdr-enabled");
       }
-      return line == "1" || line == "true";
+      args.emplace_back("--");
+      if (!params.game_cmd.empty()) {
+        args.emplace_back("bash");
+        args.emplace_back("-lc");
+        args.push_back(params.game_cmd);
+      }
+      else {
+        args.emplace_back("sleep");
+        args.emplace_back("infinity");
+      }
+      return args;
     }
 
     class gamescope_runtime_t: public stream_runtime_t {
@@ -372,6 +438,21 @@ namespace stream_runtime {
 
       bool start(const start_params_t &params) override {
         std::lock_guard lock(mu_);
+        const auto build = platf::gamescope_build::resolve_default();
+        if (build.executable.empty()) {
+          BOOST_LOG(error) << "gamescope_runtime: no gamescope executable available";
+          return false;
+        }
+        std::error_code ec;
+        if (!build.manifest.empty() && !fs::is_regular_file(build.manifest, ec)) {
+          BOOST_LOG(error) << "gamescope_runtime: missing matching private gamescope WSI manifest " << build.manifest;
+          return false;
+        }
+        BOOST_LOG(info) << "gamescope_runtime: gamescope=" << build.executable << " source=" << build.source
+                        << " stamp=" << build.stamp << " HDR-request=" << params.hdr_requested
+                        << " --hdr-enabled=" << build.hdr_enabled(params.hdr_requested)
+                        << " --steam=" << params.steam_integration
+                        << " WSI=" << (build.manifest.empty() ? "system" : build.manifest.string());
         const bool retained_state =
           owned_ || owned_group_drained_ || pid_ > 0 || leader_pidfd_ >= 0 || marker_ ||
           !socket_name_.empty() || !x11_display_.empty();
@@ -381,7 +462,11 @@ namespace stream_runtime {
             BOOST_LOG(warning) << "gamescope_runtime: nested ownership claim blocks retained runtime reuse"sv;
             return false;
           }
-          if (is_running_unlocked() && revalidate_running_unlocked(params, true)) {
+          // An owned generation is reused only with the Steam integration this launch needs.
+          if (is_running_unlocked() && build.can_attach(marker_->executable, params.hdr_requested,
+                gp::process_has_argument(*marker_, "--hdr-enabled", lookup_)) &&
+              (!owned_ || gp::process_has_argument(*marker_, "--steam", lookup_) == params.steam_integration) &&
+              revalidate_running_unlocked(params, true)) {
             BOOST_LOG(info) << "gamescope_runtime: already "sv
                             << (owned_ ? "owned"sv : "attached"sv)
                             << " "sv << (socket_name_.empty() ? "gamescope-0" : socket_name_)
@@ -407,6 +492,8 @@ namespace stream_runtime {
           }
         }
 
+        build_ = build;
+        lookup_.selected_gamescope = build.executable;
         ensure_portal_stack();
 
         // 1) Prefer attach to idle gamescope-0, but participate in the same
@@ -425,23 +512,18 @@ namespace stream_runtime {
         // 2) Ask the host idle unit to start. This helper releases the ownership
         // lock around systemd activation, then reacquires and rechecks the claim
         // before attaching.
-        if (try_start_idle_unit_and_attach(params)) {
+        const auto idle_result = try_start_idle_unit_and_attach(params);
+        if (idle_result == idle_result_e::attached) {
           return true;
         }
+        if (idle_result == idle_result_e::incompatible) {
+          launch_failure::refuse(503, "gamescope_idle_incompatible",
+            "The active idle Gamescope could not be verified with this session's selected build and HDR settings.",
+            "Check the Gamescope producer and idle service in the host journal.");
+          return false;
+        }
 
-        const auto gamescope_on_path = platf::linux_util::find_executable_in_path("gamescope");
-        if (gamescope_on_path.empty()) {
-          BOOST_LOG(error) << "gamescope_runtime: gamescope not found on PATH"sv;
-          return false;
-        }
-        std::error_code executable_ec;
-        const auto absolute_gamescope = fs::absolute(gamescope_on_path, executable_ec);
-        if (executable_ec) {
-          BOOST_LOG(error) << "gamescope_runtime: could not resolve gamescope executable: "sv
-                           << executable_ec.message();
-          return false;
-        }
-        const auto gamescope_executable = absolute_gamescope.lexically_normal().string();
+        const auto gamescope_executable = build.executable.string();
 
         // 3) Spawn owned headless gamescope only inside the same ownership lock
         // and after proving no durable nested transition/recovery claim exists.
@@ -465,39 +547,7 @@ namespace stream_runtime {
           return false;
         }
 
-        const auto width = std::max(params.width, 640);
-        const auto height = std::max(params.height, 480);
-        const auto refresh = std::max(params.refresh_hz, 30);
-
-        std::vector<std::string> args {
-          gamescope_executable,
-          "--backend",
-          "headless",
-          "--expose-wayland",
-          "--steam",
-          "--xwayland-count",
-          "2",
-          "-W",
-          std::to_string(width),
-          "-H",
-          std::to_string(height),
-          "-r",
-          std::to_string(refresh),
-          "-w",
-          std::to_string(width),
-          "-h",
-          std::to_string(height),
-          "--",
-        };
-        if (!params.game_cmd.empty()) {
-          args.push_back("bash");
-          args.push_back("-lc");
-          args.push_back(params.game_cmd);
-        }
-        else {
-          args.push_back("sleep");
-          args.push_back("infinity");
-        }
+        auto args = owned_runtime_argv(gamescope_executable, params, build.hdr_enabled(params.hdr_requested));
 
         std::vector<char *> argv;
         argv.reserve(args.size() + 1);
@@ -506,6 +556,19 @@ namespace stream_runtime {
         }
         argv.push_back(nullptr);
 
+        session_launch_linux::env_t child_env = boost::this_process::environment();
+        if (!session_launch_linux::apply_gamescope_build_env(child_env, build)) return false;
+        child_env.erase("WAYLAND_DISPLAY");
+        child_env.erase("ENABLE_GAMESCOPE_WSI");
+        child_env.erase("ENABLE_HDR_WSI");
+        child_env["GAMESCOPE_WAYLAND_DISPLAY"] = "gamescope-0";
+        std::vector<std::string> environment;
+        for (const auto &entry : child_env) {
+          environment.emplace_back(entry.get_name() + "=" + entry.to_string());
+        }
+        std::vector<char *> envp;
+        for (auto &variable : environment) envp.push_back(variable.data());
+        envp.push_back(nullptr);
         const long inherited_fd_limit = sysconf(_SC_OPEN_MAX);
         const pid_t child = fork();
         if (child < 0) {
@@ -516,16 +579,11 @@ namespace stream_runtime {
           if (setsid() < 0) {
             _exit(126);
           }
-          unsetenv("WAYLAND_DISPLAY");
-          unsetenv("ENABLE_GAMESCOPE_WSI");
-          unsetenv("ENABLE_HDR_WSI");
-          // Prefer gamescope-0 naming when the compositor honors it.
-          setenv("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0", 1);
           // The owned runtime is forked after Polaris starts its RTSP/HTTPS
           // listeners. Without this boundary, gamescope and its Xwayland
           // children keep those sockets bound after Polaris is killed.
           close_inherited_descriptors(inherited_fd_limit);
-          execv(gamescope_executable.c_str(), argv.data());
+          execve(gamescope_executable.c_str(), argv.data(), envp.data());
           _exit(127);
         }
 
@@ -546,7 +604,7 @@ namespace stream_runtime {
         // Keep the leader unreaped until every negative-PGID operation finishes;
         // its live/zombie PID allocation prevents the numeric PGID from being reused.
         for (int i = 0; i < 100 && !marker_; ++i) {
-          marker_ = gp::marker_for_pid(child, "runtime");
+          marker_ = gp::marker_for_pid(child, "runtime", lookup_);
           if (!marker_) {
             if (pidfd_has_exited(leader_pidfd_)) {
               break;
@@ -554,14 +612,16 @@ namespace stream_runtime {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
           }
         }
-        if (marker_ && !is_private_group_leader(child)) {
+        if (marker_ && (!is_private_group_leader(child) ||
+                        gp::process_has_argument(*marker_, "--hdr-enabled", lookup_) != build.hdr_enabled(params.hdr_requested) ||
+                        gp::process_has_argument(*marker_, "--steam", lookup_) != params.steam_integration)) {
           marker_.reset();
         }
         bool marker_written = false;
         if (marker_ && runtime_acquisition_allowed_locked()) {
           const auto current_owner = gp::validated_marker(marker_path());
           const bool authority_free = !current_owner || *current_owner == *marker_;
-          marker_written = authority_free && gp::write_marker(marker_path(), *marker_);
+          marker_written = authority_free && gp::write_marker(marker_path(), *marker_, lookup_);
         }
         if (marker_written) {
           // The exact runtime generation is now durable. Release the acquisition
@@ -596,7 +656,7 @@ namespace stream_runtime {
           if (pidfd_has_exited(leader_pidfd_)) {
             BOOST_LOG(error) << "gamescope_runtime: gamescope exited before socket appeared"sv;
             const auto marker_matches = [this]() {
-              const auto marker_on_disk = gp::read_marker(marker_path());
+              const auto marker_on_disk = gp::read_marker(marker_path(), lookup_);
               return marker_ && marker_on_disk && *marker_on_disk == *marker_;
             };
             if (!drain_private_process_group(pid_, leader_pidfd_, marker_matches)) {
@@ -620,7 +680,7 @@ namespace stream_runtime {
           return false;
         }
 
-        if (!gp::process_tree_owns_socket(*marker_, socket_path("gamescope-0"))) {
+        if (!gp::process_tree_owns_socket(*marker_, socket_path("gamescope-0"), lookup_)) {
           BOOST_LOG(error) << "gamescope_runtime: gamescope-0 is not owned by the spawned generation"sv;
           stop_unlocked();
           return false;
@@ -638,8 +698,9 @@ namespace stream_runtime {
           return false;
         }
         BOOST_LOG(info) << "gamescope_runtime: started owned gamescope pid="sv << pid_
-                        << " socket=gamescope-0 "sv << width << "x"sv << height
-                        << "@"sv << refresh << " healthy=1"sv;
+                        << " socket=gamescope-0 "sv << std::max(params.width, 640) << "x"sv
+                        << std::max(params.height, 480) << "@"sv << std::max(params.refresh_hz, 30)
+                        << " --steam="sv << params.steam_integration << " healthy=1"sv;
         return true;
       }
 
@@ -685,6 +746,11 @@ namespace stream_runtime {
 
       // Env-only attach: process applies DISPLAY/GAMESCOPE_*/HDR via
       // apply_gamescope_attach_env. Do not dual-embed shell env prefixes here.
+      platf::gamescope_build::selection_t gamescope_build() const override {
+        std::lock_guard lock(mu_);
+        return build_;
+      }
+
       std::string wrap_cmd(const std::string &cmd) const override {
         return cmd;
       }
@@ -706,6 +772,8 @@ namespace stream_runtime {
 
     private:
       mutable std::mutex mu_;
+      platf::gamescope_build::selection_t build_;
+      gp::lookup_paths_t lookup_;
       pid_t pid_ = 0;
       int leader_pidfd_ = -1;
       bool owned_ = false;
@@ -744,8 +812,8 @@ namespace stream_runtime {
         std::string_view socket,
         std::string_view expected_role = {}
       ) const {
-        auto marker = gamescope_process::validated_marker(marker_path(), expected_role);
-        if (!marker || !gp::process_tree_owns_socket(*marker, socket_path(socket))) {
+        auto marker = gamescope_process::validated_marker(marker_path(), expected_role, lookup_);
+        if (!marker || !gp::process_tree_owns_socket(*marker, socket_path(socket), lookup_)) {
           return std::nullopt;
         }
         return marker;
@@ -754,7 +822,7 @@ namespace stream_runtime {
       std::string wait_for_owned_x11(const gp::marker_t &marker, int timeout_ms) const {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         do {
-          if (const auto display = gp::discover_owned_x11_display(marker)) {
+          if (const auto display = gp::discover_owned_x11_display(marker, lookup_)) {
             return *display;
           }
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -782,7 +850,7 @@ namespace stream_runtime {
         if (!marker_) {
           return false;
         }
-        const auto current = gp::read_marker(marker_path());
+        const auto current = gp::read_marker(marker_path(), lookup_);
         if (!current || *current != *marker_) {
           return false;
         }
@@ -827,7 +895,7 @@ namespace stream_runtime {
           // The durable marker remains authoritative across a retry after the
           // live group has drained. Re-read it under the transition lock before
           // either signaling or consuming socket/file ownership.
-          const auto marker_on_disk = gp::read_marker(marker_path());
+          const auto marker_on_disk = gp::read_marker(marker_path(), lookup_);
           if (!marker_on_disk || *marker_on_disk != *marker_) {
             BOOST_LOG(warning) << "gamescope_runtime: refusing teardown with stale or replaced marker group="sv
                                << marker_->pid;
@@ -835,7 +903,7 @@ namespace stream_runtime {
           }
 
           if (!owned_group_drained_) {
-            const auto current = gp::validated_marker(marker_path(), "runtime");
+            const auto current = gp::validated_marker(marker_path(), "runtime", lookup_);
             if (!current || *current != *marker_ || !is_private_group_leader(marker_->pid)) {
               BOOST_LOG(warning) << "gamescope_runtime: refusing to signal stale or unverified group="sv
                                  << marker_->pid;
@@ -846,10 +914,11 @@ namespace stream_runtime {
             // fences the immutable marker instead of requiring live socket
             // ownership that teardown is intentionally consuming.
             const auto authority_still_current = [this]() {
-              const auto marker_on_disk = gp::read_marker(marker_path());
+              const auto marker_on_disk = gp::read_marker(marker_path(), lookup_);
               return marker_on_disk && *marker_on_disk == *marker_;
             };
-            if (!drain_private_process_group(marker_->pid, leader_pidfd_, authority_still_current)) {
+            if (!drain_private_process_group_leader_first(marker_->pid, leader_pidfd_, authority_still_current,
+                  owned_leader_shutdown_grace)) {
               BOOST_LOG(error) << "gamescope_runtime: private group did not drain; preserving ownership state"sv;
               return;
             }
@@ -908,7 +977,7 @@ namespace stream_runtime {
         if (!current || *current != *marker_) {
           return false;
         }
-        const auto display = gp::discover_owned_x11_display(*marker_);
+        const auto display = gp::discover_owned_x11_display(*marker_, lookup_);
         if (!display || *display != x11_display_) {
           return false;
         }
@@ -946,13 +1015,25 @@ namespace stream_runtime {
         }
         const auto marker = validated_marker_for_socket("gamescope-0");
         if (!marker) {
-          BOOST_LOG(warning) << "gamescope_runtime: refusing unmarked/unowned gamescope-0 socket"sv;
+          BOOST_LOG(warning) << "gamescope_runtime: refusing gamescope-0: no validated owner matching selected build "sv << build_.executable;
+          return false;
+        }
+        if (!build_.can_attach(marker->executable, params.hdr_requested,
+                               gp::process_has_argument(*marker, "--hdr-enabled", lookup_))) {
+          BOOST_LOG(warning) << "gamescope_runtime: refusing to attach " << marker->executable
+                             << " with incompatible HDR capability or flags for this session";
           return false;
         }
         const auto display = wait_for_owned_x11(*marker, 5000);
         if (display.empty()) {
           BOOST_LOG(warning) << "gamescope_runtime: marked gamescope-0 has no owned Xwayland socket"sv;
           return false;
+        }
+        if (!params.steam_integration && gp::process_has_argument(*marker, "--steam", lookup_)) {
+          // The idle compositor is shared and always runs with --steam, so it is
+          // kept; this launch's window can stay unfocused there (issue #800).
+          BOOST_LOG(warning) << "gamescope_runtime: attaching a launch that does not use Steam to gamescope-0 pid="sv
+                             << marker->pid << ", which runs with --steam and shows only Steam windows"sv;
         }
         close_leader_pidfd();
         marker_ = marker;
@@ -975,19 +1056,6 @@ namespace stream_runtime {
         return true;
       }
 
-      // polaris-gamescope-idle reads $XDG_RUNTIME_DIR/polaris-gamescope-force at start for --hdr-enabled.
-      // process.cpp writes the file but does not restart the unit — so an idle started in
-      // SDR stays SDR while portal claims HDR (BGRx + PQ washout). Restart when needed.
-      static bool idle_hdr_flags_match_force() {
-        const bool want_hdr = read_hdr_force();
-        const auto marker_path = fs::path(xdg_runtime_dir()) / "polaris-gamescope.pid";
-        const auto marker = gp::validated_marker(marker_path, "idle");
-        if (!marker || !gp::process_tree_owns_socket(*marker, fs::path(xdg_runtime_dir()) / "gamescope-0")) {
-          return false;
-        }
-        return gp::process_has_argument(*marker, "--hdr-enabled") == want_hdr;
-      }
-
       static bool restart_or_start_idle_unit() {
         ensure_portal_stack();
         const int rc = std::system(
@@ -996,7 +1064,9 @@ namespace stream_runtime {
         return rc == 0;
       }
 
-      bool try_start_idle_unit_and_attach(const start_params_t &params) {
+      enum class idle_result_e { unavailable, attached, incompatible };
+
+      idle_result_e try_start_idle_unit_and_attach(const start_params_t &params) {
         // Best-effort: host may ship polaris-gamescope-idle.service. Its own
         // startup transaction reclaims residue under the shared ownership lock.
         const bool active =
@@ -1004,32 +1074,37 @@ namespace stream_runtime {
         const bool activating =
           std::system(
             "test \"$(systemctl --user show -p ActiveState --value polaris-gamescope-idle.service 2>/dev/null)\" = activating") == 0;
-        if ((active || activating) && idle_hdr_flags_match_force()) {
-          if (wait_for_stable_socket("gamescope-0", 8000)) {
-            owner_transition_lock_t acquisition_lock;
-            if (!acquisition_lock || !runtime_acquisition_allowed_locked()) {
-              return false;
-            }
-            return try_attach_gamescope0(params, true);
+        if (active || activating) {
+          // An activating unit must be able to publish its marker without our lock.
+          if (!wait_for_stable_socket("gamescope-0", 8000)) return idle_result_e::incompatible;
+          owner_transition_lock_t lock;
+          if (!lock || !runtime_acquisition_allowed_locked()) return idle_result_e::incompatible;
+          if (try_attach_gamescope0(params, true)) return idle_result_e::attached;
+          // Restart only a proven idle owner of the selected build, and only
+          // when a restart can supply the requested flags. Never evict a
+          // different live producer to make room on gamescope-0.
+          const auto idle = validated_marker_for_socket("gamescope-0", "idle");
+          if (!idle || (params.hdr_requested && !build_.hdr_enabled(true))) {
+            BOOST_LOG(warning) << "gamescope_runtime: incompatible or unverified idle compositor; cannot reuse gamescope-0";
+            return idle_result_e::incompatible;
           }
-        }
-        if (active && !idle_hdr_flags_match_force()) {
-          BOOST_LOG(info) << "gamescope_runtime: restarting polaris-gamescope-idle to match polaris-gamescope-force"sv;
+        } else if (socket_exists("gamescope-0")) {
+          return idle_result_e::unavailable;
         }
         if (restart_or_start_idle_unit()) {
           if (wait_for_stable_socket("gamescope-0", 12000)) {
             owner_transition_lock_t acquisition_lock;
             if (!acquisition_lock || !runtime_acquisition_allowed_locked()) {
-              return false;
+              return idle_result_e::incompatible;
             }
             if (try_attach_gamescope0(params, true)) {
               BOOST_LOG(info) << "gamescope_runtime: polaris-gamescope-idle ready (HDR flags synced); attached to gamescope-0"sv;
-              return true;
+              return idle_result_e::attached;
             }
           }
           BOOST_LOG(warning) << "gamescope_runtime: polaris-gamescope-idle started but gamescope-0 not ready; will try owned spawn"sv;
         }
-        return false;
+        return idle_result_e::unavailable;
       }
 
       bool write_env_file(bool ownership_lock_held = false) const {
@@ -1042,7 +1117,7 @@ namespace stream_runtime {
         }
         const auto revalidate_publication_pair = [this]() {
           const auto current = validated_marker_for_socket(socket_name_, marker_->role);
-          const auto current_display = gp::discover_owned_x11_display(*marker_);
+          const auto current_display = gp::discover_owned_x11_display(*marker_, lookup_);
           return current && *current == *marker_ &&
                  current_display && *current_display == x11_display_;
         };
@@ -1094,6 +1169,16 @@ namespace stream_runtime {
     return drained;
   }
 
+  bool drain_gamescope_leader_first_for_tests(pid_t pgid, std::chrono::milliseconds grace) {
+    const int pidfd = static_cast<int>(syscall(SYS_pidfd_open, pgid, 0));
+    if (pidfd < 0) {
+      return false;
+    }
+    const bool drained = drain_private_process_group_leader_first(pgid, pidfd, []() { return true; }, grace);
+    close(pidfd);
+    return drained;
+  }
+
   bool rollback_gamescope_spawn_for_tests(pid_t pgid, int leader_pidfd) {
     return rollback_spawned_private_group(pgid, leader_pidfd);
   }
@@ -1131,6 +1216,14 @@ namespace stream_runtime {
       }
     }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  }
+
+  std::vector<std::string> gamescope_runtime_argv_for_tests(
+    const std::string &executable,
+    const start_params_t &params,
+    bool hdr_enabled
+  ) {
+    return owned_runtime_argv(executable, params, hdr_enabled);
   }
 
   stream_runtime_t *gamescope_runtime_instance() {

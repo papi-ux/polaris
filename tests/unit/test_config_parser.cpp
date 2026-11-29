@@ -383,13 +383,18 @@ TEST(ConfigNewInstallTests, OnlyTheFileCreationWritesTheNewInstallDefault) {
   std::ifstream in(std::filesystem::path(POLARIS_SOURCE_DIR) / "src/config.cpp");
   ASSERT_TRUE(in);
   const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  const auto create = source.find("if (!fs::exists(sunshine.config_file)) {\n        auto cfg_file = std::ostringstream {};");
+  const auto create = source.find("if (!fs::exists(sunshine.config_file)) {");
   ASSERT_NE(create, std::string::npos);
-  const auto use = source.find("cfg_file << new_install_config(");
-  ASSERT_NE(use, std::string::npos);
-  EXPECT_GT(use, create);
-  EXPECT_LT(use - create, 900u);
+  const auto end = source.find("\n      }", create);
+  ASSERT_NE(end, std::string::npos);
   const std::string_view call = "cfg_file << new_install_config(";
+  const auto use = source.find(call);
+  const auto write = source.find("configuration_store::initialize(sunshine.config_file, cfg_file.str())", create);
+  ASSERT_NE(use, std::string::npos);
+  ASSERT_NE(write, std::string::npos);
+  EXPECT_GT(use, create);
+  EXPECT_LT(use, write);
+  EXPECT_LT(write, end);
   EXPECT_EQ(source.find("new_install_config(", use + call.size()), std::string::npos);
 }
 

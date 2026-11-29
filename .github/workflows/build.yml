@@ -1945,7 +1945,9 @@ jobs:
         run: ctest --test-dir build/tests --output-on-failure -R '^test_polaris$'
 
       - name: Build RPM package
-        run: cpack -G RPM --config ./build/CPackConfig.cmake
+        run: |
+          umask 077
+          cpack -G RPM --config ./build/CPackConfig.cmake
 
       - name: Prepare private signed RPM smoke copies
         run: |
@@ -2008,6 +2010,7 @@ jobs:
           rpm -qp --scripts "$rpm_path" | grep -Fq polaris-spaces-setup
           dnf install -y "$kms_rpm_path"
           helper=/usr/libexec/polaris/polaris-kms
+          test "$(stat -c '%a %U %G' "$(dirname "$helper")")" = '755 root root'
           test "$(stat -c '%a %U %G' "$helper")" = '750 root polaris-kms'
           test "$(getcap "$helper")" = "$helper cap_sys_admin=ep"
           test -z "$(getcap /usr/bin/polaris)"

@@ -52,7 +52,7 @@ const spacesOff = { enabled: false, available: true, changing: false, failed: fa
 
 async function mockHost(page, { theme = 'director', stats = idle, certs = [{ uuid: 'device', name: 'Fixture handheld', client_family: 'nova', last_seen_at: 0 }],
   currentApp = '', currentAppAvailable = true, systemGpu = gpu, history = [], spaces = spacesOff } = {}) {
-  const host = { stats, spaces, currentApp, currentAppAvailable, streamDown: false, systemDown: false, requests: [], writes: [] }
+  const host = { stats, spaces, currentApp, currentAppAvailable, streamDown: false, systemDown: false, requests: [], writes: [], recent: '' }
   await page.addInitScript(({ skin, initial }) => {
     if (skin === null) localStorage.removeItem('polaris-theme')
     else localStorage.setItem('polaris-theme', skin)
@@ -86,7 +86,9 @@ async function mockHost(page, { theme = 'director', stats = idle, certs = [{ uui
     if (path === '/api/configLocale') return route.fulfill({ json: { locale: 'en' } })
     if (path === '/api/config') return route.fulfill({ json: config })
     if (path === '/api/settings/metadata') return route.fulfill({ status: 404, json: { status: false } })
-    if (path === '/api/apps') return route.fulfill({ json: { status: true, apps: catalog, current_app: host.currentApp, current_app_available: host.currentAppAvailable, host_name: 'Fixture Host', host_uuid: 'fixture' } })
+    // host.recent makes one title the most recently launched, so the stage features it.
+    const apps = host.recent ? catalog.map(app => app.uuid === host.recent ? { ...app, 'last-launched': 1760600000 } : app) : catalog
+    if (path === '/api/apps') return route.fulfill({ json: { status: true, apps, current_app: host.currentApp, current_app_available: host.currentAppAvailable, host_name: 'Fixture Host', host_uuid: 'fixture' } })
     if (path === '/api/stats/system') {
       if (host.systemDown || !systemGpu) return route.fulfill({ status: 503, json: { status: false, error: 'unavailable' } })
       return route.fulfill({ json: { gpu: systemGpu, displays: [{ name: 'HEADLESS-1' }], audio: { sink: 'alsa_output.usb-Fixture_DAC-00.analog-stereo' }, session_type: 'wayland' } })
@@ -97,13 +99,10 @@ async function mockHost(page, { theme = 'director', stats = idle, certs = [{ uui
     }
     if (path === '/api/multiseat/profiles') return route.fulfill({ json: host.spaces })
     if (path === '/api/clients/list') return route.fulfill({ json: { status: true, platform: 'linux', named_certs: certs } })
-    const artwork = path.match(/^\/api\/apps\/([^/]+)\/artwork\/(hero|logo)$/)
+    const artwork = path.match(/^\/api\/apps\/([^/]+)\/artwork\/(poster|hero|logo)$/)
     if (artwork) {
-      const svg = (artwork[2] === 'hero' ? heroes : logos)[artwork[1]]
-      return svg ? route.fulfill({ contentType: 'image/svg+xml', body: svg }) : route.fulfill({ status: 404, body: '' })
-    }
-    if (path === '/api/covers/image') {
-      const svg = covers[url.searchParams.get('name')]
+      const svg = artwork[2] === 'poster' ? covers[apps.find(app => app.uuid === artwork[1])?.name]
+        : (artwork[2] === 'hero' ? heroes : logos)[artwork[1]]
       return svg ? route.fulfill({ contentType: 'image/svg+xml', body: svg }) : route.fulfill({ status: 404, body: '' })
     }
     if (path === '/api/display/stream' || path === '/api/display/screenshot') {
@@ -275,7 +274,7 @@ test.describe('Mission Control stage', () => {
     await expect(title).toHaveText('Control Ultimate Edition')
     // The running app's real cover, framed; it is decorative next to the title it names.
     const art = stage(page).locator('[data-stage-artwork] img')
-    await expect(art).toHaveAttribute('src', './api/covers/image?name=Control%20Ultimate%20Edition')
+    await expect(art).toHaveAttribute('src', './api/apps/control/artwork/poster?media=current')
     await expect.poll(() => art.evaluate(img => img.complete && img.naturalWidth)).toBeGreaterThan(0)
     await expect(stage(page).locator('.mc-stage-backdrop')).toHaveCount(1)
     // The title's Steam background fills the stage, and its logo stands in for the title text,
@@ -347,7 +346,7 @@ test.describe('Mission Control stage', () => {
     // Diagnostics: closed by default; Session diagnostics opens it and moves there; updates keep it open.
     const toggle = page.locator('[data-mission-diagnostics-toggle]')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    await page.getByRole('button', { name: 'Session diagnostics', exact: true }).click()
+    await page.getByRole('button', { name: 'Session Diagnostics', exact: true }).click()
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await expect(toggle).toBeFocused()
     await expect(page.locator('[data-stream-pacing-readout]')).toBeVisible()
@@ -378,7 +377,7 @@ test.describe('Mission Control stage', () => {
     await page.goto('/#/')
     await stageMode(page, 'idle')
     const hero = page.locator('[data-dashboard-idle-hero]')
-    await expect(hero.locator('.mc-kicker')).toHaveText('Next up')
+    await expect(hero.locator('.mc-kicker')).toHaveText('Next Up')
     await expect(hero.locator('.mc-stage-title')).toHaveText('Control Ultimate Edition')
     await expect(hero.locator('[data-idle-signal="paired"]')).toContainText('1')
     await expect(hero.locator('[data-idle-signal="gpu"]')).toContainText('54')
@@ -387,8 +386,9 @@ test.describe('Mission Control stage', () => {
     await expect(launch).toHaveClass(/dashboard-action-button-primary/)
     const shelf = page.locator('[data-dashboard-play-rail]')
     await expect(shelf.locator('[data-dashboard-launch-app]')).toHaveCount(4)
-    await expect(shelf.locator('[data-dashboard-feature-app]')).toHaveCount(4)
-    await expect(shelf.locator('[data-dashboard-feature-app="control"]')).toHaveAttribute('aria-pressed', 'true')
+    // Each poster opens its own saved game's page by UUID.
+    await expect(shelf.locator('[data-dashboard-open-app]')).toHaveCount(4)
+    await expect(shelf.locator('[data-dashboard-open-app="control"]')).toHaveAttribute('href', '#/apps?game=control')
     // One way to the Library, on the shelf; the stage keeps to the title and its launch.
     await expect(hero.getByRole('link', { name: 'Library' })).toHaveCount(0)
     await expect(shelf.getByRole('link', { name: /^Library/ })).toHaveCount(1)
@@ -408,7 +408,7 @@ test.describe('Mission Control stage', () => {
     await shot(page, testInfo, 'idle-desktop-director.png', { deck: true })
   })
 
-  test('the shelf features a poster on click and launches only from Play', async ({ page }, testInfo) => {
+  test('the stage features the most recent title, a poster opens its game page, and only Play launches', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const host = await mockHost(page)
@@ -424,7 +424,7 @@ test.describe('Mission Control stage', () => {
     })
     const before = await placed()
     // Play stays out of the way until its poster is hovered or focused.
-    const pick = page.locator('[data-dashboard-feature-app="hades"]')
+    const pick = page.locator('[data-dashboard-open-app="hades"]')
     const play = page.locator('[data-dashboard-launch-app="hades"]')
     await expect(play).toHaveCSS('opacity', '0')
     await pick.hover()
@@ -436,15 +436,22 @@ test.describe('Mission Control stage', () => {
     await page.keyboard.press('Tab')
     await expect(play).toBeFocused()
     await expect(play).toHaveCSS('opacity', '1')
-    // Featuring swaps the stage, in place, without launching anything.
+    // A poster opens its game's Library page without launching anything; Back returns to it.
     await pick.focus()
     await page.keyboard.press('Enter')
-    await expect(pick).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('[data-dashboard-feature-app="control"]')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page).toHaveURL(/#\/apps\?game=hades$/)
+    await expect(page.locator('[data-game-page="hades"] [data-game-page-launch]')).toBeVisible()
+    await page.goBack()
+    await expect(pick).toBeFocused()
+    expect(host.writes).toEqual([])
+    // The stage features whichever title was launched last, in the same place.
+    host.recent = 'hades'
+    await page.reload()
+    await stageMode(page, 'idle')
     await expect(hero.locator('.mc-stage-title')).toHaveText('Hades II')
     await expect(hero.locator('[data-stage-launch]')).toHaveAccessibleName('Launch Hades II')
     await expect(keyart.locator('img')).toHaveCount(1)
-    await expect(keyart.locator('img')).toHaveAttribute('src', './api/covers/image?name=Hades%20II')
+    await expect(keyart.locator('img')).toHaveAttribute('src', './api/apps/hades/artwork/poster?media=current')
     await expect(hero.locator('.mc-stage-backdrop.is-loaded')).toHaveCount(1)
     // No Steam background: the softened cover stands in. A logo too dark for the stage keeps the text.
     await expect(hero.locator('[data-stage-hero]')).toHaveCount(0)
@@ -458,7 +465,9 @@ test.describe('Mission Control stage', () => {
     await readableOverArt(page, hero.locator('.mc-stage-meta'), 'featured meta')
     await shot(page, testInfo, 'idle-featured-hades.png')
     // A logo too faint to read keeps the title's name on the stage.
-    await page.locator('[data-dashboard-feature-app="long"]').click()
+    host.recent = 'long'
+    await page.reload()
+    await stageMode(page, 'idle')
     await expect(hero.locator('.mc-stage-title')).toHaveText(catalog[2].name)
     await expect(hero.locator('[data-stage-logo]')).toHaveCount(0)
     await expect(hero.locator('.mc-stage-title span')).toBeVisible()
@@ -468,7 +477,9 @@ test.describe('Mission Control stage', () => {
     await expect(hero.locator('.mc-stage-backdrop')).toHaveCount(0)
     // A pale background with a light grey logo: the logo would not hold 3:1 where the scrim is
     // thinnest, so the name stays visible; the missing cover leaves no key art.
-    await page.locator('[data-dashboard-feature-app="balatro"]').click()
+    host.recent = 'balatro'
+    await page.reload()
+    await stageMode(page, 'idle')
     await expect(hero.locator('.mc-stage-title')).toHaveText('Balatro')
     await expect(hero.locator('[data-stage-artwork]')).toHaveCount(0)
     // The crossfade briefly holds the leaving and entering layers; wait for it to settle.
@@ -482,12 +493,12 @@ test.describe('Mission Control stage', () => {
     await shot(page, testInfo, 'idle-featured-balatro-pale-midtone.png')
     expect(host.writes).toEqual([])
     // Play is the one shelf control that launches.
-    await page.locator('[data-dashboard-feature-app="long"]').hover()
+    await page.locator('[data-dashboard-open-app="long"]').hover()
     await page.locator('[data-dashboard-launch-app="long"]').click()
     await expect.poll(() => host.writes).toEqual(['POST /api/apps/launch'])
   })
 
-  test('a tap where Play is hidden features the poster and never launches', async ({ page }, testInfo) => {
+  test('a tap where Play is hidden opens the poster\'s game page and never launches', async ({ page }, testInfo) => {
     // A fine, hovering primary pointer receiving real touch input, as on a touchscreen laptop.
     // Chromium cannot report any-pointer: coarse beside a fine primary pointer, so this is the case
     // where Play stays hidden until the tap lands. Every measurement is attached to the result.
@@ -500,7 +511,7 @@ test.describe('Mission Control stage', () => {
     evidence.media = await page.evaluate(() => Object.fromEntries(['(pointer: fine)', '(pointer: coarse)', '(any-pointer: fine)', '(any-pointer: coarse)', '(hover: hover)', '(hover: none)', '(any-hover: hover)']
       .map(query => [query, matchMedia(query).matches])))
     expect(evidence.media).toMatchObject({ '(pointer: fine)': true, '(hover: hover)': true, '(any-pointer: coarse)': false })
-    const pick = page.locator('[data-dashboard-feature-app="hades"]')
+    const pick = page.locator('[data-dashboard-open-app="hades"]')
     const play = page.locator('[data-dashboard-launch-app="hades"]')
     await pick.scrollIntoViewIfNeeded()
     await page.mouse.move(1, 1)
@@ -509,20 +520,21 @@ test.describe('Mission Control stage', () => {
     expect(evidence.hiddenPlay).toEqual({ opacity: '0', pointerEvents: 'none' })
     const box = await play.boundingBox()
     evidence.tapPoint = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }
-    // Nothing unseen sits under the finger: the poster's feature button takes the hit.
+    // Nothing unseen sits under the finger: the poster's link takes the hit.
     evidence.hitAtPlayCentre = await page.evaluate(({ x, y }) => {
       const node = document.elementFromPoint(x, y)
-      return { feature: node?.getAttribute('data-dashboard-feature-app') || null, launch: node?.getAttribute('data-dashboard-launch-app') || null }
+      return { open: node?.getAttribute('data-dashboard-open-app') || null, launch: node?.getAttribute('data-dashboard-launch-app') || null }
     }, evidence.tapPoint)
-    expect(evidence.hitAtPlayCentre).toEqual({ feature: 'hades', launch: null })
+    expect(evidence.hitAtPlayCentre).toEqual({ open: 'hades', launch: null })
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [evidence.tapPoint] })
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    await expect(pick).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('[data-dashboard-idle-hero] .mc-stage-title')).toHaveText('Hades II')
+    await expect(page).toHaveURL(/#\/apps\?game=hades$/)
     await page.waitForTimeout(500)
     evidence.writesAfterTap = [...host.writes]
     expect(evidence.writesAfterTap).toEqual([])
+    await page.goBack()
+    await stageMode(page, 'idle')
     // Revealed by the pointer, Play is the explicit control that launches.
     await pick.hover()
     await expect(play).toHaveCSS('opacity', '1')
@@ -547,7 +559,9 @@ test.describe('Mission Control stage', () => {
     const width = await hero.evaluate(node => node.getBoundingClientRect().width / parseFloat(getComputedStyle(document.documentElement).fontSize))
     expect(width, 'stage width in rem').toBeGreaterThanOrEqual(40)
     expect(width, 'stage width in rem').toBeLessThan(52)
-    await page.locator('[data-dashboard-feature-app="balatro"]').click()
+    host.recent = 'balatro'
+    await page.reload()
+    await stageMode(page, 'idle')
     await expect(hero.locator('.mc-stage-title')).toHaveText('Balatro')
     // The crossfade briefly holds the leaving and entering layers; wait for it to settle.
     await expect(hero.locator('[data-stage-hero]')).toHaveCount(1)
@@ -557,7 +571,9 @@ test.describe('Mission Control stage', () => {
     await expect(hero.locator('.mc-stage-title span')).toBeVisible()
     await expect(hero.locator('.mc-stage-title span')).not.toHaveClass(/sr-only/)
     // Control's light logo still stands in for its name at this width.
-    await page.locator('[data-dashboard-feature-app="control"]').click()
+    host.recent = 'control'
+    await page.reload()
+    await stageMode(page, 'idle')
     await expect(hero.locator('[data-stage-logo]')).toBeVisible()
     await shot(page, testInfo, 'idle-medium-stage-control-logo.png')
     expect(host.writes).toEqual([])
@@ -635,7 +651,7 @@ test.describe('Mission Control stage', () => {
     expect(await theme()).toBe('director')
     await expect(page.locator('[data-tab-docs-link]')).toHaveCount(0)
     // The player picks a theme in the console; a reload keeps it, and keeps Nova's mode.
-    await page.getByRole('button', { name: 'Choose theme' }).click()
+    await page.getByRole('button', { name: 'Choose Theme' }).click()
     await page.getByRole('option', { name: /OLED/ }).click()
     expect(await theme()).toBe('oled')
     await page.reload()
@@ -673,7 +689,7 @@ test.describe('Mission Control stage', () => {
     await stageMode(page, 'idle')
     const actions = page.locator('[data-dashboard-idle-hero] .mc-stage-actions')
     const fix = actions.locator('[data-stage-priority-fix]')
-    await expect(fix).toHaveText('Open priority fix')
+    await expect(fix).toHaveText('Open Priority Fix')
     await expect(fix).toHaveClass(/dashboard-action-button-primary/)
     await expect(actions.locator('[data-stage-launch]')).toHaveClass(/dashboard-action-button-ghost/)
     await expect(page.locator('[data-dashboard-idle-hero] .mc-stage-note')).toContainText('need attention')
@@ -716,7 +732,7 @@ test.describe('Mission Control stage', () => {
     await page.evaluate(() => window.__dropStats())
     await stageMode(page, 'unavailable')
     await expect(stage(page)).toContainText('No report received yet')
-    await expect(stage(page)).not.toContainText('Last report')
+    await expect(stage(page)).not.toContainText('Last Report')
   })
 
   test('reduced motion draws no sparklines and keeps the live marker still', async ({ page }) => {
@@ -757,8 +773,12 @@ test.describe('Mission Control stage', () => {
       await readableOverArt(page, hero.locator('.mc-kicker'), `${theme} idle kicker`)
       await readableOverArt(page, hero.locator('.mc-stage-meta'), `${theme} idle meta`)
       await page.screenshot({ path: testInfo.outputPath(`theme-idle-${theme}.png`), animations: 'disabled' })
-      // The palest cover, featured from the shelf, still leaves the copy readable.
-      await page.locator('[data-dashboard-feature-app="hades"]').click()
+      // The palest cover, on the stage once it was launched last, still leaves the copy readable.
+      // A reload starts from the case's live report again, so the host goes idle once more.
+      host.recent = 'hades'
+      await page.reload()
+      await host.setStats(idle)
+      await stageMode(page, 'idle')
       await expect(hero.locator('.mc-stage-title')).toHaveText('Hades II')
       await expect(hero.locator('.mc-stage-backdrop.is-loaded')).toHaveCount(1)
       await readableOverArt(page, hero.locator('.mc-kicker'), `${theme} featured kicker`)
@@ -808,9 +828,9 @@ test.describe('Mission Control stage', () => {
     for (let press = 0; press < 4; press++) await page.keyboard.press('Enter')
     await expect(page.locator('[data-secret-code-panel]')).toHaveCount(0)
     await page.keyboard.press('Enter')
-    const panel = page.getByRole('dialog', { name: 'Enter a code' })
+    const panel = page.getByRole('dialog', { name: 'Enter a Code' })
     await expect(panel).toBeVisible()
-    const field = panel.getByLabel('Enter a code')
+    const field = panel.getByLabel('Enter a Code')
     await expect(field).toBeFocused()
     // An unknown code is ignored quietly: nothing plays and nothing is said.
     await page.keyboard.type('NOT A CODE')
@@ -837,8 +857,8 @@ test.describe('Mission Control stage', () => {
     await stageMode(page, 'idle')
     const version = page.locator('[data-app-version]')
     for (let press = 0; press < 5; press++) await version.click()
-    const panel = page.getByRole('dialog', { name: 'Enter a code' })
-    await panel.getByLabel('Enter a code').fill('POLARIS')
+    const panel = page.getByRole('dialog', { name: 'Enter a Code' })
+    await panel.getByLabel('Enter a Code').fill('POLARIS')
     await panel.getByRole('button', { name: 'Try' }).click()
     const trail = panel.locator('[data-star-trail]')
     await expect(trail).toHaveAttribute('data-star-trail-motion', 'still')
@@ -1154,7 +1174,7 @@ test.describe('Code panel acceptance #591', () => {
       expect(originalTheme.voidColor).toBe('#2a2840')
       await expect(page.locator('[data-secret-code-panel]')).toHaveCount(0)
       await expect(page.locator('[data-star-trail]')).toHaveCount(0)
-      const toggle = page.getByRole('button', { name: 'Toggle navigation', exact: true })
+      const toggle = page.getByRole('button', { name: 'Toggle Navigation', exact: true })
       if (await toggle.isVisible()) {
         if (activation === 'pointer') await toggle.click()
         else await toggle.press('Enter')
@@ -1172,8 +1192,8 @@ test.describe('Code panel acceptance #591', () => {
       for (let count = 0; count < 4; count++) await activate()
       await expect(page.locator('[data-secret-code-panel]')).toHaveCount(0)
       await activate()
-      const panel = page.getByRole('dialog', { name: 'Enter a code', exact: true })
-      const field = panel.getByLabel('Enter a code', { exact: true })
+      const panel = page.getByRole('dialog', { name: 'Enter a Code', exact: true })
+      const field = panel.getByLabel('Enter a Code', { exact: true })
       const close = panel.getByRole('button', { name: 'Close', exact: true })
       const submit = panel.getByRole('button', { name: 'Try', exact: true })
       await expect(panel).toBeVisible()

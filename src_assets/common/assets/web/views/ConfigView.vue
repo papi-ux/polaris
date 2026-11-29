@@ -12,6 +12,12 @@
       </div>
     </section>
 
+    <!-- Opened from a game's artwork or the SteamGridDB card: say where Save leads, and offer the way back. -->
+    <section v-if="returnTarget" class="settings-return surface-subtle" data-settings-return :data-settings-return-kind="returnTarget.kind">
+      <p class="text-sm text-silver">{{ returnTarget.kind === 'media' ? $t('config.key_return_media') : $t('config.key_return_marketplace') }}</p>
+      <RouterLink class="focus-ring text-sm text-ice underline" data-settings-return-link :to="returnTarget.route">{{ returnTarget.kind === 'media' ? $t('config.key_return_media_link') : $t('config.key_return_marketplace_link') }}</RouterLink>
+    </section>
+
     <section class="section-card settings-command-bar sticky top-4 z-20" role="region" :aria-label="$t('config.action_center')">
       <div class="settings-command-copy">
         <!-- The region is already named Action Center, so phones drop the visible eyebrow. -->
@@ -162,6 +168,7 @@
               :key="item.id"
               class="focus-ring settings-nav-button"
               :class="{ 'is-active': item.id === activeNavId }"
+              :aria-current="item.id === activeNavId ? 'page' : undefined"
               @click="selectNavTab(item.id)"
               :tabindex="0"
             >
@@ -173,12 +180,13 @@
     </aside>
 
     <div class="settings-main">
-      <div v-if="mobileNavItems.length" class="settings-mobile-tabs">
+      <div v-if="mobileNavItems.length" ref="mobileNavStrip" class="settings-mobile-tabs">
         <button
           v-for="item in mobileNavItems"
           :key="item.id"
           class="focus-ring settings-mobile-tab"
           :class="{ 'is-active': item.id === activeNavId }"
+          :aria-current="item.id === activeNavId ? 'page' : undefined"
           @click="selectNavTab(item.id)"
           :tabindex="0"
         >
@@ -225,6 +233,7 @@
             :key="tab.id"
             class="focus-ring settings-subnav-button"
             :class="{ 'is-active': tab.id === currentTab }"
+            :aria-current="tab.id === currentTab ? 'page' : undefined"
             @click="currentTab = tab.id"
             :tabindex="0"
           >
@@ -260,6 +269,8 @@
           :config="config"
           :platform="platform"
           :vdisplay="vdisplayStatus"
+          :pending-changes="pendingChanges"
+          :saved-display-mode="savedConfig?.linux_stream_mode || savedConfig?.stream_display_mode"
           :host-generation="hostGeneration"
         >
         </audio-video>
@@ -303,11 +314,18 @@
   </div>
 
   <div class="h-4"></div>
+  <UnsavedChangesDialog :open="!!leaving" :title="$t('config.leave_title')" :message="$t('config.leave_desc')"
+    :changes="pendingChanges.map(change => change.label)" :more-label="$t('config.leave_more', { count: Math.max(0, pendingChanges.length - 6) })"
+    :keep-label="$t('config.leave_keep')" :discard-label="$t('config.leave_discard')" :save-label="$t('config.leave_save')"
+    :saving-label="$t('config.leave_saving')" :saving="!!leaving?.saving" :error="leaving?.error || ''"
+    @keep="keepEditing" @discard="discardAndLeave" @save="saveAndLeave" />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, provide, onMounted, inject, watch, onUnmounted, nextTick } from 'vue'
+import { onBeforeRouteLeave, routeLocationKey, routerKey } from 'vue-router'
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog.vue'
 import General from '../configs/tabs/General.vue'
 import Inputs from '../configs/tabs/Inputs.vue'
 import Network from '../configs/tabs/Network.vue'
@@ -332,6 +350,59 @@ import { normalizeSettingsSearchQuery, rankSettingsSearchTabs } from '../setting
 
 const { toast } = useToast()
 const i18n = inject('i18n')
+// The router is optional so the page can be mounted on its own in tests.
+const router = inject(routerKey, null)
+const route = inject(routeLocationKey, null)
+
+// Where a SteamGridDB key link came from: one game's artwork role, or a Marketplace card. Only these
+// two shapes are accepted, so the return can never lead anywhere else.
+const MEDIA_ROLES = ['poster', 'hero', 'logo', 'icon']
+const returnTarget = computed(() => {
+  const query = route?.query || {}
+  const text = value => typeof value === 'string' ? value : ''
+  if (query.return === 'media' && /^[0-9A-Za-z-]{1,64}$/.test(text(query.game)) && MEDIA_ROLES.includes(query.role)) {
+    return { kind: 'media', route: { path: '/apps', query: { media: query.game, role: query.role } } }
+  }
+  if (query.return === 'marketplace' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(text(query.plugin))) {
+    return { kind: 'marketplace', route: { path: '/plugins', query: { filter: 'artwork', focus: query.plugin } } }
+  }
+  return null
+})
+
+// Leaving with unsaved edits asks first. Nothing is asked when nothing changed, while Polaris restarts,
+// or when the console is reconnecting to the host.
+const leaving = ref(null)
+function leaveGuard(to) {
+  if (!hasUnsavedChanges.value || restarting.value || to.path === '/reconnecting') return true
+  leaving.value?.resolve(false)
+  return new Promise(resolve => { leaving.value = { resolve, saving: false, error: '' } })
+}
+if (router) onBeforeRouteLeave(leaveGuard)
+function keepEditing() {
+  const pending = leaving.value
+  leaving.value = null
+  pending?.resolve(false)
+}
+function discardAndLeave() {
+  const pending = leaving.value
+  resetLocalChanges()
+  leaving.value = null
+  pending?.resolve(true)
+}
+// Leaves only when the host confirms the save. A refusal keeps the edits and says why.
+async function saveAndLeave() {
+  const pending = leaving.value
+  if (!pending || pending.saving) return
+  leaving.value = { ...pending, saving: true, error: '' }
+  const ok = await save({ leavingPage: true }).catch(() => false)
+  if (leaving.value?.resolve !== pending.resolve) return
+  if (ok) {
+    leaving.value = null
+    pending.resolve(true)
+  } else {
+    leaving.value = { ...pending, saving: false, error: i18n.t('config.leave_save_failed') }
+  }
+}
 
 let fallbackDisplayModeCache = ""
 
@@ -746,6 +817,20 @@ const tabGroups = computed(() => {
     )
 })
 const mobileNavItems = computed(() => tabGroups.value.flatMap(group => group.items))
+const mobileNavStrip = ref(null)
+
+function revealCurrentCategory() {
+  const strip = mobileNavStrip.value
+  const current = strip?.querySelector('[aria-current="page"]')
+  if (!current || !strip.clientWidth) return
+  const viewport = strip.getBoundingClientRect()
+  const item = current.getBoundingClientRect()
+  // Only scroll the category strip. Entering a panel must not move the page vertically.
+  if (item.left < viewport.left) strip.scrollLeft += item.left - viewport.left
+  else if (item.right > viewport.right) strip.scrollLeft += item.right - viewport.right
+}
+
+watch([mobileNavStrip, activeNavId, mobileNavItems], revealCurrentCategory, { flush: 'post' })
 const searchSummary = computed(() => i18n.t('config.search_results', { query: searchQuery.value, count: matchingTabs.value.length }))
 const searchHasResults = computed(() => matchingTabs.value.length > 0)
 const PYROWAVE_SEARCH_TARGET = 'pyrowave'
@@ -789,16 +874,18 @@ const optionMetadataByKey = computed(() => {
   })
   return Object.fromEntries(entries)
 })
-const pendingChanges = computed(() => {
-  if (!config.value || !initialSerialized.value) return []
-
-  let baseline = {}
+const savedConfig = computed(() => {
+  if (!initialSerialized.value) return null
   try {
-    baseline = JSON.parse(initialSerialized.value)
+    return JSON.parse(initialSerialized.value)
   } catch {
-    return []
+    return null
   }
+})
 
+const pendingChanges = computed(() => {
+  const baseline = savedConfig.value
+  if (!config.value || !baseline) return []
   const current = serialize()
   const keys = Array.from(new Set([
     ...Object.keys(baseline),
@@ -1094,7 +1181,9 @@ function serialize() {
   return configCopy
 }
 
-function save() {
+// leavingPage: Save and Leave. It reports the host's answer and never offers a restart, because the page
+// that could restart Polaris is about to close; the restart waits until the player asks for it.
+function save({ leavingPage = false } = {}) {
   if (!config.value || saving.value) return Promise.resolve(false)
   saving.value = true
   saved.value = false
@@ -1104,6 +1193,8 @@ function save() {
   // The response confirms this submission, not edits typed while it was in flight.
   const submittedSerialized = JSON.stringify(configCopy)
   const clearSteamGridDbApiKey = configCopy.clear_steamgriddb_api_key === true
+  // Only whether a key was typed is kept; the key itself never leaves the form.
+  const savingSteamGridDbKey = typeof configCopy.steamgriddb_api_key === 'string' && configCopy.steamgriddb_api_key.trim() !== '' && !clearSteamGridDbApiKey
   const previous = JSON.parse(initialSerialized.value || '{}')
 
   tabs.value.forEach(tab => {
@@ -1144,7 +1235,12 @@ function save() {
       savedNeedsRestart.value = saveNeedsRestart(result) || restartPending.value
       restartPending.value = savedNeedsRestart.value
       initialSerialized.value = submittedSerialized
-      if (savedNeedsRestart.value) {
+      if (leavingPage) {
+        toast(savedNeedsRestart.value ? i18n.t('config.saved_restart_later_note') : i18n.t('config.saved_live_note'), 'success', 8000)
+      } else if (savingSteamGridDbKey && returnTarget.value && router) {
+        toast(i18n.t(savedNeedsRestart.value ? 'config.key_saved_returning_restart_later' : 'config.key_saved_returning'), 'success', 8000)
+        router.push(returnTarget.value.route)
+      } else if (savedNeedsRestart.value) {
         toast(
           i18n.t('config.saved_restart_needed_note') || 'Saved. Polaris uses these settings after it restarts.',
           'success',
@@ -1430,13 +1526,12 @@ function loadConfig() {
 loadConfig()
 
 function handleHash() {
-    let hash = window.location.hash
-    let configHash = ''
-    if (hash.includes('#/config#')) {
-      configHash = hash.split('#/config#')[1]
-    } else if (hash.includes('#/config')) {
-      return
-    }
+    // '#/config#key' or, from a key link, '#/config?return=…#key': the target follows the second '#'.
+    const hash = window.location.hash
+    if (!hash.startsWith('#/config')) return
+    const inner = hash.indexOf('#', 1)
+    if (inner < 0) return
+    const configHash = hash.slice(inner + 1)
 
     if (configHash) {
       let stripped_hash = configHash
@@ -1487,6 +1582,7 @@ onMounted(() => {
   window.addEventListener('polaris:live-tuning-saved', acceptOwnLiveTuningSave)
   document.addEventListener('visibilitychange', refreshHostOnReturn)
   window.addEventListener('focus', refreshHostOnReturn)
+  window.addEventListener('resize', revealCurrentCategory)
   handleHash()
   window.addEventListener("hashchange", handleHash)
 })
@@ -1511,10 +1607,42 @@ onUnmounted(() => {
   window.removeEventListener('polaris:live-tuning-saved', acceptOwnLiveTuningSave)
   document.removeEventListener('visibilitychange', refreshHostOnReturn)
   window.removeEventListener('focus', refreshHostOnReturn)
+  window.removeEventListener('resize', revealCurrentCategory)
   clearSearchHighlight()
   window.removeEventListener("hashchange", handleHash)
 })
 </script>
 
 <style scoped>
+@reference "../app.css";
+
+.settings-nav-button {
+  @apply flex w-full items-center rounded-lg border border-storm/15 bg-deep/20 px-4 py-3 text-left transition-[border-color,background-color,color,transform,box-shadow] duration-200 hover:border-storm/35 hover:bg-deep/35;
+}
+
+.settings-nav-button.is-active {
+  @apply border-ice/40 bg-twilight/35 shadow-[0_10px_30px_rgba(0,0,0,0.18)];
+}
+
+.settings-mobile-tabs {
+  @apply flex gap-2 overflow-x-auto px-1 py-1 xl:hidden;
+  /* Keep native horizontal scroll and its scrollbar available for overflow. */
+  scrollbar-width: thin;
+}
+
+.settings-mobile-tab {
+  @apply min-h-11 whitespace-nowrap rounded-lg border border-storm/25 bg-deep/35 px-3 py-1.5 text-sm text-storm transition-[border-color,background-color,color] duration-200 hover:border-storm/45 hover:text-silver;
+}
+
+.settings-mobile-tab.is-active {
+  @apply border-ice/40 bg-twilight/35 text-ice;
+}
+
+.settings-subnav-button {
+  @apply min-h-11 rounded-lg border border-storm/20 bg-deep/35 px-3 py-1.5 text-sm text-storm transition-[border-color,background-color,color] duration-200 hover:border-storm/40 hover:text-silver;
+}
+
+.settings-subnav-button.is-active {
+  @apply border-ice/40 bg-twilight/35 text-ice;
+}
 </style>

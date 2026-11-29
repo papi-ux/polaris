@@ -406,6 +406,7 @@ namespace wl {
     platf::touch_port_t viewport;
     /// What the compositor said about this output's place on the desktop.
     output_layout::output_t layout;
+    std::int32_t current_refresh_millihz {};  ///< From the current wl_output mode, zero when unknown.
     wl_output_listener wl_listener;
     zxdg_output_v1_listener xdg_listener;
   };
@@ -613,6 +614,7 @@ namespace wl {
     std::string description;
     platf::touch_port_t viewport;
     output_layout::output_t layout;
+    std::int32_t current_refresh_millihz {};  ///< From the current wl_output mode, zero when unknown.
   };
 
   inline std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr) {

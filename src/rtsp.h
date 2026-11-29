@@ -16,6 +16,7 @@
 // local includes
 #include "crypto.h"
 #include "launch_failure.h"
+#include "pyrowave_availability.h"
 #include "session_input_capabilities.h"
 #include "stream_bitrate.h"
 #include "thread_safe.h"
@@ -58,6 +59,8 @@ namespace rtsp_stream {
     std::string av_ping_payload;
     uint32_t control_connect_data;
 
+    // The saved game admitted for this host stream. Empty for other session types.
+    std::string history_game_uuid;
     std::string device_name;
     std::string unique_id;
     /**
@@ -239,6 +242,10 @@ namespace rtsp_stream {
     // empty when it did not say. It selects nothing: the handshake still picks the codec. It only
     // lets a refusal that depends on the codec happen where its reason reaches the client.
     std::string requested_video_codec;
+    // Set by the selected producer, then inherited by clients joining this app.
+    pyrowave_availability::sdr_source_e pyrowave_sdr_source = pyrowave_availability::sdr_source_e::none;
+
+    int refuse_declared_pyrowave_hdr(bool requested_hdr) const;
     std::string optimization_source;
     std::string optimization_reasoning;
     std::string optimization_confidence;
@@ -403,6 +410,9 @@ namespace rtsp_stream {
     int start_result
   );
   void add_session_for_tests(launch_session_t &launch_session, bool stopping);
+  /// Run the session through the real RTSP handlers over loopback.
+  int announce_for_tests(launch_session_t &session, const std::string &sdp, std::string *reason = nullptr);
+  std::string describe_for_tests(launch_session_t &session);
   /// The same, streaming the given video format.
   void add_session_for_tests(launch_session_t &launch_session, bool stopping, int video_format);
 #endif

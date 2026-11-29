@@ -113,7 +113,7 @@ describe('Mission Control Doctor', () => {
     expect(card.text()).not.toContain('Mean target interval error')
     expect(card.text()).not.toContain('Explain')
     const more = await openMore(card)
-    expect(more.get('summary').text()).toBe('Why Doctor says this')
+    expect(more.get('summary').text()).toBe('Why Doctor Says This')
     expect(more.text()).toContain('Confidence: high')
     expect(more.get('[data-doctor-expected]').text()).toContain('Motion should even out')
     expect(more.get('[data-doctor-evidence]').text()).toContain('Mean target interval error · 8.3 ms · Watching')

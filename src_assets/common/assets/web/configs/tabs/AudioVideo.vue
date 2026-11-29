@@ -11,6 +11,7 @@ import SelectableCard from '../../components/SelectableCard.vue'
 import StatTile from '../../components/StatTile.vue'
 import {
   applyStreamDisplayModeToConfig,
+  labelForStreamDisplayMode,
   resolveClientSettingsSync,
   resolveStreamDisplayMode,
   resolveStreamDisplayModeAvailability,
@@ -20,6 +21,8 @@ import { buildResolutionPlanner } from '../../display-resolution-planner'
 import { provenanceLabel, useConfigProjection } from '../../composables/useConfigProjection'
 import LiveTuningControl from '../../components/LiveTuningControl.vue'
 import { launchModeReadout } from '../../launch-mode-readout.js'
+import ReportedScreens from './audiovideo/ReportedScreens.vue'
+import { previewDisplayScenario } from './audiovideo/display-scenario.js'
 import { useLiveTuning } from '../../composables/useLiveTuning'
 
 const $t = inject('i18n').t;
@@ -30,6 +33,8 @@ const props = defineProps([
   'vdisplay',
   'min_fps_factor',
   'hostGeneration',
+  'pendingChanges',
+  'savedDisplayMode',
 ])
 
 const sudovdaStatus = {
@@ -221,21 +226,45 @@ const plannedStreamDisplayModes = [
 const streamDisplayMode = computed(() => resolveStreamDisplayMode(config.value))
 
 const selectedStreamDisplayMode = computed(() => (
-  streamDisplayModes.value.find((mode) => mode.id === streamDisplayMode.value) || streamDisplayModes.value[0]
+  streamDisplayModes.value.find((mode) => mode.id === streamDisplayMode.value) || {
+    id: streamDisplayMode.value, title: streamDisplayMode.value, available: false,
+    unavailableReason: 'This version of the settings screen does not recognize the selected mode.',
+  }
+))
+const displayScenario = computed(() => previewDisplayScenario(
+  selectedStreamDisplayMode.value, modeReadout(streamDisplayMode.value), config.value, $t,
 ))
 
+const scenarioFields = new Set([
+  'linux_stream_mode', 'stream_display_mode', 'linux_use_cage_compositor', 'linux_prefer_gpu_native_capture',
+  'headless_mode', 'capture', 'max_sessions', 'linux_virtual_display_backend',
+  'linux_primary_output', 'linux_streaming_output', 'headless_swap_mode',
+])
+const scenarioDirty = computed(() => props.pendingChanges?.some(({ key }) => scenarioFields.has(key)))
+
 const clientSettingsSync = computed(() => resolveClientSettingsSync(config.value))
-const streamDisplayRuntimeNotice = computed(() => (
-  resolveStreamDisplayRuntimeNotice(clientSettingsSync.value, streamDisplayMode.value)
-))
-const streamDisplayRuntimeNoticeTone = computed(() => {
-  if (streamDisplayRuntimeNotice.value.state === 'synced') {
-    return 'border-success/25 bg-success/10 text-success-bright'
-  }
-  if (streamDisplayRuntimeNotice.value.state === 'pending_relaunch' || streamDisplayRuntimeNotice.value.state === 'unsaved') {
-    return 'border-warning/25 bg-warning/10 text-warning-bright'
-  }
-  return 'border-storm/30 bg-deep/40 text-storm'
+// The older sync helper can infer missing labels from the editable form.
+// Only a projection or an explicit config-response field is a host report.
+const reportedDisplay = computed(() => hostStreamDisplay.value || {
+  configured: config.value.client_settings_stream_display_mode,
+  configured_label: config.value.client_settings_stream_display_mode_label,
+  effective: config.value.client_settings_effective_stream_display_mode,
+  effective_label: config.value.client_settings_effective_stream_display_mode_label,
+  relaunch_required: clientSettingsSync.value.relaunchRequired,
+})
+const reportedLabel = (key) => reportedDisplay.value[key + '_label']
+  || labelForStreamDisplayMode(reportedDisplay.value[key]) || reportedDisplay.value[key] || $t('config.display_not_reported')
+const savedModeLabel = computed(() => streamDisplayModes.value.find(mode => mode.id === props.savedDisplayMode)?.title
+  || props.savedDisplayMode || reportedLabel('configured'))
+const streamDisplayRuntimeNotice = computed(() => {
+  const report = reportedDisplay.value
+  const { state } = resolveStreamDisplayRuntimeNotice({
+    available: Boolean(report.configured && report.effective),
+    desiredMode: report.configured,
+    effectiveMode: report.effective,
+    relaunchRequired: report.relaunch_required === true,
+  }, streamDisplayMode.value)
+  return { state }
 })
 const clientSettingsSyncBadge = computed(() => {
   if (!clientSettingsSync.value.available) return $t('config.av_nova_sync_badge_unavailable')
@@ -257,11 +286,6 @@ const clientSettingsSyncCopy = computed(() => {
   }
   return $t('config.av_nova_sync_copy_synced')
 })
-const streamDisplayRelaunchRequired = computed(() => (
-  hostStreamDisplay.value
-    ? hostStreamDisplay.value.relaunch_required === true
-    : clientSettingsSync.value.relaunchRequired
-))
 // The newest committed config write, from either writer, when the host reports it.
 const lastConfigWrite = computed(() => {
   const notes = projection.provenance.value
@@ -281,15 +305,15 @@ const lastConfigWriteRow = computed(() => {
 const clientSettingsRows = computed(() => [
   {
     label: $t('config.av_nova_sync_row_display_mode'),
-    value: hostStreamDisplay.value?.configured_label || clientSettingsSync.value.desiredModeLabel,
+    value: reportedLabel('configured'),
     note: $t('config.av_nova_sync_note_next_stream'),
   },
   {
     label: $t('config.av_nova_sync_row_effective_mode'),
-    value: hostStreamDisplay.value?.effective_label || clientSettingsSync.value.effectiveModeLabel,
-    note: streamDisplayRelaunchRequired.value
+    value: reportedLabel('effective'),
+    note: reportedDisplay.value.relaunch_required
       ? $t('config.av_nova_sync_note_pending')
-      : $t('config.av_nova_sync_note_synced'),
+      : reportedDisplay.value.effective ? $t('config.av_nova_sync_note_synced') : '',
   },
   ...(lastConfigWriteRow.value ? [lastConfigWriteRow.value] : []),
 ])
@@ -468,25 +492,52 @@ function updateDisplayPlannerSource(event) {
     <section class="settings-section">
       <div class="settings-section-header">
         <div class="section-kicker">Streaming</div>
-        <h3 class="settings-section-title">Where games run</h3>
+        <h3 class="settings-section-title">Where Games Run</h3>
       </div>
 
       <div class="settings-inline-stack">
         <div v-if="isLinux" class="settings-subtle-surface space-y-4">
-          <div class="flex items-start justify-between gap-4">
-            <div class="min-w-0">
-              <div class="section-kicker">Launch mode</div>
-              <div class="mt-2 text-sm text-storm">
-                Choose what appears on the stream and whether the host monitors are used. Polaris chooses the capture method automatically.
-                <a href="https://papi-ux.com/docs/launch-modes/" target="_blank" class="focus-ring text-ice hover:underline">Launch mode guide</a>
-              </div>
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="section-kicker">Launch Mode</div>
+              <span class="shrink-0 whitespace-nowrap rounded-full max-w-full overflow-hidden text-ellipsis border border-ice/20 bg-ice/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-eyebrow text-ice">
+                {{ selectedStreamDisplayMode.title }}
+              </span>
             </div>
-            <span class="shrink-0 whitespace-nowrap rounded-full border border-ice/20 bg-ice/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-eyebrow text-ice">
-              {{ selectedStreamDisplayMode.title }}
-            </span>
+            <p class="mt-2 text-sm text-storm">
+              Choose what appears on the stream and whether the host monitors are used. Polaris chooses the capture method automatically.
+              <a href="https://papi-ux.com/docs/launch-modes/" target="_blank" class="focus-ring text-ice hover:underline">Launch Mode Guide</a>
+            </p>
           </div>
 
-          <div class="grid gap-3 xl:grid-cols-2" data-stream-display-mode-picker>
+          <ReportedScreens :output-name="String(config.output_name || '')" data-display-stage="screens" />
+          <section class="rounded-xl border border-ice/25 bg-ice/5 p-4" aria-label="Display preview" data-display-stage="scenario" data-selected-stream-path>
+            <h4 class="text-base font-semibold text-silver">{{ $t('config.display_connect_scenario') }} · {{ selectedStreamDisplayMode.title }}</h4>
+            <p class="mt-1 text-sm text-storm">{{ scenarioDirty ? $t('config.display_draft_scenario') : $t('config.display_default_scenario') }}</p>
+            <dl class="mt-4 grid gap-4 lg:grid-cols-3" aria-live="polite" aria-atomic="true">
+              <div>
+                <dt class="text-sm font-medium text-silver">Local monitor</dt>
+                <dd class="mt-1 text-sm leading-relaxed text-storm">{{ displayScenario.monitor }}</dd>
+              </div>
+              <div>
+                <dt class="text-sm font-medium text-silver">First remote player</dt>
+                <dd class="mt-1 text-sm leading-relaxed text-storm">{{ displayScenario.player }}</dd>
+              </div>
+              <div>
+                <dt class="text-sm font-medium text-silver">Second player</dt>
+                <dd class="mt-1 text-sm leading-relaxed text-storm">{{ displayScenario.second }}</dd>
+              </div>
+            </dl>
+            <div class="mt-4 border-t border-storm/25 pt-3 text-sm text-storm" data-stream-display-runtime-notice>
+              <dl class="grid gap-x-5 gap-y-1 sm:grid-cols-2">
+                <div><dt class="text-xs text-support">{{ $t('config.display_saved_mode') }}</dt><dd class="text-silver" data-display-saved>{{ savedModeLabel }}</dd></div>
+                <div><dt class="text-xs text-support">{{ $t('config.display_reported_mode') }}</dt><dd class="text-silver" data-display-effective>{{ reportedLabel('effective') }}</dd></div>
+              </dl>
+              <p v-if="streamDisplayRuntimeNotice.state === 'pending_relaunch'" class="mt-1 text-warning-bright">The host reported a pending relaunch.</p>
+            </div>
+          </section>
+
+          <div class="grid gap-3 xl:grid-cols-2" data-display-stage="modes" data-stream-display-mode-picker>
             <article
               v-for="mode in streamDisplayModes"
               :key="mode.id"
@@ -543,7 +594,7 @@ function updateDisplayPlannerSource(event) {
                 <p><span class="font-medium text-silver">{{ $t('config.launch_mode_screens') }}</span> {{ $t(`config.launch_mode_screens_${modeReadout(mode.id).physical}`) }}</p>
                 <p v-if="modeReadout(mode.id).monitorOffAlternative">{{ $t('config.launch_mode_monitor_off_alternative') }}</p>
                 <button v-if="mode.available === false && alternativeMode(mode.id)" type="button"
-                  class="focus-ring rounded-md border border-storm/40 px-3 py-2 text-silver hover:border-ice"
+                  class="focus-ring compact-action border-storm/40 text-silver hover:border-ice"
                   :data-launch-mode-alternative="mode.id" @click="setStreamDisplayMode(alternativeMode(mode.id).id)">
                   {{ $t('config.launch_mode_use_alternative', { mode: alternativeMode(mode.id).title }) }}
                 </button>
@@ -551,36 +602,6 @@ function updateDisplayPlannerSource(event) {
             </article>
           </div>
 
-          <div class="rounded-xl border border-ice/25 bg-ice/5 p-4" data-selected-stream-path>
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div class="min-w-0">
-                <div class="section-kicker">Current path</div>
-                <h4 class="mt-1 text-base font-semibold text-silver">{{ selectedStreamDisplayMode.title }}</h4>
-                <p class="mt-2 text-sm leading-relaxed text-storm">{{ selectedStreamDisplayMode.copy }}</p>
-              </div>
-              <span class="meta-pill shrink-0 border-ice/25 bg-ice/10 text-ice">Selected</span>
-            </div>
-            <div class="mt-3 grid gap-3 lg:grid-cols-2">
-              <StatTile tile-class="py-2.5" label="Player impact">
-                <template #value>
-                  <div class="mt-1 text-xs leading-relaxed text-storm">{{ selectedStreamDisplayMode.impact }}</div>
-                </template>
-              </StatTile>
-              <StatTile tile-class="py-2.5" label="Capture path">
-                <template #value>
-                  <div class="mt-1 text-xs leading-relaxed text-storm">{{ selectedStreamDisplayMode.technical }}</div>
-                </template>
-              </StatTile>
-            </div>
-          </div>
-
-          <div
-            class="rounded-2xl border p-4 text-sm leading-relaxed"
-            :class="streamDisplayRuntimeNoticeTone"
-            data-stream-display-runtime-notice
-          >
-            {{ streamDisplayRuntimeNotice.copy }}
-          </div>
 
           <div
             v-if="streamDisplayMode === 'headless_dongle'"
@@ -588,13 +609,13 @@ function updateDisplayPlannerSource(event) {
             data-dongle-outputs
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="section-kicker">Dongle outputs</div>
+              <div class="section-kicker">Dongle Outputs</div>
               <button
                 type="button"
                 class="focus-ring rounded-lg border border-storm/40 px-2 py-1 text-xs text-silver hover:border-ice"
                 @click="refreshDongleOutputs"
               >
-                Detect connectors
+                Detect Connectors
               </button>
             </div>
             <p class="text-sm text-storm">
@@ -603,7 +624,7 @@ function updateDisplayPlannerSource(event) {
             <p v-if="dongleDetectStatus" class="text-xs text-ice">{{ dongleDetectStatus }}</p>
             <div class="grid gap-3 sm:grid-cols-2">
               <label class="block text-sm text-storm">
-                Streaming output (dongle)
+                Streaming Output (Dongle)
                 <select
                   v-model="config.linux_streaming_output"
                   class="settings-input mt-1"
@@ -625,7 +646,7 @@ function updateDisplayPlannerSource(event) {
                 />
               </label>
               <label class="block text-sm text-storm">
-                Primary output (real panel)
+                Primary Output (Real Panel)
                 <select
                   v-model="config.linux_primary_output"
                   class="settings-input mt-1"
@@ -647,7 +668,7 @@ function updateDisplayPlannerSource(event) {
                 />
               </label>
               <label class="block text-sm text-storm sm:col-span-2">
-                Swap mode
+                Swap Mode
                 <select
                   v-model="config.headless_swap_mode"
                   class="settings-input mt-1"
@@ -673,19 +694,22 @@ function updateDisplayPlannerSource(event) {
           <details class="settings-disclosure rounded-xl border border-storm/30 bg-deep/25" data-linux-path-details>
             <summary class="settings-disclosure-summary p-4">
               <div>
-                <div class="section-kicker">Advanced & diagnostics</div>
-                <h4 class="mt-1 text-sm font-semibold text-silver">Setup, client sync, and technical controls</h4>
+                <div class="section-kicker">Advanced & Diagnostics</div>
+                <h4 class="mt-1 text-sm font-semibold text-silver">Setup, Client Sync, and Technical Controls</h4>
                 <div class="mt-1 text-xs leading-relaxed text-storm">Open this when configuring a new path or investigating a stream that does not match the selected mode.</div>
               </div>
               <svg class="settings-disclosure-chevron h-4 w-4 shrink-0 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 9-7 7-7-7" /></svg>
             </summary>
 
             <div class="space-y-3 border-t border-storm/20 p-4">
+              <div v-if="selectedStreamDisplayMode.technical" class="text-sm text-storm">
+                <span class="font-medium text-silver">Capture path</span> · {{ selectedStreamDisplayMode.technical }}
+              </div>
               <StatTile tile-class="p-3" data-capture-path-explainer>
-                <div class="text-sm font-semibold text-silver">How capture works</div>
+                <div class="text-sm font-semibold text-silver">How Capture Works</div>
                 <p class="mt-1 text-xs leading-relaxed text-storm">
                   Polaris picks the capture path after the launch mode is set: GPU-native keeps frames on the GPU, while System-memory capture copies through RAM and can be the intended safe path on AMD and Intel.
-                  <a href="https://papi-ux.com/docs/launch-modes/#how-capture-works" target="_blank" class="focus-ring text-ice hover:underline">How capture works</a>
+                  <a href="https://papi-ux.com/docs/launch-modes/#how-capture-works" target="_blank" class="focus-ring text-ice hover:underline">How Capture Works</a>
                 </p>
               </StatTile>
 
@@ -693,7 +717,7 @@ function updateDisplayPlannerSource(event) {
                 <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                   <div>
                     <div class="section-kicker">Linux Streaming Setup</div>
-                    <h4 class="mt-2 text-sm font-semibold text-silver">Minimal checklist for this path</h4>
+                    <h4 class="mt-2 text-sm font-semibold text-silver">Minimal Checklist for This Path</h4>
                     <div class="mt-1 text-sm leading-relaxed text-storm">
                       Default is <strong class="text-silver">Private Stream (labwc)</strong>. Gamescope works when the host stack is ready.
                       Only the steps for the selected path are shown.
@@ -712,7 +736,7 @@ function updateDisplayPlannerSource(event) {
                   </StatTile>
                 </div>
                 <div class="mt-3 text-xs text-storm">
-                  Full setup detail: <a href="https://papi-ux.com/docs/launch-modes/#linux-setup-checklist" target="_blank" class="focus-ring text-ice hover:underline">Linux setup checklist</a>
+                  Full Setup Detail: <a href="https://papi-ux.com/docs/launch-modes/#linux-setup-checklist" target="_blank" class="focus-ring text-ice hover:underline">Linux Setup Checklist</a>
                 </div>
               </div>
 
@@ -739,7 +763,7 @@ function updateDisplayPlannerSource(event) {
                   </div>
                 </div>
                 <div class="surface-muted p-3">
-                  <div class="text-xs font-semibold uppercase tracking-eyebrow text-success">GPU path</div>
+                  <div class="text-xs font-semibold uppercase tracking-eyebrow text-success">GPU Path</div>
                   <div class="mt-2 text-sm leading-relaxed text-storm">
                     {{ isLabwcPath
                       ? 'GPU-native is a labwc capture preference. Force it only when diagnostics show CPU/SHM fallback.'
@@ -749,7 +773,7 @@ function updateDisplayPlannerSource(event) {
                   </div>
                 </div>
                 <div class="surface-muted p-3">
-                  <div class="text-xs font-semibold uppercase tracking-eyebrow text-warning-bright">FPS target</div>
+                  <div class="text-xs font-semibold uppercase tracking-eyebrow text-warning-bright">FPS Target</div>
                   <div class="mt-2 text-sm leading-relaxed text-storm">A 120 FPS client target still needs the game/output to render above 60 FPS; Polaris will show the live gap on the dashboard.</div>
                 </div>
               </div>
@@ -758,7 +782,7 @@ function updateDisplayPlannerSource(event) {
                 <summary class="settings-disclosure-summary p-4">
                   <div>
                     <div class="section-kicker">Advanced</div>
-                    <h4 class="mt-2 text-sm font-semibold text-silver">labwc runtime flags</h4>
+                    <h4 class="mt-2 text-sm font-semibold text-silver">labwc Runtime Flags</h4>
                     <div class="mt-1 text-sm text-storm">These keys only affect Private Stream / labwc paths. Hidden when Gamescope or host paths are selected.</div>
                   </div>
                   <svg class="settings-disclosure-chevron h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 9-7 7-7-7" /></svg>
@@ -766,7 +790,7 @@ function updateDisplayPlannerSource(event) {
 
                 <div class="grid gap-4 p-4 pt-0 xl:grid-cols-2">
                   <div class="surface-muted p-4">
-                    <div class="text-sm font-medium text-silver">Hidden-output request</div>
+                    <div class="text-sm font-medium text-silver">Hidden-Output Request</div>
                     <div class="mt-1 text-sm text-storm">Existing headless_mode config key. Enabled by Private Stream and Host Virtual Display.</div>
                     <div class="mt-3 rounded bg-deep/60 px-2 py-1 font-mono text-xs text-storm">headless_mode</div>
                     <label class="mt-4 flex items-center justify-between gap-4">
@@ -782,7 +806,7 @@ function updateDisplayPlannerSource(event) {
                   </div>
 
                   <div class="surface-muted p-4">
-                    <div class="text-sm font-medium text-silver">Private compositor runtime</div>
+                    <div class="text-sm font-medium text-silver">Private Compositor Runtime</div>
                     <div class="mt-1 text-sm text-storm">Existing linux_use_cage_compositor config key. Enabled by Private Stream and Private Stream (GPU-native).</div>
                     <div class="mt-3 rounded bg-deep/60 px-2 py-1 font-mono text-xs text-storm">linux_use_cage_compositor</div>
                     <label class="mt-4 flex items-center justify-between gap-4">
@@ -798,7 +822,7 @@ function updateDisplayPlannerSource(event) {
                   </div>
 
                   <div class="surface-muted p-4">
-                    <div class="text-sm font-medium text-silver">GPU-native capture preference</div>
+                    <div class="text-sm font-medium text-silver">GPU-Native Capture Preference</div>
                     <div class="mt-1 text-sm text-storm">Existing linux_prefer_gpu_native_capture config key. Enabled by Private Stream (GPU-native). When active, Polaris may force labwc windowed instead of hidden headless so capture can stay on the GPU if Private Stream would otherwise fall back.</div>
                     <div class="mt-3 rounded bg-deep/60 px-2 py-1 font-mono text-xs text-storm">linux_prefer_gpu_native_capture</div>
                     <label class="mt-4 flex items-center justify-between gap-4">
@@ -814,7 +838,7 @@ function updateDisplayPlannerSource(event) {
                   </div>
 
                   <div class="surface-muted p-4">
-                    <div class="text-sm font-medium text-silver">Capture telemetry profiling</div>
+                    <div class="text-sm font-medium text-silver">Capture Telemetry Profiling</div>
                     <div class="mt-1 text-sm text-storm">Emit timing summaries while validating capture backends.</div>
                     <div class="mt-3 rounded bg-deep/60 px-2 py-1 font-mono text-xs text-storm">linux_capture_profile</div>
                     <label class="mt-4 flex items-center justify-between gap-4">
@@ -832,7 +856,7 @@ function updateDisplayPlannerSource(event) {
               </details>
 
               <details class="rounded-lg border border-storm/30 bg-deep/30 p-4" data-planned-stream-modes>
-                <summary class="focus-ring cursor-pointer select-none text-sm font-semibold text-silver">Planned modes</summary>
+                <summary class="focus-ring cursor-pointer select-none text-sm font-semibold text-silver">Planned Modes</summary>
                 <div class="mt-3 grid gap-3 sm:grid-cols-2">
                   <div v-for="mode in plannedStreamDisplayModes" :key="mode.title" class="rounded-lg border border-storm/20 bg-void/20 p-3">
                     <div class="text-sm font-medium text-silver">{{ mode.title }}</div>
@@ -845,7 +869,7 @@ function updateDisplayPlannerSource(event) {
         </div>
 
         <div v-if="isWindows" class="settings-subtle-surface">
-          <div class="section-kicker">Windows display strategy</div>
+          <div class="section-kicker">Windows Display Strategy</div>
           <div class="mt-2 grid gap-3 xl:grid-cols-2">
             <Checkbox
               id="headless_mode"
@@ -893,7 +917,7 @@ function updateDisplayPlannerSource(event) {
     <section class="settings-section">
       <div class="settings-section-header">
         <div class="section-kicker">Live Tuning</div>
-        <h3 class="settings-section-title">Automatic bitrate adjustment</h3>
+        <h3 class="settings-section-title">Automatic Bitrate Adjustment</h3>
         <div class="settings-summary-copy">Applies immediately on supported streams. Launch presets remain separate.</div>
       </div>
       <LiveTuningControl />
@@ -903,7 +927,7 @@ function updateDisplayPlannerSource(event) {
       <summary class="settings-disclosure-summary">
         <div>
           <div class="section-kicker">Audio</div>
-          <h3 class="settings-section-title mt-2">Host audio capture</h3>
+          <h3 class="settings-section-title mt-2">Host Audio Capture</h3>
           <div class="settings-summary-copy">Choose the sink Polaris captures from and keep the host audio path predictable.</div>
         </div>
         <svg class="settings-disclosure-chevron h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 9-7 7-7-7" /></svg>
@@ -928,7 +952,7 @@ function updateDisplayPlannerSource(event) {
           />
           <div class="text-sm text-storm mt-1">{{ $tp('config.audio_sink_desc') }}</div>
           <div class="settings-subtle-surface mt-3 text-sm text-storm">
-            <div class="section-kicker">Lookup commands</div>
+            <div class="section-kicker">Lookup Commands</div>
             <PlatformLayout :platform="platform">
               <template #windows>
                 <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-silver">tools\audio-info.exe</pre>
@@ -950,7 +974,7 @@ pactl info | grep Source</pre>
         <PlatformLayout :platform="platform">
           <template #windows>
             <div class="settings-subtle-surface space-y-3">
-              <div class="section-kicker">Windows sink management</div>
+              <div class="section-kicker">Windows Sink Management</div>
 
               <div>
                 <label for="virtual_sink" class="block text-sm font-medium text-storm mb-1">{{ $t('config.virtual_sink') }}</label>
@@ -996,7 +1020,7 @@ pactl info | grep Source</pre>
       <summary class="settings-disclosure-summary">
         <div>
           <div class="section-kicker">Display</div>
-          <h3 class="settings-section-title mt-2">Outputs and fallback modes</h3>
+          <h3 class="settings-section-title mt-2">Outputs and Fallback Modes</h3>
           <div class="settings-summary-copy">Point Polaris at the right display and define how unsupported modes should fall back.</div>
         </div>
         <svg class="settings-disclosure-chevron h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 9-7 7-7-7" /></svg>
@@ -1128,7 +1152,7 @@ pactl info | grep Source</pre>
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
             SudoVDA Driver
           </div>
-          <div class="mt-2 text-sm text-storm">Current status: <span class="text-silver">{{ currentDriverStatus }}</span></div>
+          <div class="mt-2 text-sm text-storm">Current Status: <span class="text-silver">{{ currentDriverStatus }}</span></div>
           <div v-if="props.vdisplay" class="mt-2 text-sm text-warning-bright">Install or update the SudoVDA driver if Polaris should be able to create Windows virtual displays reliably.</div>
         </div>
 
@@ -1144,7 +1168,7 @@ pactl info | grep Source</pre>
       <summary class="settings-disclosure-summary">
         <div>
           <div class="section-kicker">Advanced Tuning</div>
-          <h3 class="settings-section-title mt-2">Manual bitrate and pacing</h3>
+          <h3 class="settings-section-title mt-2">Manual Bitrate and Pacing</h3>
           <div class="settings-summary-copy">Direct controls for bitrate ceilings, pacing floors, and the measured adaptive-bitrate range.</div>
         </div>
         <svg class="settings-disclosure-chevron h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 9-7 7-7-7" /></svg>
@@ -1216,4 +1240,15 @@ pactl info | grep Source</pre>
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  [data-display-stage] {
+    animation: display-section-enter 150ms ease-out backwards;
+  }
+  [data-display-stage="scenario"] { animation-delay: 25ms; }
+  [data-display-stage="modes"] { animation-delay: 50ms; }
+  @keyframes display-section-enter {
+    from { opacity: .86; transform: translateY(.2rem); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
 </style>

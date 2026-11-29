@@ -7,6 +7,7 @@
 #if !defined(_WIN32)
   #include "src/platform/linux/gamescope_process.h"
 
+  #include <algorithm>
   #include <chrono>
   #include <cstring>
   #include <filesystem>
@@ -14,9 +15,13 @@
   #include <string>
   #include <vector>
 
+  #include <cstdio>
+
   #include <fcntl.h>
   #include <sys/file.h>
   #include <sys/socket.h>
+  #include <sys/stat.h>
+  #include <sys/sysmacros.h>
   #include <sys/un.h>
   #include <unistd.h>
 
@@ -35,6 +40,19 @@ namespace {
       fs::create_directories(proc / "net");
       fs::create_directories(runtime);
       fs::create_directories(x11);
+      // The kernel's lock table always exists; a test adds the rows it needs.
+      std::ofstream(proc / "locks");
+    }
+
+    /// A row of the kernel's lock table: `pid` holds a lock on `inode` of `path`'s filesystem.
+    void add_held_lock(long pid, std::uint64_t inode, const fs::path &on_filesystem_of) {
+      struct stat where {};
+      ASSERT_EQ(stat(on_filesystem_of.c_str(), &where), 0);
+      char location[64];
+      std::snprintf(location, sizeof(location), "%02x:%02x:%llu", major(where.st_dev), minor(where.st_dev),
+                    static_cast<unsigned long long>(inode));
+      std::ofstream(proc / "locks", std::ios::app)
+        << ++lock_rows << ": FLOCK  ADVISORY  WRITE " << pid << ' ' << location << " 0 EOF\n";
     }
 
     ~fake_proc_tree_t() {
@@ -133,6 +151,7 @@ namespace {
     fs::path runtime;
     fs::path x11;
     std::string unix_rows;
+    int lock_rows = 0;
   };
 
   gp::lookup_paths_t paths_for(const fake_proc_tree_t &tree) {
@@ -200,6 +219,25 @@ TEST(GamescopeProcessOwnershipTests, MarkerRequiresExactGenerationRoleAndHeadles
   EXPECT_FALSE(gp::validated_marker(marker_path, "idle", paths_for(tree)).has_value());
 }
 
+TEST(GamescopeProcessOwnershipTests, PinsRenamedSelectedBuildAndRejectsOtherExecutableWithSameArgv) {
+  fake_proc_tree_t tree;
+  const fs::path selected = "/private/bin/polaris-gamescope";
+  auto paths = paths_for(tree);
+  paths.selected_gamescope = selected;
+  tree.add_process(420, 1, 9200, {selected.string(), "--backend=headless", "--", "game", "--hdr-enabled"});
+  const auto owner = gp::marker_for_pid(420, "runtime", paths);
+  ASSERT_TRUE(owner);
+  const auto file = tree.runtime / "polaris-gamescope.pid";
+  ASSERT_TRUE(gp::write_marker(file, *owner, paths));
+  EXPECT_EQ(gp::validated_marker(file, "runtime", paths), owner);
+  EXPECT_FALSE(gp::process_has_argument(*owner, "--hdr-enabled", paths));
+  tree.add_process(420, 1, 9200, {selected.string(), "--backend=headless"}, {}, "/other/bin/polaris-gamescope");
+  EXPECT_FALSE(gp::marker_for_pid(420, "runtime", paths));
+  EXPECT_FALSE(gp::validated_marker(file, "runtime", paths));
+  tree.add_process(420, 1, 9200, {selected.string(), "--", "game", "--backend=headless"});
+  EXPECT_FALSE(gp::marker_for_pid(420, "runtime", paths));
+}
+
 TEST(GamescopeProcessOwnershipTests, AcceptsAndPinsNixWrappedGamescopeExecutable) {
   fake_proc_tree_t tree;
   const fs::path wrapper = "/nix/store/fake-gamescope/bin/gamescope";
@@ -233,6 +271,24 @@ TEST(GamescopeProcessOwnershipTests, CapturesGenerationFromProcAndReadsExactArgu
   }));
   EXPECT_TRUE(gp::process_has_argument(*marker, "--hdr-enabled", paths_for(tree)));
   EXPECT_FALSE(gp::process_has_argument(*marker, "--hdr-debug-force-output", paths_for(tree)));
+}
+
+TEST(GamescopeProcessOwnershipTests, SteamIntegrationMatchesOnlyTheMarkedCompositor) {
+  fake_proc_tree_t tree;
+  const auto paths = paths_for(tree);
+  tree.add_process(410, 1, 9001, {"/usr/bin/gamescope", "--backend", "headless", "--", "player", "--steam"});
+  const auto without_steam = gp::marker_for_pid(410, "runtime", paths);
+  ASSERT_TRUE(without_steam.has_value());
+  EXPECT_TRUE(gp::process_matches_steam_integration(*without_steam, false, paths));
+  EXPECT_FALSE(gp::process_matches_steam_integration(*without_steam, true, paths));
+
+  tree.add_process(410, 1, 9002, {"/usr/bin/gamescope", "--backend", "headless", "--steam", "--", "sleep", "infinity"});
+  const auto with_steam = gp::marker_for_pid(410, "runtime", paths);
+  ASSERT_TRUE(with_steam.has_value());
+  EXPECT_TRUE(gp::process_matches_steam_integration(*with_steam, true, paths));
+  EXPECT_FALSE(gp::process_matches_steam_integration(*with_steam, false, paths));
+  EXPECT_FALSE(gp::process_matches_steam_integration(*without_steam, false, paths));
+  EXPECT_FALSE(gp::process_matches_steam_integration(*without_steam, true, paths));
 }
 
 TEST(GamescopeProcessOwnershipTests, PinsAbsoluteArgvWhenFileCapabilitiesHideProcExe) {
@@ -684,6 +740,121 @@ TEST(GamescopeProcessOwnershipTests, RefusesLiveUnownedSocketReclaim) {
   EXPECT_TRUE(gp::socket_has_live_holder(gamescope_socket, paths_for(tree)));
   EXPECT_FALSE(gp::remove_orphan_socket(gamescope_socket, paths_for(tree)));
   EXPECT_TRUE(fs::exists(gamescope_socket));
+}
+
+namespace {
+  /// Residue a drained gamescope leaves: its socket and its unlocked lock file, with no kernel row.
+  struct drained_residue_t {
+    fake_proc_tree_t tree;
+    fs::path socket = tree.runtime / "gamescope-0";
+    fs::path lock = socket.string() + ".lock";
+
+    drained_residue_t() {
+      std::ofstream(socket).put('\n');
+      std::ofstream(lock).put('\n');
+      tree.flush_unix_sockets();
+    }
+
+    /// A same-UID process whose fd table cannot be read: "fd" is not a directory.
+    void add_hidden_process(int pid) {
+      fs::create_directories(tree.proc / std::to_string(pid));
+      std::ofstream(tree.proc / std::to_string(pid) / "fd").put('\n');
+    }
+
+    /// A same-UID process whose fd directory lists, but one of whose links cannot be read.
+    void add_process_with_unreadable_link(int pid) {
+      const auto fd = tree.proc / std::to_string(pid) / "fd";
+      fs::create_directories(fd);
+      fs::create_symlink("pipe:[42]", fd / "0");
+      std::ofstream(fd / "1").put('\n');  // not a link: readlink fails as it does under EACCES
+    }
+
+    std::uint64_t inode_of(const fs::path &path) const {
+      struct stat path_stat {};
+      EXPECT_EQ(lstat(path.c_str(), &path_stat), 0);
+      return path_stat.st_ino;
+    }
+
+    /// An inode number no file under the runtime directory has.
+    std::uint64_t unnamed_inode() const {
+      std::uint64_t candidate = inode_of(lock) + 1000003;
+      for (const auto &entry : fs::recursive_directory_iterator(tree.runtime)) {
+        candidate = std::max(candidate, inode_of(entry.path()) + 1000003);
+      }
+      return candidate;
+    }
+  };
+}  // namespace
+
+TEST(GamescopeProcessOwnershipTests, ReclaimsResidueBesideSameUserProcessesWhoseFdsAreHidden) {
+  // #796: on KDE, kwin_wayland, (sd-pam), polkit-kde-auth, ssh-agent and sshd-session hide their fd
+  // tables, and systemd --user refuses readlink. No process held gamescope-0 and its lock was free,
+  // yet every reclaim was refused and the next launch got 503.
+  drained_residue_t residue;
+  residue.add_hidden_process(4180);
+  residue.add_process_with_unreadable_link(3224);
+
+  EXPECT_TRUE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_FALSE(fs::exists(residue.socket));
+  EXPECT_TRUE(fs::exists(residue.lock));
+}
+
+TEST(GamescopeProcessOwnershipTests, LocksOnNamedFilesAndReadableHoldersDoNotBlockReclaim) {
+  drained_residue_t residue;
+  // A hidden compositor holds its own named lock, as kwin_wayland holds wayland-1.lock.
+  residue.add_hidden_process(4180);
+  const auto kwin_lock = residue.tree.runtime / "wayland-1.lock";
+  std::ofstream(kwin_lock).put('\n');
+  residue.tree.add_held_lock(4180, residue.inode_of(kwin_lock), residue.lock);
+  // A readable process holds a lock on a file deleted from here; its fds name no Wayland lock.
+  residue.tree.add_process(6679, 1, 777, {"/usr/bin/bwrap"});
+  residue.tree.add_held_lock(6679, residue.unnamed_inode(), residue.lock);
+
+  EXPECT_TRUE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_FALSE(fs::exists(residue.socket));
+  EXPECT_TRUE(fs::exists(residue.lock));
+}
+
+TEST(GamescopeProcessOwnershipTests, AHiddenHolderOfALockOnADeletedFileBlocksReclaim) {
+  // The kernel's lock table is readable evidence: a hidden process holding a lock on an inode with
+  // no name here may be the unlinked predecessor of gamescope-0.lock.
+  drained_residue_t residue;
+  residue.add_hidden_process(4180);
+  residue.tree.add_held_lock(4180, residue.unnamed_inode(), residue.lock);
+
+  EXPECT_FALSE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_TRUE(fs::exists(residue.socket));
+  EXPECT_TRUE(fs::exists(residue.lock));
+}
+
+TEST(GamescopeProcessOwnershipTests, AnUnreadableLockTableBlocksReclaim) {
+  drained_residue_t residue;
+  residue.add_hidden_process(4180);
+  fs::remove(residue.tree.proc / "locks");
+
+  EXPECT_FALSE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_TRUE(fs::exists(residue.socket));
+}
+
+TEST(GamescopeProcessOwnershipTests, AGenuinelyHeldSocketStillBlocksReclaimBesideHiddenProcesses) {
+  drained_residue_t residue;
+  residue.add_hidden_process(4180);
+  residue.tree.add_unix_socket(702, residue.socket);
+  residue.tree.flush_unix_sockets();
+
+  EXPECT_FALSE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_TRUE(fs::exists(residue.socket));
+
+  // And a held lock blocks it too, whoever holds it.
+  residue.tree.replace_unix_socket(0, residue.tree.runtime / "unrelated");
+  residue.tree.flush_unix_sockets();
+  const int lock_fd = open(residue.lock.c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_GE(lock_fd, 0);
+  ASSERT_EQ(flock(lock_fd, LOCK_EX | LOCK_NB), 0);
+  EXPECT_FALSE(gp::remove_orphan_socket(residue.socket, paths_for(residue.tree)));
+  EXPECT_TRUE(fs::exists(residue.socket));
+  EXPECT_EQ(flock(lock_fd, LOCK_UN), 0);
+  EXPECT_EQ(close(lock_fd), 0);
 }
 #endif
 

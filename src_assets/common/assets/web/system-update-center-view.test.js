@@ -4,6 +4,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import HomeView from './views/HomeView.vue'
+import HostUpdateFlow from './components/HostUpdateFlow.vue'
 
 vi.mock('./composables/useSystemStats', async () => {
   const { ref } = await import('vue')
@@ -93,7 +94,7 @@ describe('Update Center with betas included', () => {
   it('says no newer beta is published beside the status, and lists the helper package too', async () => {
     const view = await updateCenter({ kmsHelper: true })
 
-    expect(view.summary).toContain('Current release · No beta newer than 1.4.13 is published yet, so stable 1.4.13 is the newest build.')
+    expect(view.summary).toContain('Current Release · No beta newer than 1.4.13 is published yet, so stable 1.4.13 is the newest build.')
     expect(view.kmsPackage).toBe('Polaris-kms-fedora44-x86_64.rpm')
     expect(view.details).toContain('Polaris-fedora44-x86_64.rpm')
     expect(view.details).toContain('The polaris-kms helper installed on this host. It is built for this exact Polaris, so the install command takes both.')
@@ -108,4 +109,43 @@ describe('Update Center with betas included', () => {
     expect(view.kmsPackage).toBeNull()
     expect(view.details).not.toContain('Polaris-kms-')
   })
+})
+
+describe('Update Center package card on a host the update helper updates', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // The Fedora 45 journey host showed "Fedora 44 RPM Release Assets" above its own Fedora 45 pair.
+  for (const release of ['44', '45']) {
+    it(`names Fedora ${release}, the release the helper picked the pair for`, async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      globalThis.fetch = vi.fn(async (url) => {
+        const bodies = {
+          './api/config': { version: '1.5.0', platform: 'linux', notify_pre_releases: 'disabled', configuration_revision: 'r1' },
+          './api/update-status': { version: '1.5.0', platform: 'linux', distro: { id: 'fedora', version_id: release } },
+        }
+        if (!(url in bodies)) return { ok: false, status: 404, json: async () => ({}) }
+        return { ok: true, status: 200, json: async () => bodies[url] }
+      })
+      const wrapper = shallowMount(HomeView, {
+        global: { provide: { i18n }, mocks: { $t: i18n.t }, stubs: { 'router-link': true } },
+      })
+      await flushPromises()
+      const name = (pkg) => `Polaris-${pkg}fedora${release}-x86_64.rpm`
+      wrapper.findComponent(HostUpdateFlow).vm.$emit('plan', {
+        route: 'helper', channel: 'stable', version: '1.5.1', update_needed: true,
+        release_url: 'https://github.com/papi-ux/polaris/releases/tag/v1.5.1',
+        host: { id: 'fedora', version_id: release, arch: 'x86_64' },
+        assets: [
+          { package: 'polaris', name: name(''), digest: `sha256:${'a'.repeat(64)}`, url: `https://github.com/papi-ux/polaris/releases/download/v1.5.1/${name('')}` },
+          { package: 'polaris-kms', name: name('kms-'), digest: `sha256:${'b'.repeat(64)}`, url: `https://github.com/papi-ux/polaris/releases/download/v1.5.1/${name('kms-')}` },
+        ],
+      })
+      await flushPromises()
+      expect(wrapper.find('.system-update-package').text()).toBe(`Fedora ${release} RPM Release Assets`)
+      expect(wrapper.find('[data-update-center-details]').text()).toContain(name(''))
+      wrapper.unmount()
+    })
+  }
 })

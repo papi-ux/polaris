@@ -235,8 +235,22 @@ namespace platf {
     }
   }  // namespace
 
-#ifdef POLARIS_TESTS
   namespace wayland_virtual_input {
+    vertical_wheel_axis_t vertical_wheel_axis(int high_res_distance) {
+      // One notch is 120 GameStream units or 10 Wayland axis units. Round the fixed-point
+      // magnitude up so a client converting back to integer wheel units keeps the last unit.
+      constexpr int units_per_axis = 12;
+      constexpr int units_per_notch = 120;
+      const auto magnitude = std::abs(static_cast<std::int64_t>(high_res_distance)) * wl_fixed_from_int(1);
+      const auto fixed = (magnitude + units_per_axis - 1) / units_per_axis;
+      return {
+        // GameStream wheel-up is positive. Wayland's vertical axis increases downward.
+        .value = static_cast<wl_fixed_t>(high_res_distance > 0 ? -fixed : fixed),
+        .discrete_steps = high_res_distance % units_per_notch == 0 ? -(high_res_distance / units_per_notch) : 0,
+      };
+    }
+
+#ifdef POLARIS_TESTS
     std::optional<modifier_state_t> modifier_state_after_key_events_for_tests(
       const std::vector<std::pair<int, bool>> &evdev_key_events,
       std::string_view layout
@@ -256,8 +270,8 @@ namespace platf {
 
       return serialize_modifier_state(resources->state);
     }
-  }  // namespace wayland_virtual_input
 #endif
+  }  // namespace wayland_virtual_input
 
   struct wayland_virtual_input_t::impl_t {
     std::mutex mutex;
@@ -544,6 +558,18 @@ namespace platf {
 
   wayland_virtual_input_t::~wayland_virtual_input_t() = default;
 
+  wayland_virtual_input_t &labwc_input() {
+    static wayland_virtual_input_t input;
+    return input;
+  }
+
+  void wayland_virtual_input_t::prepare_keyboard() {
+#ifdef POLARIS_BUILD_WAYLAND_VIRTUAL_INPUT
+    std::scoped_lock lock(impl->mutex);
+    impl->ensure_keyboard();
+#endif
+  }
+
   void wayland_virtual_input_t::reset() {
 #ifdef POLARIS_BUILD_WAYLAND_VIRTUAL_INPUT
     std::scoped_lock lock(impl->mutex);
@@ -631,20 +657,16 @@ namespace platf {
       return false;
     }
 
+    const auto axis = wayland_virtual_input::vertical_wheel_axis(high_res_distance);
     zwlr_virtual_pointer_v1_axis_source(impl->pointer, WL_POINTER_AXIS_SOURCE_WHEEL);
-    zwlr_virtual_pointer_v1_axis(
-      impl->pointer,
-      now_ms(),
-      WL_POINTER_AXIS_VERTICAL_SCROLL,
-      wl_fixed_from_double(static_cast<double>(high_res_distance) / 12.0)
-    );
-    zwlr_virtual_pointer_v1_axis_discrete(
-      impl->pointer,
-      now_ms(),
-      WL_POINTER_AXIS_VERTICAL_SCROLL,
-      wl_fixed_from_double(static_cast<double>(high_res_distance) / 12.0),
-      high_res_distance / 120
-    );
+    // A client can prefer discrete steps over the axis value. Only offer them for whole notches.
+    if (axis.discrete_steps) {
+      zwlr_virtual_pointer_v1_axis_discrete(
+        impl->pointer, now_ms(), WL_POINTER_AXIS_VERTICAL_SCROLL, axis.value, axis.discrete_steps
+      );
+    } else {
+      zwlr_virtual_pointer_v1_axis(impl->pointer, now_ms(), WL_POINTER_AXIS_VERTICAL_SCROLL, axis.value);
+    }
     zwlr_virtual_pointer_v1_frame(impl->pointer);
     return impl->flush();
 #else

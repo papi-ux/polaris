@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <functional>
+#include <future>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
@@ -117,6 +118,7 @@ namespace {
 }
 
 #include "../tests_common.h"
+#include "../tests_log_capture.h"
 
 TEST(ConcatAndInsertTests, ConcatNoInsertionTest) {
   char b1[] = {'a', 'b'};
@@ -909,6 +911,115 @@ TEST(ProcSessionLifecycleTests, AnAppThatExitsDuringAStreamStopsTheStatusSayingS
     << "the status still reports a live stream the host is ending, which Nova reconnects and relaunches into";
   EXPECT_EQ(confighttp::get_session_state(), "tearing_down")
     << "the status should say the host is ending the stream until the stream itself has ended";
+}
+
+namespace {
+  /// The stopping event an exited app's cleanup publishes, as the log records it, with the app's own lines.
+  std::string stopping_event_after_exit(const std::string &exit_command, std::chrono::milliseconds ran_for) {
+    proc::proc_t subject;
+    proc::ctx_t app;
+    app.id = "723";
+    app.name = "Stale entry";
+    subject.set_running_app_for_tests(app);
+    boost::process::v1::child child {exit_command};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds {2};
+    while (child.running() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {5});
+    }
+    EXPECT_FALSE(child.running()) << "the fixture child must exit within its bound";
+    subject.set_exited_app_child_for_tests(std::move(child));
+    subject.set_app_launch_time_for_tests(std::chrono::steady_clock::now() - ran_for);
+
+    const auto sessions = stream::session::exchange_active_count_for_tests(1);
+    const auto host_sessions = stream::session::exchange_active_host_count_for_tests(1);
+    confighttp::set_session_state(confighttp::session_state_e::streaming);
+    auto restore = util::fail_guard([&]() {
+      stream::session::exchange_active_host_count_for_tests(host_sessions);
+      stream::session::exchange_active_count_for_tests(sessions);
+      confighttp::set_session_state(confighttp::session_state_e::idle);
+      subject.clear_running_app_for_tests();
+    });
+    test_log_capture_t log;
+    EXPECT_EQ(subject.running(), 0) << "the exited app was not cleaned up";
+    return log.text();
+  }
+}  // namespace
+
+namespace {
+  std::shared_ptr<stream::session_t> make_first_ping_session() {
+    stream::config_t config {};
+    rtsp_stream::launch_session_t launch {};
+    launch.id = 1;
+    launch.gcm_key.resize(16);
+    launch.iv.resize(16);
+    launch.unique_id = "first-ping-client";
+    return stream::session::alloc(config, launch);
+  }
+}  // namespace
+
+/**
+ * The wait for a first ping ends as soon as the host ends the session, and is not reported as a ping
+ * timeout. A session whose app exited at once used to sit out the whole timeout and then log an error
+ * that blamed a firewall (#723).
+ */
+TEST(StreamFirstPingWaitTests, EndsWhenTheHostEndsTheSession) {
+  auto session = make_first_ping_session();
+  stream::session::set_state_for_tests(*session, stream::session::state_e::RUNNING);
+  test_log_capture_t log;
+  const auto started = std::chrono::steady_clock::now();
+  auto host = std::async(std::launch::async, [&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds {150});
+    stream::session::graceful_stop(*session);
+  });
+  EXPECT_EQ(stream::session::await_first_ping_for_tests(*session, std::nullopt), -1);
+  const auto waited = std::chrono::steady_clock::now() - started;
+  host.get();
+  EXPECT_LT(waited, std::chrono::seconds {2}) << "the wait sat out the ping timeout after the host had ended the stream";
+  EXPECT_EQ(log.text().find("Initial Ping Timeout"), std::string::npos) << log.text();
+  EXPECT_NE(log.text().find("The host ended the stream for ["), std::string::npos) << log.text();
+}
+
+/// A ping that arrives still starts the stream, and a wait the host did not end still times out as before.
+TEST(StreamFirstPingWaitTests, StillStartsOnAPingAndTimesOutWithoutOne) {
+  {
+    auto session = make_first_ping_session();
+    stream::session::set_state_for_tests(*session, stream::session::state_e::RUNNING);
+    EXPECT_EQ(stream::session::await_first_ping_for_tests(*session, std::string {"PING"}), 0);
+  }
+  const auto saved_timeout = config::stream.ping_timeout;
+  config::stream.ping_timeout = std::chrono::milliseconds {300};
+  auto restore = util::fail_guard([&]() {
+    config::stream.ping_timeout = saved_timeout;
+  });
+  auto session = make_first_ping_session();
+  stream::session::set_state_for_tests(*session, stream::session::state_e::RUNNING);
+  test_log_capture_t log;
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_EQ(stream::session::await_first_ping_for_tests(*session, std::nullopt), -1);
+  EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds {300});
+  EXPECT_NE(log.text().find("Initial Ping Timeout"), std::string::npos) << log.text();
+}
+
+/**
+ * A program that exits at once says how in the log and in the stopping event the client reads.
+ *
+ * An entry whose game build had been replaced ran its wrapper, which exited 127 inside the sandbox,
+ * and the host ended the session with only "The host is ending the session" (#723).
+ */
+TEST(ProcSessionLifecycleTests, AnAppWhoseProgramExitsAtOnceSaysHowInTheStoppingEvent) {
+  const auto log = stopping_event_after_exit("/bin/sh -c \"exit 127\"", std::chrono::milliseconds {200});
+  EXPECT_NE(log.find("session_event: stream_stopping [tearing_down] The host is ending the session because the app's program exited 0.2 s "
+                     "after it started, with code 127, which usually means the command it runs was not found"),
+            std::string::npos)
+    << log;
+  EXPECT_NE(log.find("Warning: App [Stale entry]: the app's program exited 0.2 s after it started, with code 127"), std::string::npos) << log;
+}
+
+/// A program that ran for a while ends the session with the stopping event as it was.
+TEST(ProcSessionLifecycleTests, AnAppThatRanForAWhileKeepsThePlainStoppingEvent) {
+  const auto log = stopping_event_after_exit("/bin/true", std::chrono::minutes {1});
+  EXPECT_NE(log.find("session_event: stream_stopping [tearing_down] The host is ending the session\n"), std::string::npos) << log;
+  EXPECT_EQ(log.find("the app's program"), std::string::npos) << log;
 }
 
 /**

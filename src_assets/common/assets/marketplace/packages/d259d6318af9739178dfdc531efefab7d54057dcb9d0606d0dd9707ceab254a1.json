@@ -1,0 +1,18 @@
+{
+  "api": 14,
+  "id": "lutris",
+  "kind": "source",
+  "name": "Lutris",
+  "publisher": "Polaris",
+  "version": "2.1.0",
+  "store": "lutris",
+  "installations": [
+    "native",
+    "flatpak"
+  ],
+  "recipe": {
+    "files": "lutris-installed-database",
+    "format": "lutris-pga-v1"
+  },
+  "artwork": "lutris-cover-icon-v1"
+}

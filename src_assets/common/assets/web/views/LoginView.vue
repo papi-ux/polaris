@@ -1,24 +1,24 @@
 <template>
   <div class="relative min-h-screen overflow-hidden bg-background">
-    <a href="#polaris-login-main" class="skip-link">Skip to main content</a>
+    <a href="#polaris-login-main" class="skip-link">Skip to Main Content</a>
     <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,color-mix(in_srgb,var(--color-accent)_18%,transparent),transparent_35%),radial-gradient(circle_at_bottom_right,color-mix(in_srgb,var(--color-ice)_8%,transparent),transparent_28%)]"></div>
     <div class="relative mx-auto flex min-h-screen max-w-5xl items-center justify-center p-4 sm:p-6">
       <div class="grid w-full max-w-4xl gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <main id="polaris-login-main" tabindex="-1" class="glass rounded-[28px] border border-storm/30 p-6 shadow-2xl sm:p-8">
           <div class="flex items-center gap-2">
-            <img :src="polarisWordmarkSrc" class="h-7 w-auto" alt="Polaris">
+            <PolarisWordmark class="h-7 w-auto max-w-full" />
           </div>
 
           <div class="mt-6 max-w-2xl">
             <h1 class="text-3xl font-bold text-silver">{{ $t('welcome.greeting') }}</h1>
-            <p class="mt-2 text-sm leading-relaxed text-storm">
+            <p class="mt-2 text-sm leading-relaxed text-support">
               Sign in to manage pairing, library entries, host health, and stream configuration. This is the control surface for the machine, not just a passive dashboard.
             </p>
           </div>
 
           <form @submit.prevent="login" class="mt-8 space-y-4">
             <div>
-              <label for="usernameInput" class="mb-1 block text-sm font-medium text-storm">{{ $t('_common.username') }}</label>
+              <label for="usernameInput" class="mb-1 block text-sm font-medium text-support">{{ $t('_common.username') }}</label>
               <input
                 id="usernameInput"
                 v-model="passwordData.username"
@@ -30,7 +30,7 @@
               />
             </div>
             <div>
-              <label for="passwordInput" class="mb-1 block text-sm font-medium text-storm">{{ $t('_common.password') }}</label>
+              <label for="passwordInput" class="mb-1 block text-sm font-medium text-support">{{ $t('_common.password') }}</label>
               <input
                 id="passwordInput"
                 v-model="passwordData.password"
@@ -42,22 +42,22 @@
             </div>
 
             <div class="flex flex-col gap-3 rounded-2xl border border-storm/20 bg-deep/35 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <label for="savePassword" class="flex items-center gap-2 text-sm text-storm">
+              <label for="savePassword" class="flex items-center gap-2 text-sm text-support">
                 <input id="savePassword" v-model="savePassword" type="checkbox" class="h-4 w-4 rounded border-storm bg-void text-ice accent-ice focus:ring-ice" />
                 {{ $t('login.save_password') }}
               </label>
-              <div class="text-xs text-storm">Use this only on a device you control.</div>
+              <div class="text-xs text-support">Use this only on a device you control.</div>
             </div>
 
             <button
               type="submit"
-              class="inline-flex h-11 w-full items-center justify-center rounded-xl bg-ice px-4 text-sm font-semibold text-void transition-[background-color,box-shadow] duration-200 hover:bg-ice/90 hover:shadow-glow-ice disabled:opacity-50"
+              class="focus-ring settings-action-button settings-action-button-primary h-11 w-full"
               :disabled="loading"
             >
               {{ loading ? 'Signing In…' : $t('welcome.login') }}
             </button>
 
-            <div class="text-sm text-storm">
+            <div class="text-sm text-support">
               {{ $t('login.recovery_hint') }}
               <router-link to="/recover" class="ml-1 text-ice transition-colors no-underline hover:text-ice/80">
                 {{ $t('login.forgot_password') }}
@@ -75,7 +75,7 @@
 
         <aside class="section-card self-center">
           <div class="section-kicker">Before You Continue</div>
-          <h2 class="section-title">What this login gives you</h2>
+          <h2 class="section-title">What This Login Gives You</h2>
           <p class="section-copy">
             Once signed in, you can publish launch entries, review runtime telemetry, change host security settings, and restart Polaris from the web UI.
           </p>
@@ -83,13 +83,13 @@
           <div class="mt-5 space-y-3">
             <div class="surface-subtle p-4">
               <div class="text-sm font-semibold text-silver">Security</div>
-              <p class="mt-2 text-sm leading-relaxed text-storm">
+              <p class="mt-2 text-sm leading-relaxed text-support">
                 Pairing and password changes affect who can control the host. Treat this interface like a system console, not a public status page.
               </p>
             </div>
             <div class="surface-subtle p-4">
               <div class="text-sm font-semibold text-silver">Recovery</div>
-              <p class="mt-2 text-sm leading-relaxed text-storm">
+              <p class="mt-2 text-sm leading-relaxed text-support">
                 If credentials stop working, use the recovery flow or reset them locally on the host before troubleshooting anything else.
               </p>
             </div>
@@ -101,6 +101,7 @@
 </template>
 
 <script setup>
+import PolarisWordmark from '../components/PolarisWordmark.vue'
 
 
 import { ref } from 'vue'
@@ -215,5 +216,4 @@ async function login() {
   }
 }
 
-const polarisWordmarkSrc = "/images/polaris-wordmark.svg?v=20260726"
 </script>

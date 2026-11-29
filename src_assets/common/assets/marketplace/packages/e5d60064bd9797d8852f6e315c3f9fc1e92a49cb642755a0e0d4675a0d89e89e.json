@@ -1,0 +1,22 @@
+{
+  "api": 5,
+  "id": "heroic-epic",
+  "kind": "source",
+  "name": "Heroic",
+  "publisher": "Polaris",
+  "version": "2.0.0",
+  "stores": [
+    "epic",
+    "gog",
+    "amazon",
+    "sideload"
+  ],
+  "installations": [
+    "native",
+    "flatpak"
+  ],
+  "recipe": {
+    "files": "heroic-installed-libraries",
+    "format": "heroic-store-records-v1"
+  }
+}

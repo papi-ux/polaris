@@ -10,6 +10,17 @@ const epicEntry = extra => ({
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('submits the unchanged host review with a selected batch import', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(reply({ steam_games: [{ source: 'steam', appid: '100005', name: 'Saved title', batch_review: 'reviewed bytes' }] }))
+    .mockResolvedValueOnce(reply({ status: true, imported: 1 }))
+  vi.stubGlobal('fetch', fetchMock)
+  const scanner = useGameScanner()
+  await scanner.scan()
+  expect(await scanner.importSelected()).toBe(1)
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body).games[0]).toMatchObject({ appid: '100005', batch_review: 'reviewed bytes' })
+})
+
 describe('useGameScanner Epic support', () => {
   it('stages epic_games from the scan with their exact triple fields', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ epic_games: [epicEntry()] })))

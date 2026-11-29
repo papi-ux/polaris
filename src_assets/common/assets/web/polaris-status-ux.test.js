@@ -130,20 +130,20 @@ describe('frame interval error basis', () => {
   })
   it('names the fixed-rate target interval in the pill and tooltip', () => {
     const pill = frameIntervalReadout(fixed, t)
-    expect(pill).toMatchObject({ basis: 'fixed_grid', value: '5.1 ms', tone: 'text-warning', label: 'Fixed-rate · 5.1 ms target interval error' })
-    expect(pill.title).toMatch(/^Fixed-rate: .*requested frame interval/)
+    expect(pill).toMatchObject({ basis: 'fixed_grid', value: '5.1 ms', tone: 'text-warning', label: 'Fixed-Rate · 5.1 ms target interval error' })
+    expect(pill.title).toMatch(/^Fixed-Rate: .*requested frame interval/)
     // An older payload with only the compatibility name still reads.
-    expect(frameIntervalReadout({ streaming: true, frame_jitter_ms: 2 }, t).label).toBe('Fixed-rate · 2.0 ms target interval error')
+    expect(frameIntervalReadout({ streaming: true, frame_jitter_ms: 2 }, t).label).toBe('Fixed-Rate · 2.0 ms target interval error')
   })
   it('names the source-relative encode handoff instead of a target interval when source-paced', () => {
     const pill = frameIntervalReadout(source, t)
-    expect(pill).toMatchObject({ basis: 'source_time', value: '1.2 ms', tone: '', label: 'Source-paced · 1.2 ms handoff error' })
-    expect(pill.title).toMatch(/^Source-paced: .*encoder handoff intervals.*not verified/)
+    expect(pill).toMatchObject({ basis: 'source_time', value: '1.2 ms', tone: '', label: 'Source-Paced · 1.2 ms handoff error' })
+    expect(pill.title).toMatch(/^Source-Paced: .*encoder handoff intervals.*not verified/)
     expect(`${pill.label} ${pill.title}`).not.toContain('target interval')
   })
   it('shows no figure while source timing evidence is not current, and never claims VRR is active', () => {
     const pending = frameIntervalReadout({ ...source, frame_pacing_measurement: { ...source.frame_pacing_measurement, available: false } }, t)
-    expect(pending).toMatchObject({ basis: 'pending', value: '--', tone: '', label: 'Source-paced · Waiting for timing evidence' })
+    expect(pending).toMatchObject({ basis: 'pending', value: '--', tone: '', label: 'Source-Paced · Waiting for timing evidence' })
     expect(pending.title).toMatch(/no handoff error is shown/)
     const unknown = frameIntervalReadout({ ...source, frame_pacing_measurement: { basis: 'future_basis' } }, t)
     expect(unknown).toMatchObject({ basis: 'unknown', label: '1.2 ms interval error' })

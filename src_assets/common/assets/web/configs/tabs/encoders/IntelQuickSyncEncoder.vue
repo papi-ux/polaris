@@ -15,7 +15,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">Intel Hardware Encoding</div>
-        <h3 class="settings-section-title">QuickSync profile</h3>
+        <h3 class="settings-section-title">QuickSync Profile</h3>
         <p class="settings-section-copy">Choose the Intel preset and entropy coding strategy Polaris should use when QuickSync is the active encoder path.</p>
       </div>
 

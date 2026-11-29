@@ -1,11 +1,7 @@
 /**
  * @file src/emulator_install.h
- * @brief One-click emulator installs from Flathub for the ROM folder presets.
+ * @brief Reviewed user-scope mGBA installation from the stable Flathub application ref.
  *
- * Only a preset's own Flatpak id is ever installed, for the account Polaris runs as and
- * without a shell. Keys, firmware and BIOS images are never fetched: the prerequisites
- * checks in emulator_library.h name what the player has to supply. A job runs in the
- * background because a download takes minutes; the console polls the folder list for it.
  */
 #pragma once
 
@@ -17,7 +13,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <map>
+#include <sstream>
+#include <stop_token>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -36,6 +33,8 @@ namespace emulator_install {
 
   enum class state_e {
     installing,
+    cancelling,
+    cancelled,
     installed,
     failed,
   };
@@ -44,6 +43,8 @@ namespace emulator_install {
     switch (state) {
       case state_e::installing:
         return "installing";
+      case state_e::cancelling: return "cancelling";
+      case state_e::cancelled: return "cancelled";
       case state_e::installed:
         return "installed";
       case state_e::failed:
@@ -57,6 +58,7 @@ namespace emulator_install {
     std::string message;
     std::int64_t started_at = 0;  ///< epoch seconds
     std::int64_t finished_at = 0;  ///< epoch seconds, 0 while installing
+    std::int64_t generation = 0;
   };
 
   struct run_result_t {
@@ -66,35 +68,38 @@ namespace emulator_install {
   };
 
   /// Runs one program without a shell and waits for it, killing it at the timeout.
-  using runner_t = std::function<run_result_t(const std::vector<std::string> &argv, std::chrono::milliseconds timeout)>;
+  using runner_t = std::function<run_result_t(const std::vector<std::string> &argv, std::chrono::milliseconds timeout, std::stop_token)>;
 
   inline std::vector<std::string> remotes_argv(const std::string &flatpak) {
-    return {flatpak, "remotes", "--user", "--columns=name"};
+    return {flatpak, "remotes", "--user", "--show-disabled", "--columns=name,url,options"};
   }
 
   inline std::vector<std::string> remote_add_argv(const std::string &flatpak) {
     return {flatpak, "remote-add", "--user", "--if-not-exists", std::string(flathub_remote), std::string(flathub_repo_url)};
   }
 
-  inline std::vector<std::string> install_argv(const std::string &flatpak, std::string_view flatpak_id) {
-    return {flatpak, "install", "--user", "--noninteractive", "-y", std::string(flathub_remote), std::string(flatpak_id)};
+  inline std::vector<std::string> install_argv(const std::string &flatpak) {
+    return {flatpak, "install", "--user", "--noninteractive", "-y", "--app", std::string(flathub_remote), "io.mgba.mGBA//stable"};
   }
 
-  /// Whether `flatpak remotes --columns=name` lists the remote, one name per line.
-  inline bool remote_listed(std::string_view remotes_output, std::string_view remote) {
-    std::size_t start = 0;
-    while (start <= remotes_output.size()) {
-      const auto end = remotes_output.find('\n', start);
-      const auto line = emulator_library::trim_view(remotes_output.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
-      if (line == remote) {
-        return true;
-      }
-      if (end == std::string_view::npos) {
-        break;
-      }
-      start = end + 1;
+  enum class remote_e { missing, trusted, unsuitable };
+
+  // Flatpak's non-interactive table uses tabs and omits trailing empty columns.
+  inline remote_e flathub_state(std::string_view output) {
+    std::istringstream lines {std::string(output)};
+    for (std::string line; std::getline(lines, line);) {
+      std::istringstream columns(line);
+      std::string name, url, options;
+      std::getline(columns, name, '\t');
+      if (name != flathub_remote) continue;
+      std::getline(columns, url, '\t');
+      std::getline(columns, options);
+      const bool official = url == "https://dl.flathub.org/repo/" || url == "https://dl.flathub.org/repo";
+      return official && options.find("no-gpg-verify") == std::string::npos &&
+             options.find("disabled") == std::string::npos && options.find("oci") == std::string::npos
+               ? remote_e::trusted : remote_e::unsuitable;
     }
-    return false;
+    return remote_e::missing;
   }
 
   /// The last line Flatpak printed that says something, bounded; Flatpak ends a failure with its reason.
@@ -145,136 +150,125 @@ namespace emulator_install {
     return std::string(attempt) + " failed: " + std::string(reason);
   }
 
-  enum class start_e {
-    started,
-    already_running,
-    not_installable,
-  };
+  enum class start_e { started, already_running, not_installable };
 
-  /**
-   * @brief The process-wide install jobs, one per emulator.
-   *
-   * The runner and the Flatpak lookup are injectable so tests drive a fake Flatpak; the
-   * production pair runs the real binary found on the service's PATH.
-   */
+  // One reviewed host-owned runtime. The worker is stopped and joined on shutdown.
   class installer_t {
   public:
-    using on_installed_t = std::function<void(const emulator_library::preset_t &)>;
     using locator_t = std::function<std::optional<std::string>()>;
+    using detection_t = std::function<bool()>;
 
     installer_t(runner_t runner, locator_t locator):
-        runner_(std::move(runner)),
-        locator_(std::move(locator)) {
-    }
+        runner_(std::move(runner)), locator_(std::move(locator)) {}
 
-    /// The Flatpak binary this host would run, when there is one.
-    std::optional<std::string> flatpak_binary() const {
-      std::lock_guard lock(mutex_);
-      return locator_ ? locator_() : std::nullopt;
-    }
-
-    /// A preset can be installed here when it names a Flatpak and Flatpak itself is available.
     bool installable(const emulator_library::preset_t &preset) const {
-      return !preset.flatpak_id.empty() && flatpak_binary().has_value();
-    }
-
-    std::optional<job_t> job(std::string_view emulator_id) const {
       std::lock_guard lock(mutex_);
-      const auto it = jobs_.find(std::string(emulator_id));
-      if (it == jobs_.end()) {
-        return std::nullopt;
-      }
-      return it->second;
+      return supported(preset) && locator_().has_value();
     }
 
-    start_e start(const emulator_library::preset_t &preset, on_installed_t on_installed) {
-      std::unique_lock lock(mutex_);
-      const auto flatpak = locator_ ? locator_() : std::nullopt;
-      if (preset.flatpak_id.empty() || !flatpak) {
-        return start_e::not_installable;
-      }
-      const std::string id {preset.id};
-      if (const auto it = jobs_.find(id); it != jobs_.end() && it->second.state == state_e::installing) {
-        return start_e::already_running;
-      }
-      jobs_[id] = job_t {state_e::installing, "Installing " + std::string(preset.label) + " from Flathub.", now_seconds(), 0};
-      ++running_;
-      const auto runner = runner_;
-      lock.unlock();
+    std::optional<job_t> job(std::string_view id) const {
+      std::lock_guard lock(mutex_);
+      return id == "mgba" ? job_ : std::nullopt;
+    }
 
-      std::thread([this, preset, flatpak = *flatpak, runner, on_installed = std::move(on_installed)]() {
-        auto outcome = run_steps(preset, flatpak, runner);
-        if (outcome.state == state_e::installed && on_installed) {
-          try {
-            on_installed(preset);
-          } catch (...) {
-            // The emulator is installed either way; a stale saved command still launches, because launch resolves it.
+    start_e start(const emulator_library::preset_t &preset, detection_t detected) {
+      std::lock_guard lock(mutex_);
+      if (!supported(preset)) return start_e::not_installable;
+      if (job_ && active(job_->state)) return start_e::already_running;
+      const auto flatpak = locator_();
+      if (!flatpak || !detected) return start_e::not_installable;
+
+      const auto now = std::chrono::system_clock::now().time_since_epoch();
+      const auto serial = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+      const auto generation = std::max<std::int64_t>(serial, job_ ? job_->generation + 1 : 1);
+      job_ = job_t {state_e::installing, "Checking Flathub for this account.", now_seconds(), 0, generation};
+      worker_ = std::jthread([this, binary = *flatpak, detected = std::move(detected)](std::stop_token stop) {
+        job_t result;
+        try {
+          result = run_steps(binary, stop);
+          const bool installed = detected();
+          if (installed && (stop.stop_requested() || result.state == state_e::installed)) {
+            result = {state_e::installed, "mGBA is installed."};
+          } else if (stop.stop_requested()) {
+            result = {state_e::cancelled, "Installation cancelled. Downloaded runtime files may remain."};
+          } else if (result.state == state_e::installed) {
+            result = {state_e::failed, "Flatpak finished, but Polaris could not detect mGBA. Check the installation and refresh."};
           }
+        } catch (const std::exception &) {
+          result = {state_e::failed, "Polaris could not check the mGBA installation. Refresh to check this PC."};
         }
         std::lock_guard finished(mutex_);
-        outcome.started_at = jobs_[std::string(preset.id)].started_at;
-        outcome.finished_at = now_seconds();
-        jobs_[std::string(preset.id)] = outcome;
-        --running_;
+        job_->state = result.state;
+        job_->message = std::move(result.message);
+        job_->finished_at = now_seconds();
         idle_.notify_all();
-      }).detach();
+      });
       return start_e::started;
     }
 
-    /// Replace the runner and the Flatpak lookup, and forget every job; tests only.
-    void reset_for_tests(runner_t runner, locator_t locator) {
+    bool cancel(std::int64_t generation) {
       std::lock_guard lock(mutex_);
-      runner_ = std::move(runner);
-      locator_ = std::move(locator);
-      jobs_.clear();
+      if (!job_ || job_->generation != generation || !active(job_->state)) return false;
+      job_->state = state_e::cancelling;
+      job_->message = "Stopping the installation and checking this PC.";
+      worker_.request_stop();
+      return true;
     }
 
-    /// Wait until no job is running; tests only.
+    void reset_for_tests(runner_t runner, locator_t locator) {
+      std::lock_guard lock(mutex_);
+      if (job_ && active(job_->state)) throw std::logic_error("Installation is active");
+      runner_ = std::move(runner);
+      locator_ = std::move(locator);
+      job_.reset();
+    }
+
     bool wait_idle_for_tests(std::chrono::milliseconds timeout) {
       std::unique_lock lock(mutex_);
-      return idle_.wait_for(lock, timeout, [this]() {
-        return running_ == 0;
-      });
+      return idle_.wait_for(lock, timeout, [this] { return !job_ || !active(job_->state); });
     }
 
   private:
+    static bool supported(const emulator_library::preset_t &preset) {
+      return preset.id == "mgba" && preset.flatpak_id == "io.mgba.mGBA";
+    }
+
+    static bool active(state_e state) {
+      return state == state_e::installing || state == state_e::cancelling;
+    }
+
     static std::int64_t now_seconds() {
       return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
-    static job_t run_steps(const emulator_library::preset_t &preset, const std::string &flatpak, const runner_t &runner) {
-      const std::string label {preset.label};
-      job_t outcome;
-      if (!runner) {
-        outcome.state = state_e::failed;
-        outcome.message = "Polaris cannot run Flatpak on this host.";
-        return outcome;
+    job_t run_steps(const std::string &binary, std::stop_token stop) {
+      auto inspect = [&] { return runner_(remotes_argv(binary), remotes_timeout, stop); };
+      auto remote = inspect();
+      auto failed = [](const run_result_t &r) { return r.exit_status != 0 || r.timed_out; };
+      if (!failed(remote) && flathub_state(remote.output) == remote_e::missing && !stop.stop_requested()) {
+        const auto added = runner_(remote_add_argv(binary), remote_add_timeout, stop);
+        if (failed(added)) return {state_e::failed, failure_message("Adding Flathub for this account", added)};
+        remote = inspect();
       }
-      const auto remotes = runner(remotes_argv(flatpak), remotes_timeout);
-      if (remotes.exit_status != 0 || !remote_listed(remotes.output, flathub_remote)) {
-        const auto added = runner(remote_add_argv(flatpak), remote_add_timeout);
-        if (added.exit_status != 0 || added.timed_out) {
-          outcome.state = state_e::failed;
-          outcome.message = failure_message("Adding Flathub for " + label, added);
-          return outcome;
+      if (failed(remote)) return {state_e::failed, failure_message("Checking Flathub for this account", remote)};
+      if (flathub_state(remote.output) != remote_e::trusted)
+        return {state_e::failed, "This account's Flathub remote must use the official HTTPS repository and signature verification. Its settings were preserved."};
+      if (!stop.stop_requested()) {
+        {
+          std::lock_guard lock(mutex_);
+          if (job_->state == state_e::installing) job_->message = "Installing mGBA and its required runtime for this account.";
         }
+        const auto result = runner_(install_argv(binary), install_timeout, stop);
+        if (failed(result)) return {state_e::failed, failure_message("Installing mGBA from Flathub", result)};
       }
-      const auto installed = runner(install_argv(flatpak, preset.flatpak_id), install_timeout);
-      if (installed.exit_status != 0 || installed.timed_out) {
-        outcome.state = state_e::failed;
-        outcome.message = failure_message("Installing " + label + " from Flathub", installed);
-        return outcome;
-      }
-      outcome.state = state_e::installed;
-      outcome.message = label + " is installed.";
-      return outcome;
+      return {state_e::installed, {}};
     }
 
     mutable std::mutex mutex_;
     std::condition_variable idle_;
     runner_t runner_;
     locator_t locator_;
-    std::map<std::string, job_t> jobs_;
-    int running_ = 0;
+    std::optional<job_t> job_;
+    std::jthread worker_;
   };
 }  // namespace emulator_install

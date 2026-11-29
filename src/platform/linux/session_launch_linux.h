@@ -18,6 +18,8 @@ namespace session_launch_linux {
 
   using env_t = boost::process::v1::environment;
 
+  bool apply_gamescope_build_env(env_t &child, const platf::gamescope_build::selection_t &build);
+
   /// Strip leading setsid for labwc kiosk primary (setsid breaks cage child).
   std::string sanitize_cage_command(const std::string &cmd);
 
@@ -29,7 +31,7 @@ namespace session_launch_linux {
    * STEAM_MULTIPLE_XWAYLANDS so Steam puts games on :1; pin GAMESCOPE_WAYLAND_DISPLAY;
    * optional DXVK/Proton HDR for present into --hdr-enabled gamescope.
    */
-  void apply_gamescope_attach_env(
+  bool apply_gamescope_attach_env(
     env_t &env,
     const stream_runtime::stream_runtime_t *rt,
     bool enable_hdr

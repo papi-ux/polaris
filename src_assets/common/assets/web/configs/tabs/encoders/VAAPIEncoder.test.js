@@ -28,9 +28,9 @@ describe('VA-API session settings', () => {
 
   it('says which way each quality preset moves encode latency', () => {
     const copy = locale()
-    expect(copy.vaapi_quality_speed).toBe('Prefer speed (lowest latency)')
+    expect(copy.vaapi_quality_speed).toBe('Prefer Speed (Lowest Latency)')
     expect(copy.vaapi_quality_balanced).toBe('Balanced')
-    expect(copy.vaapi_quality_quality).toBe('Prefer quality (more encode time)')
+    expect(copy.vaapi_quality_quality).toBe('Prefer Quality (More Encode Time)')
     expect(copy.vaapi_quality_desc).toContain('adds that time to stream latency')
     // Balanced was measured once, on VCN 4, so the copy says where rather than promising it everywhere.
     expect(copy.vaapi_quality_desc).toContain('at no measurable cost on VCN 4')

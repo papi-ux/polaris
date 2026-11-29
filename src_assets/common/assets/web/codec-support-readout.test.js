@@ -65,7 +65,7 @@ describe('describeYuv444', () => {
     expect(row.lines).toEqual([
       'The active encoder streams 4:2:0 only, so it offers clients no 4:4:4.',
       'Of the encoders Polaris can choose in this build, only H.264 from the software encoder on the CPU can deliver 4:4:4. NVENC, Vulkan Video and VA-API stream 4:2:0.',
-      'PyroWave also carries 4:4:4 on this host, on the GPU, and streams only to Nova.',
+      'This host can encode PyroWave in 4:4:4 on the GPU for Nova Beta on Android.',
     ])
     expectHouseStyle(row.lines)
   })
@@ -81,7 +81,7 @@ describe('describeYuv444', () => {
     const row = describeYuv444(t, support({ pyrowave: NOT_BUILT }))
     expect(row.status).toBe('unsupported')
     expect(row.lines).toContain('PyroWave, which also carries 4:4:4, is not available on this host.')
-    expect(row.lines.join(' ')).not.toContain('PyroWave also carries 4:4:4')
+    expect(row.lines.join(' ')).not.toContain('PyroWave in 4:4:4 on the GPU')
   })
 
   it('words a build whose encoders carry nothing, or everything, in 4:4:4', () => {
@@ -108,11 +108,11 @@ describe('describeYuv444', () => {
 })
 
 describe('describePyroWave', () => {
-  it('says an available PyroWave streams only to Nova', () => {
+  it('lists the standard codecs stock Moonlight can use with Polaris', () => {
     const row = describePyroWave(t, support())
     expect(row.available).toBe(true)
     expect(row.hdr).toBe(false)
-    expect(row.lines).toEqual(['PyroWave streams only to Nova. Other clients are not offered it and stream H.264, HEVC or AV1.'])
+    expect(row.lines).toEqual(['Stock Moonlight can stream from Polaris using H.264, HEVC or AV1, depending on the device.'])
     expect(row.reason).toBe('')
     expect(row.message).toBe('')
     expect(row.refusal).toBeNull()
@@ -217,9 +217,9 @@ describe('describePyroWaveStream', () => {
     expect(stream.clients).toEqual(['Retroid Pocket 6'])
     // The request a client set and the encoder's own rate stay apart: one read against the other looks
     // a tenth short when it is not.
-    expect(value(stream, 'requested')).toEqual(['Requested bitrate: 23 Mbps'])
-    expect(value(stream, 'encoded')).toEqual(['Bitrate at the encoder: 20 Mbps'])
-    expect(value(stream, 'route')).toEqual(['Route to the encoder: Zero copy'])
+    expect(value(stream, 'requested')).toEqual(['Requested Bitrate: 23 Mbps'])
+    expect(value(stream, 'encoded')).toEqual(['Bitrate at the Encoder: 20 Mbps'])
+    expect(value(stream, 'route')).toEqual(['Route to the Encoder: Zero Copy'])
     expect(stream.lines).toEqual([
       'The route says how frames reach the encoder, not how capture produced them.',
       "PyroWave's model for this stream: 101 Mbps on a device's own screen, 246 Mbps on a television or monitor.",
@@ -239,13 +239,13 @@ describe('describePyroWaveStream', () => {
     const stream = describePyroWaveStream(t, streaming({
       pyrowave_bitrate: { ...PYROWAVE_BITRATE, request_kbps: 0, encoder_kbps: undefined },
     }))
-    expect(value(stream, 'requested')).toEqual(['Requested bitrate: Not reported'])
-    expect(value(stream, 'encoded')).toEqual(['Bitrate at the encoder: Not reported'])
+    expect(value(stream, 'requested')).toEqual(['Requested Bitrate: Not reported'])
+    expect(value(stream, 'encoded')).toEqual(['Bitrate at the Encoder: Not reported'])
     expect(everyLine(stream).join(' ')).not.toContain('0 Mbps')
 
     const noAdvice = describePyroWaveStream(t, streaming({ pyrowave_bitrate: undefined }))
-    expect(value(noAdvice, 'requested')).toEqual(['Requested bitrate: Not reported'])
-    expect(value(noAdvice, 'encoded')).toEqual(['Bitrate at the encoder: Not reported'])
+    expect(value(noAdvice, 'requested')).toEqual(['Requested Bitrate: Not reported'])
+    expect(value(noAdvice, 'encoded')).toEqual(['Bitrate at the Encoder: Not reported'])
   })
 
   it('names what limits the raise and which rule gave the figures', () => {
@@ -287,8 +287,8 @@ describe('describePyroWaveStream', () => {
     }))
     expect(stream.clients).toEqual(['Retroid Pocket 6', 'Pixel 10 Pro'])
     expect(value(stream, 'route')).toEqual([
-      'Route to the encoder, Retroid Pocket 6: GPU upload',
-      'Route to the encoder, Pixel 10 Pro: Not known until the first captured frame is encoded',
+      'Route to the Encoder, Retroid Pocket 6: GPU Upload',
+      'Route to the Encoder, Pixel 10 Pro: Not known until the first captured frame is encoded',
     ])
     expect(stream.details.slice(0, 2)).toEqual([
       'Retroid Pocket 6: Route: GPU upload. Frames are copied from host memory to the GPU and their colour is converted there.',
@@ -352,8 +352,8 @@ describe('describePyroWaveStream', () => {
     expect(stream.lines).toContain("PyroWave's model for this stream: 215 Mbps on a device's own screen, 594 Mbps on a television or monitor.")
     // The caveat stays beside the figures it qualifies, not in the details.
     expect(stream.lines).toContain("Polaris recommends no more than 300 Mbps on its own, so a figure above that is the model's alone. Doctor's raise stops there, and a client can set more by hand.")
-    expect(value(stream, 'requested')).toEqual(['Requested bitrate: 200 Mbps'])
-    expect(value(stream, 'encoded')).toEqual(['Bitrate at the encoder: 179 Mbps'])
+    expect(value(stream, 'requested')).toEqual(['Requested Bitrate: 200 Mbps'])
+    expect(value(stream, 'encoded')).toEqual(['Bitrate at the Encoder: 179 Mbps'])
     expect(everyLine(stream).join(' ')).not.toContain('starved:')
     expectHouseStyle(everyLine(stream))
 
@@ -369,8 +369,8 @@ describe('describePyroWaveStream', () => {
     })
     expect(last.running).toBe(false)
     expect(last.idle).toBe(false)
-    expect(last.heading).toBe('Last PyroWave stream, Retroid Pocket 6')
-    expect(value(last, 'route')).toEqual(['Route to the encoder: CPU conversion'])
+    expect(last.heading).toBe('Last PyroWave Stream, Retroid Pocket 6')
+    expect(value(last, 'route')).toEqual(['Route to the Encoder: CPU Conversion'])
     // A last stream reports no live rate, so no rate rows are invented for it.
     expect(value(last, 'requested')).toEqual([])
     expect(last.details).toEqual([

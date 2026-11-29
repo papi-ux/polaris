@@ -66,7 +66,8 @@ describe('DashboardView hierarchy', () => {
     // The shelf sits right under the stage, ahead of the deck and the host vitals.
     expectBefore(dashboard, 'data-dashboard-play-rail', 'class="mc-deck"')
     expectBefore(dashboard, 'data-dashboard-play-rail', 'data-dashboard-idle-vitals')
-    expect(dashboard).toContain('featureApp(app)')
+    // A poster opens its saved game's page by UUID; Play is the shelf's one launch control.
+    expect(dashboard).toContain(':to="gamePageRoute(app)"')
     // Hidden Play takes no hits and shows for any touch input; only a press that began on it launches.
     const css = webSource('app.css')
     expect(css).toContain('pointer-events: var(--play-hit, none);')
@@ -86,11 +87,11 @@ describe('DashboardView hierarchy', () => {
       expect(source.match(/<[a-z]+ v-if="!inNova"[^>]*data-tab-docs-link/g)?.length, page).toBe(guides)
     }
     expect(dashboard).toContain('@click="playClicked(app, $event)"')
-    expect(dashboard).toContain(':data-dashboard-feature-app="app.uuid"')
+    expect(dashboard).toContain(':data-dashboard-open-app="app.uuid"')
     expect(dashboard).toContain('launchRecentApp(app)')
     expect(dashboard).toContain("$t('dashboard.open_priority_fix')")
     expect(dashboard).toContain('<PosterImage')
     expect(dashboard).toContain(':name="app.name"')
-    expect(webSource('components/PosterImage.vue')).toContain(':alt="`${name || \'Untitled app\'} artwork`"')
+    expect(webSource('components/PosterImage.vue')).toContain(':alt="`${name || \'Untitled App\'} artwork`"')
   })
 })

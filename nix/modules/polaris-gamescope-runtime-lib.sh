@@ -7,6 +7,395 @@ polaris_proc_root() { printf '%s\n' "${POLARIS_PROC_ROOT:-/proc}"; }
 polaris_proc_net_unix() { printf '%s\n' "${POLARIS_PROC_NET_UNIX:-/proc/net/unix}"; }
 polaris_x11_socket_dir() { printf '%s\n' "${POLARIS_X11_SOCKET_DIR:-/tmp/.X11-unix}"; }
 
+# Cache both classified and unknown banners for the lifetime of this launcher.
+declare -A polaris_gamescope_stamps=()
+polaris_probe_version() {
+  local path="$1" identity key version status=0 token
+  local banner='(^|[[:space:]])gamescope version([[:blank:]]|$)' version_token='^[[:blank:]]*([^[:space:]()]+)'
+  local gcc_only='^[[:blank:]]*\(gcc[[:blank:]]+[0-9]+([.][0-9]+)+\)[[:blank:]]*$'
+  local stamp='[+]polhdr([1-9][0-9]*)$'
+  identity="$(stat -Lc '%d:%i:%y:%f' -- "$path")" || return 1
+  key="$path:$identity"
+  if [[ -v 'polaris_gamescope_stamps[$key]' ]]; then
+    gs_stamp="${polaris_gamescope_stamps[$key]}"
+  else
+    # Some releases print a valid banner on stderr and return nonzero.
+    gs_stamp=invalid
+    version="$(set -o pipefail; LC_ALL=C timeout -k 1 2 "$path" --version </dev/null 2>&1 | timeout -k 1 3 head -c 4097)" || status=$?
+    if (( status != 124 && status != 137 && status != 141 && ${#version} <= 4096 )) && [[ "$version" =~ $banner ]]; then
+      version="${version#*"${BASH_REMATCH[0]}"}"
+      gs_stamp=unknown
+      if [[ "$version" =~ $version_token ]]; then
+        token="${BASH_REMATCH[1]}"
+        gs_stamp=unstamped
+        if [[ "$token" =~ $stamp ]]; then gs_stamp="+polhdr${BASH_REMATCH[1]}"; fi
+      elif [[ "$version" =~ $gcc_only ]]; then
+        # Fedora 45 prints only its compiler version. This producer gets the
+        # same SDR launch flags as a recognized version with no Polaris stamp.
+        gs_stamp=unstamped
+      fi
+    fi
+    polaris_gamescope_stamps[$key]="$gs_stamp"
+  fi
+  if [ "$gs_stamp" = invalid ]; then
+    gs_stamp=unknown
+    return 1
+  fi
+  return 0
+}
+
+# The companion RPM installs a private prefix. An explicit administrator choice
+# wins; a PATH-only installation keeps its existing unclassified producer route.
+# This same resolver is called by the native host through --resolve-build below.
+polaris_resolve_build() {
+  local override="$1" packaged="$2" system="$3" candidate path source parent invalid_override_path=''
+  gs='' gs_source='' gs_stamp=unknown gs_diagnostic='' gs_manifest=''
+  for source in override packaged PATH; do
+    case "$source" in
+      override) candidate="$override" ;;
+      packaged) candidate="$packaged" ;;
+      PATH) candidate="$system" ;;
+    esac
+    [ -n "$candidate" ] || continue
+    path="$candidate"
+    if [[ "$path" != */* ]]; then
+      path="$(PATH="${gs_lookup_path-${PATH:-}}" type -P -- "$path")" || path=''
+    fi
+    local reason="does not name an executable file"
+    if [ -f "$path" ] && [ -x "$path" ]; then
+      path="$(realpath -e -- "$path")" || path=''
+      # The marker is four whitespace-delimited fields. Refuse an unrecordable
+      # executable before starting it.
+      reason="cannot be recorded in the process marker"
+      if [[ -n "$path" && "$path" != *[[:space:]]* ]]; then
+        reason="did not report a gamescope version banner"
+        if polaris_probe_version "$path"; then
+          gs="$path"
+        elif [[ "$source" = PATH && "$path" != "$invalid_override_path" && ( "${path##*/}" = gamescope || "${path##*/}" = .gamescope-wrapped ) ]]; then
+          gs="$path"
+        fi
+      fi
+    fi
+    if [ -n "$gs" ]; then
+      gs_source="$source"
+      break
+    fi
+    if [ "$source" = override ]; then
+      gs_diagnostic="POLARIS_GAMESCOPE_BIN='$override' $reason"
+      invalid_override_path="$path"
+    elif [[ "$source" == packaged ]]; then
+      # stat on the binary also fails when a parent lacks search permission.
+      # Work back to the first directory the login can see but cannot enter.
+      parent="$path"
+      while [[ "$parent" == */* && "$parent" != / ]]; do
+        parent="${parent%/*}"
+        if [[ -d "$parent" && ! -x "$parent" ]]; then
+          gs_diagnostic+="${gs_diagnostic:+; }Cannot traverse $parent to reach the packaged Gamescope. Check the Polaris KMS package and directory permissions."
+          break
+        fi
+      done
+    fi
+  done
+  if [ -n "$gs_diagnostic" ]; then
+    gs_diagnostic+="; fallback: ${gs_source:-none}${gs:+ $gs}"
+  fi
+  local bin="${gs%/*}"
+  if [[ "$gs_stamp" == +polhdr* && "$bin" != /usr/bin && "$bin" != /bin ]]; then
+    gs_manifest="${bin%/bin}/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.$(uname -m).json"
+  fi
+}
+
+polaris_select_session_build() {
+  if [ -n "${POLARIS_SESSION_GAMESCOPE:-}" ]; then
+    # Polaris pinned this canonical path before the wrapper changed its PATH.
+    polaris_resolve_build '' '' "$POLARIS_SESSION_GAMESCOPE"
+    gs_source=session
+    [ "$gs" = "$POLARIS_SESSION_GAMESCOPE" ] || gs=''
+  else
+    polaris_resolve_build "${POLARIS_GAMESCOPE_BIN:-}" /usr/libexec/polaris/gamescope/bin/gamescope "$(type -P gamescope || true)"
+  fi
+}
+
+polaris_session_build() {
+  polaris_select_session_build
+  [ -z "$gs_diagnostic" ] || printf '%s: %s\n' "$1" "$gs_diagnostic" >&2
+  [ -n "$gs" ] || { echo "$1: no gamescope executable available" >&2; return 1; }
+  gs_hdr=0
+  if [ "$2" = 1 ] && [[ "$gs_stamp" == +polhdr* ]]; then gs_hdr=1; fi
+  local bin="${gs%/*}" layers
+  gs_child_env=()
+  gs_child_unset=()
+  if [ -n "$gs_manifest" ]; then
+    gs_child_unset=(-u DISABLE_GAMESCOPE_WSI)
+    layers="$(polaris_private_layers "$gs_manifest" "${VK_IMPLICIT_LAYER_PATH:-}" "${VK_ADD_IMPLICIT_LAYER_PATH:-}" \
+      "${XDG_CONFIG_HOME:-}" "${XDG_CONFIG_DIRS:-}" "${XDG_DATA_HOME:-}" "${XDG_DATA_DIRS:-}" "${HOME:-}")" || {
+      echo "$1: could not select matching private gamescope WSI manifest $gs_manifest" >&2
+      return 1
+    }
+    gs_child_env+=("PATH=$bin${PATH:+:$PATH}" "POLARIS_SESSION_GAMESCOPE=$gs" "POLARIS_SESSION_GAMESCOPE_REAPER=$bin/gamescopereaper"
+                   "VK_IMPLICIT_LAYER_PATH=$layers")
+  fi
+  printf '%s: gamescope=%s source=%s stamp=%s HDR-request=%s --hdr-enabled=%s WSI=%s\n' \
+    "$1" "$gs" "$gs_source" "$gs_stamp" "$2" "$gs_hdr" "${gs_manifest:-system}" >&2
+}
+
+# The Fedora loader can enumerate a duplicate name when there are *three*
+# copies (private, user, system), so the session gets an explicit selection in
+# loader order: the matching private WSI manifests, then every other implicit
+# layer, without other Gamescope WSI copies.
+#
+# The selection is handed over as directories, because Steam Linux Runtime's
+# pressure-vessel reads VK_IMPLICIT_LAYER_PATH as directories only and skips a
+# manifest file without a word (steam-runtime-tools v0.20261007.0,
+# _srt_load_vulkan_layers_extended -> load_json_dirs). A list of files left a
+# Proton game with no implicit layers at all (#798).
+#
+# Each manifest gets a numbered directory of its own, and the variable lists
+# them in order. The Vulkan loader reads a directory in readdir order without
+# sorting, and tmpfs returns the newest entry first, so one shared directory
+# reversed the order for native apps: the private WSI came last, the NVIDIA
+# and device_select layers changed places, ffplay picked the Intel GPU, and the
+# WSI layer aborted in its vkCreateDevice. Both the loader and pressure-vessel
+# walk the list in order, and a directory of one manifest has only one order.
+#
+# Each entry is an absolute symlink to the original manifest, so its contents
+# stay live. Both pressure-vessel and the Vulkan loader resolve a relative
+# library_path against the manifest path as written, so a manifest whose
+# library_path is relative with a slash is copied instead, with that path made
+# absolute against its original directory.
+#
+# The directories live in $XDG_RUNTIME_DIR/polaris-gamescope-layers/<sha256>/,
+# named by the SHA-256 of the selection, so sessions with the same layers share
+# them. They are reused only when they match exactly, stay after the session
+# (tmpfs, cleared at logout), and creating a new selection keeps only the three
+# most recently used others. It prints nothing but the list, which only the
+# session's environment names; the desktop's environment is never changed.
+polaris_private_layers() {
+  python3 -I - "$@" <<'PYLAYERS'
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+private, override, added, config_home, config_dirs, data_home, data_dirs, home = sys.argv[1:]
+private = Path(private)
+family = "VK_LAYER_FROG_gamescope_wsi"
+
+def manifests(entry):
+    path = Path(entry)
+    if path.is_dir():
+        return sorted(path.glob("*.json"))
+    return [path] if path.is_file() else []
+
+def layers(path):
+    with path.open() as stream:
+        manifest = json.load(stream)
+    return manifest.get("layers", []) or [manifest.get("layer", {})]
+
+def is_wsi(name):
+    return name == family or name.startswith(family + "_")
+
+def entries(value):
+    return [part for part in value.split(os.pathsep) if part]
+
+# #778 installs the matching libraries and absolute reaper path in this
+# prefix. Never substitute a system library for a broken private manifest.
+prefix = private.parents[3].resolve()
+reaper = prefix / "bin/gamescopereaper"
+if not reaper.is_file() or not os.access(reaper, os.X_OK):
+    sys.exit("Missing private Gamescope reaper: " + str(reaper))
+selected = []
+names = set()
+for path in [private, *sorted(private.parent.glob("VkLayer_FROG_gamescope_wsi.*.json"))]:
+    if path in selected:
+        continue
+    try:
+        records = [(record["name"], Path(record["library_path"])) for record in layers(path)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        sys.exit(f"Cannot read private Gamescope WSI manifest {path}: {error}")
+    for name, library in records:
+        if not is_wsi(name) or name in names or not library.is_absolute() or not library.is_file():
+            sys.exit("Invalid private Gamescope WSI manifest: " + str(path))
+        if not library.resolve().is_relative_to(prefix):
+            sys.exit("Gamescope WSI library is outside its private prefix: " + str(library))
+        names.add(name)
+    selected.append(path)
+private_count = len(selected)
+
+search = entries(override)
+if not search:
+    search = entries(added)
+    roots = [config_home or home + "/.config", *entries(config_dirs or "/etc/xdg"), "/etc",
+             data_home or home + "/.local/share", *entries(data_dirs or "/usr/local/share:/usr/share")]
+    search.extend(str(Path(root) / "vulkan/implicit_layer.d") for root in roots)
+for entry in search:
+    for path in manifests(entry):
+        if path in selected:
+            continue
+        try:
+            if any(is_wsi(record.get("name", "")) for record in layers(path)):
+                continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        selected.append(path)
+
+def fail(reason):
+    sys.exit("Cannot prepare the private Vulkan layer directory: " + reason)
+
+def absolute_copy(path):
+    """Return None when the manifest still works through a symlink, otherwise
+    the bytes of a copy whose relative library paths are made absolute."""
+    with path.open("rb") as stream:
+        manifest = json.loads(stream.read())
+    changed = False
+    for record in manifest.get("layers", []) or [manifest.get("layer", {})]:
+        library = record.get("library_path")
+        if isinstance(library, str) and "/" in library and not library.startswith("/"):
+            record["library_path"] = os.path.join(os.path.dirname(path), library)
+            changed = True
+    return (json.dumps(manifest, indent=2) + "\n").encode() if changed else None
+
+width = max(3, len(str(len(selected))))
+links = []
+for path in selected:
+    target = os.path.abspath(path)
+    try:
+        data = absolute_copy(Path(target))
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        if len(links) < private_count:
+            fail(f"cannot read {target}: {error}")
+        continue
+    name = os.path.basename(target)
+    links.append((f"{len(links):0{width}d}", name if name.endswith(".json") else name + ".json", target, data))
+digest = hashlib.sha256(json.dumps(["polaris-gamescope-layers/2", [
+    [sub, name, target, None if data is None else hashlib.sha256(data).hexdigest()]
+    for sub, name, target, data in links]]).encode()).hexdigest()
+
+uid = os.getuid()
+runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+strict = not runtime
+if strict:
+    runtime = f"/run/user/{uid}"
+try:
+    info = os.stat(runtime)
+except OSError as error:
+    fail(f"no runtime directory {runtime}: {error}")
+if (not os.path.isabs(runtime) or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+        or info.st_mode & 0o022 or (strict and stat.S_IMODE(info.st_mode) != 0o700)):
+    fail(f"{runtime} is not this user's private runtime directory")
+root = os.path.join(runtime, "polaris-gamescope-layers")
+try:
+    os.mkdir(root, 0o700)
+    os.chmod(root, 0o700)
+except FileExistsError:
+    pass
+except OSError as error:
+    fail(f"cannot create {root}: {error}")
+info = os.lstat(root)
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) & 0o077:
+    fail(f"{root} is not a private directory of this user")
+final = os.path.join(root, digest)
+
+def private_dir(path):
+    info = os.lstat(path)
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o700
+
+def matches(directory):
+    try:
+        if not private_dir(directory) or sorted(os.listdir(directory)) != [sub for sub, _, _, _ in links]:
+            return False
+        for sub, name, target, data in links:
+            if not private_dir(os.path.join(directory, sub)) or os.listdir(os.path.join(directory, sub)) != [name]:
+                return False
+            member = os.path.join(directory, sub, name)
+            info = os.lstat(member)
+            if info.st_uid != uid:
+                return False
+            if data is None:
+                if not stat.S_ISLNK(info.st_mode) or os.readlink(member) != target:
+                    return False
+                continue
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o022:
+                return False
+            with os.fdopen(os.open(member, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as stream:
+                if stream.read() != data:
+                    return False
+        return True
+    except OSError:
+        return False
+
+def prune():
+    """Bound the directory: keep the three most recently used other selections,
+    so a session still running with an earlier one keeps its layers."""
+    others = []
+    for name in os.listdir(root):
+        member = os.path.join(root, name)
+        try:
+            info = os.lstat(member)
+        except FileNotFoundError:
+            continue
+        if member == final or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            continue
+        if name.startswith((".tmp-", ".stale-")):
+            shutil.rmtree(member, ignore_errors=True)
+        elif len(name) == 64 and all(c in "0123456789abcdef" for c in name):
+            others.append((info.st_mtime_ns, member))
+    for _, member in sorted(others, reverse=True)[3:]:
+        shutil.rmtree(member, ignore_errors=True)
+
+try:
+    lock = os.open(os.path.join(root, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if matches(final):
+        os.utime(final)
+    else:
+        build = tempfile.mkdtemp(prefix=".tmp-", dir=root)
+        for sub, name, target, data in links:
+            os.mkdir(os.path.join(build, sub), 0o700)
+            os.chmod(os.path.join(build, sub), 0o700)
+            member = os.path.join(build, sub, name)
+            if data is None:
+                os.symlink(target, member)
+            else:
+                with os.fdopen(os.open(member, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                       0o600), "wb") as stream:
+                    stream.write(data)
+        os.chmod(build, 0o700)
+        if os.path.lexists(final):
+            info = os.lstat(final)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                fail(f"{final} is not a directory of this user")
+            os.rename(final, os.path.join(tempfile.mkdtemp(prefix=".stale-", dir=root), digest))
+        os.rename(build, final)
+        prune()
+except OSError as error:
+    fail(str(error))
+print(os.pathsep.join(os.path.join(final, sub) for sub, _, _, _ in links), end="")
+PYLAYERS
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --session-layers && "$#" == 9 ]]; then
+  polaris_private_layers "${@:2}"
+  exit $?
+fi
+
+# The native service retains this selection by executable identity and mtime.
+# NUL-delimited data is read as data, including diagnostics; it is never sourced.
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --resolve-build && "$#" == 4 ]]; then
+  # Native code supplies all candidate paths. Keep coreutils reachable even if
+  # the host uses a games-only PATH for applications.
+  gs_lookup_path="${PATH:-}"
+  PATH="$gs_lookup_path:/usr/bin:/bin"
+  polaris_resolve_build "$2" "$3" "$4"
+  printf '%s\0' "$gs" "$gs_source" "$gs_stamp" "$gs_diagnostic" "$gs_manifest"
+  exit 0
+fi
+
 polaris_read_process_stat_fields() {
   local pid="$1" stat rest
   [ -r "$(polaris_proc_root)/$pid/stat" ] || return 1
@@ -39,6 +428,14 @@ polaris_process_fields() {
     && [ "$POLARIS_PROCESS_SESSION_ID" -gt 1 ] 2>/dev/null
 }
 
+# An executable with a nonstandard name is accepted only as the confirmed
+# selection. Never run --version on a path obtained from a PID or marker.
+gs=''
+polaris_selected_executable() {
+  if [ -z "$gs" ]; then polaris_select_session_build; fi
+  [ -n "$gs" ] && polaris_gamescope_executables_match "$gs" "$1"
+}
+
 polaris_read_marker() {
   local marker="$1" extra executable_name
   # Check readability first — bash still prints "No such file" for <"$missing"
@@ -59,7 +456,7 @@ polaris_read_marker() {
   executable_name="${POLARIS_MARKER_EXECUTABLE##*/}"
   case "$executable_name" in
     gamescope|.gamescope-wrapped) ;;
-    *) return 1 ;;
+    *) polaris_selected_executable "$POLARIS_MARKER_EXECUTABLE" || return 1 ;;
   esac
 }
 
@@ -68,20 +465,22 @@ polaris_headless_gamescope_pid() {
   local exe_path exe_name
   exe_path="$(readlink "$(polaris_proc_root)/$pid/exe" 2>/dev/null)" || return 1
   exe_name="${exe_path##*/}"
-  case "$exe_name" in
-    gamescope|.gamescope-wrapped) ;;
-    *) return 1 ;;
-  esac
+  polaris_selected_executable "$exe_path" || return 1
   while IFS= read -r arg; do
     if [ "$first" = 1 ]; then
-      executable="${arg##*/}"
+      executable="$arg"
       first=0
+    elif [ "$arg" = -- ]; then
+      break
     elif [ "$arg" = "--backend=headless" ] || { [ "$previous" = "--backend" ] && [ "$arg" = headless ]; }; then
       backend=1
     fi
     previous="$arg"
   done < <(tr '\0' '\n' <"$(polaris_proc_root)/$pid/cmdline" 2>/dev/null) || return 1
-  [ "$executable" = gamescope ] && [ "$backend" = 1 ] || return 1
+  [ "$backend" = 1 ] || return 1
+  if [ "${executable##*/}" != gamescope ] || [[ "$exe_name" != gamescope && "$exe_name" != .gamescope-wrapped ]]; then
+    [ "$executable" = "$exe_path" ] || return 1
+  fi
   POLARIS_GAMESCOPE_EXECUTABLE="$exe_path"
 }
 
@@ -150,9 +549,19 @@ polaris_process_has_argument() {
   local marker="$1" expected_role="$2" wanted="$3" arg
   polaris_validate_marker "$marker" "$expected_role" || return 1
   while IFS= read -r arg; do
+    [ "$arg" != -- ] || break
     [ "$arg" = "$wanted" ] && return 0
   done < <(tr '\0' '\n' <"$(polaris_proc_root)/$POLARIS_MARKER_PID/cmdline" 2>/dev/null)
   return 1
+}
+
+polaris_idle_matches_session() {
+  local marker="$1" selected="$2" request="$3" hdr_flag="$4" actual=0
+  polaris_validate_marker "$marker" idle || return 1
+  polaris_gamescope_executables_match "$selected" "$POLARIS_MARKER_EXECUTABLE" || return 1
+  [ "$request" = "$hdr_flag" ] || return 1
+  if polaris_process_has_argument "$marker" idle --hdr-enabled; then actual=1; fi
+  [ "$actual" = "$request" ]
 }
 
 polaris_write_marker_for_pid() (
@@ -166,6 +575,7 @@ polaris_write_marker_for_pid() (
   for _ in $(seq 1 100); do
     if polaris_process_fields "$pid" && polaris_headless_gamescope_pid "$pid"; then
       local start_time="$POLARIS_PROCESS_START_TIME" executable_path="$POLARIS_GAMESCOPE_EXECUTABLE"
+      [ -z "$gs" ] || polaris_gamescope_executables_match "$gs" "$executable_path" || return 1
       if polaris_validate_marker "$marker"; then
         [ "$POLARIS_MARKER_PID" = "$pid" ] \
           && [ "$POLARIS_MARKER_START_TIME" = "$start_time" ] \
@@ -326,7 +736,58 @@ polaris_wayland_lock_has_no_deleted_holder() {
       done < <(readlink -z -- "${fds[@]:offset:64}" 2>/dev/null)
     done
   done
-  [ "$seen" = 1 ]
+  [ "$seen" = 1 ] || return 1
+  polaris_lock_table_shows_no_hidden_deleted_lock "$lock"
+}
+
+# True (0) when pid's fd table reads in full and none of its links is
+# "$lock (deleted)". A hidden table or link is not a proof either way.
+polaris_lock_holder_fds_name_no_deleted_lock() {
+  local pid="$1" lock="$2" proc_root fd target
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  proc_root="$(polaris_proc_root)"
+  [ -d "$proc_root/$pid/fd" ] && [ -r "$proc_root/$pid/fd" ] && [ -x "$proc_root/$pid/fd" ] || return 1
+  for fd in "$proc_root/$pid"/fd/*; do
+    [ -e "$fd" ] || [ -L "$fd" ] || continue
+    target="$(readlink -- "$fd" 2>/dev/null)" || return 1
+    [ "$target" != "$lock (deleted)" ] || return 1
+  done
+  return 0
+}
+
+# The kernel's lock table is readable evidence where fd tables are hidden
+# (#796). Fail closed when it cannot be read, or when it lists a lock held on
+# the lock file's filesystem, on an inode with no name under the lock's
+# directory, by a process whose fd table cannot show it is another file.
+polaris_lock_table_shows_no_hidden_deleted_lock() {
+  local lock="$1" table identity device inode major minor directory named=""
+  local held_type pid location held_major held_minor held_inode
+  table="$(polaris_proc_root)/locks"
+  [ -r "$table" ] || return 1
+  identity="$(stat -Lc '%d %i' "$lock" 2>/dev/null)" || return 1
+  read -r device inode <<<"$identity"
+  # glibc's gnu_dev_major/gnu_dev_minor; /proc/locks prints both in hex.
+  major=$(( ((device >> 8) & 0xfff) | ((device >> 32) & ~0xfff) ))
+  minor=$(( (device & 0xff) | ((device >> 12) & ~0xff) ))
+  directory="$(dirname -- "$lock")"
+  while read -r _ held_type _ _ pid location _; do
+    [ -n "$held_type" ] || continue
+    # A waiter's row ("->") holds nothing.
+    [ "$held_type" != "->" ] || continue
+    IFS=: read -r held_major held_minor held_inode <<<"$location"
+    case "$held_major" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+    case "$held_minor" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+    case "$held_inode" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$((16#$held_major))" = "$major" ] && [ "$((16#$held_minor))" = "$minor" ] || continue
+    # The current lock's holder is the binder the non-blocking flock refuses.
+    [ "$held_inode" != "$inode" ] || continue
+    if [ -z "$named" ]; then
+      named=$'\n'"$(find "$directory" -xdev -printf '%i\n' 2>/dev/null)"$'\n'
+    fi
+    case "$named" in *$'\n'"$held_inode"$'\n'*) continue ;; esac
+    polaris_lock_holder_fds_name_no_deleted_lock "$pid" "$lock" || return 1
+  done <"$table"
+  return 0
 }
 
 # Remove one socket path if orphaned. 0 = missing/removed, 1 = live holder.
@@ -547,6 +1008,9 @@ polaris_write_runtime_env() (
   local pid="$POLARIS_MARKER_PID" start_time="$POLARIS_MARKER_START_TIME" executable_path="$POLARIS_MARKER_EXECUTABLE"
   role="$POLARIS_MARKER_ROLE"
   marker_line="$(<"$marker")"
+  if [ -n "${5:-}" ] && ! polaris_idle_matches_session "$marker" "$5" "$6" "$7"; then
+    return 2
+  fi
   polaris_marker_owns_socket "$marker" "$runtime_dir/$wayland" "$expected_role" || return 1
   display="$(polaris_discover_xwayland_display "$marker" "$expected_role")" || return 1
   polaris_validate_process_generation "$pid" "$start_time" "$executable_path" || return 1

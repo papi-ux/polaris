@@ -110,7 +110,7 @@ namespace platf {
       return &*keyboard;
     }
 
-    wayland_virtual_input_t wayland_input;
+    wayland_virtual_input_t &wayland_input = labwc_input();
     // gamescope_stream has no labwc socket to inject into; libei reaches the
     // Polaris-owned gamescope instead. Exactly one of the two is ever active.
     ei_virtual_input_t ei_input;

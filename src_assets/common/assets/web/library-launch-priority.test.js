@@ -26,6 +26,11 @@ describe('Library launch priority', () => {
     expect(isLaunchReadyApp(apps[5])).toBe(true)
   })
 
+  it('keeps a renamed published Desktop and an ordinary launchable namesake ready', () => {
+    expect(isLaunchReadyApp({ uuid: 'mirror', name: 'Living Room', 'launch-as': 'desktop_display' })).toBe(true)
+    expect(isLaunchReadyApp({ uuid: 'game', name: 'Desktop', cmd: 'saved-command' })).toBe(true)
+  })
+
   it('counts a detached command as a launch command, the way Heroic and Lutris entries start', () => {
     expect(hasLaunchCommand({ cmd: 'game' })).toBe(true)
     expect(hasLaunchCommand({ cmd: '', detached: ['', 'flatpak run com.heroicgameslauncher.hgl'] })).toBe(true)

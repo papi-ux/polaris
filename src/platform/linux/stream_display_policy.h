@@ -456,7 +456,8 @@ namespace stream_display_policy {
    * Use this at exact optimize/parse/final-launch boundaries. Status and UI
    * catalogs may use selection_valid(), which accepts the short probe cache.
    */
-  bool selection_valid_fresh(std::string_view selection, std::string &error);
+  bool selection_valid_fresh(std::string_view selection, std::string &error,
+                             virtual_display::backend_e *available_virtual_backend = nullptr);
 
   /**
    * @brief Capability-injected form used to keep served availability and the

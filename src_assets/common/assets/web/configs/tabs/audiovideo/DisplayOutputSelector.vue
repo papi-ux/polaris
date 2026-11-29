@@ -23,7 +23,7 @@ const outputNamePlaceholder = props.platform === 'windows'
       {{ $tp('config.output_name_desc') }}
     </div>
     <div class="settings-subtle-surface mt-3 text-sm text-storm">
-      <div class="section-kicker">Example output</div>
+      <div class="section-kicker">Example Output</div>
       <PlatformLayout :platform="platform">
         <template #windows>
           <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-silver">

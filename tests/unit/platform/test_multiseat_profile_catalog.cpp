@@ -1798,20 +1798,12 @@ namespace {
     EXPECT_TRUE(profiles::move_runtime(path, move(), host));
   }
 
-  TEST(SpacesLibraryHost, UsesOnlyItsOwnedVolumeWithAnIsolatedReadOnlyHelper) {
-    provisioning_host_t host; host.library_mode = true; host.volume = "pv-alex";
-    host.profile = "alex"; host.image_family = "steam";
+  TEST(SpacesLibraryHost, HostFilePackagesDoNotAuthorizeAContainerReader) {
+    provisioning_host_t host;
     container::profile_t profile{"alex", "pv-alex", runtime_profile_e::steam, "sha256:" + std::string(64, 'a')};
-    const auto result = spaces::read_steam_library(host, profile);
-    ASSERT_TRUE(result.available); ASSERT_EQ(result.games.size(), 1U);
-    EXPECT_EQ(result.games[0].target, "870780"); EXPECT_EQ(host.calls.size(), 4U);
-    for (int mode = 0; mode < 5; ++mode) {
-      host.calls.clear(); host.rootless = mode == 0; host.wrong_label = mode == 1;
-      host.implicit_volume = mode == 2; host.fail_call = mode >= 3 ? 4 : 0;
-      host.timeout = mode == 3; host.truncated = mode == 4;
-      EXPECT_FALSE(spaces::read_steam_library(host, profile).available);
-      if (mode < 3) { EXPECT_LT(host.calls.size(), 4U); }
-    }
+    EXPECT_FALSE(spaces::read_steam_library(host,profile).available);
+    EXPECT_FALSE(spaces::read_profile_library(host,profile).available);
+    EXPECT_TRUE(host.calls.empty());
   }
 
 }  // namespace

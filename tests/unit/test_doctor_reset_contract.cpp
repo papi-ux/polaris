@@ -4,6 +4,7 @@
 #include <string>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 namespace {
   std::string source(const char *relative) {
@@ -1317,26 +1318,20 @@ TEST(DoctorResetContract, LegacyAiSurfacesAreExplanationOnly) {
   EXPECT_EQ(doctor_explanation.find("body.value(\"provider\""), std::string::npos);
   EXPECT_EQ(doctor_explanation.find("ai_cfg.api_key"), std::string::npos);
 
-  // The AI tab copy moved into the locale file too: the banned phrase is
-  // checked in both places, and the "AI explanations" switch is pinned by its
-  // locale key in the source and its English text in the locale.
+  // Check the label selected by each view and the English text the player sees.
   const auto ui = source("src_assets/common/assets/web/configs/tabs/AiOptimizer.vue");
   const auto ui_locale = source("src_assets/common/assets/web/public/assets/locale/en.json");
+  const auto locale = nlohmann::json::parse(ui_locale);
   EXPECT_EQ(ui.find("AI Auto Quality"), std::string::npos);
   EXPECT_EQ(ui_locale.find("AI Auto Quality"), std::string::npos);
   EXPECT_EQ(ui.find("testResult.payload.display_mode"), std::string::npos);
   EXPECT_EQ(ui.find("testResult.payload.target_bitrate_kbps"), std::string::npos);
   EXPECT_NE(ui.find("config.ai_explanations"), std::string::npos);
-  EXPECT_NE(ui_locale.find("\"ai_explanations\": \"AI explanations\""), std::string::npos);
+  EXPECT_EQ(locale.at("config").at("ai_explanations"), "AI Explanations");
 
-  // The Video/Audio page copy moved into the locale file, so the banned
-  // legacy phrase is checked in both places and the required adaptive
-  // explanation is pinned where it now lives, with its wiring in the source.
   const auto audio_video = source("src_assets/common/assets/web/configs/tabs/AudioVideo.vue");
-  const auto av_locale = source("src_assets/common/assets/web/public/assets/locale/en.json");
   EXPECT_EQ(audio_video.find("AI Auto Quality"), std::string::npos);
-  EXPECT_EQ(av_locale.find("AI Auto Quality"), std::string::npos);
-  EXPECT_NE(av_locale.find("Adaptive bitrate"), std::string::npos);
+  EXPECT_EQ(locale.at("config").at("av_adaptive_range_title"), "Adaptive Bitrate Range");
   EXPECT_NE(audio_video.find("config.av_adaptive_range_title"), std::string::npos);
   EXPECT_EQ(
     audio_video.find("config.value.adaptive_bitrate_enabled === 'enabled' &&"),

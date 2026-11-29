@@ -1,6 +1,6 @@
 <template>
   <div>
-    <p class="mb-4 text-sm leading-relaxed text-storm">{{ $t('welcome.launch_mode_intro') }}</p>
+    <p class="mb-4 text-sm leading-relaxed text-support">{{ $t('welcome.launch_mode_intro') }}</p>
 
     <div v-if="!modes.length" class="rounded-2xl border border-warning/25 bg-warning/10 px-4 py-3 text-sm text-warning-bright" role="status">
       {{ $t('welcome.launch_mode_no_options') }}
@@ -29,7 +29,7 @@
               {{ $t('welcome.launch_mode_current') }}
             </span>
           </span>
-          <span class="mt-1 block break-words text-xs leading-relaxed text-storm">{{ $t(mode.copyKey) }}</span>
+          <span class="mt-1 block break-words text-xs leading-relaxed text-support">{{ $t(mode.copyKey) }}</span>
           <span v-if="!mode.available" class="mt-1 block break-words text-xs leading-relaxed text-warning-bright">
             {{ $t('welcome.launch_mode_unavailable', { reason: mode.unavailableReason }) }}
           </span>
@@ -39,12 +39,12 @@
         </button>
       </div>
 
-      <p v-if="encodesOnNvidia" class="text-xs text-storm">{{ $t('welcome.launch_mode_nvidia_hint') }}</p>
+      <p v-if="encodesOnNvidia" class="text-xs text-support">{{ $t('welcome.launch_mode_nvidia_hint') }}</p>
 
       <div class="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          class="inline-flex h-10 items-center justify-center rounded-xl bg-ice px-4 text-sm font-semibold text-void transition-[background-color,box-shadow] duration-200 hover:bg-ice/90 disabled:cursor-not-allowed disabled:opacity-60"
+          class="focus-ring settings-action-button settings-action-button-primary"
           :disabled="busy || !selected || selected === currentMode"
           @click="saveMode"
         >
@@ -61,7 +61,7 @@
         {{ $t(outcome.textKey, outcome.params || {}) }}
       </div>
 
-      <p class="text-xs text-storm">{{ $t('welcome.launch_mode_per_game') }}</p>
+      <p class="text-xs text-support">{{ $t('welcome.launch_mode_per_game') }}</p>
     </div>
   </div>
 </template>

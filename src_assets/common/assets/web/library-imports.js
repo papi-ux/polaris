@@ -2,8 +2,12 @@ function normalize(value) {
   return String(value || '').replaceAll('_', ' ').toLowerCase()
 }
 
-const PLATFORM_NAMES = { windows: 'Windows', linux: 'Linux', mac: 'macOS' }
+const PLATFORM_NAMES = { windows: 'Windows', linux: 'Linux', mac: 'macOS', macos: 'macOS', darwin: 'macOS' }
 const RUNTIME_NAMES = { proton: 'Proton', wine: 'Wine', native: 'Native' }
+
+export function platformLabel(platform) {
+  return PLATFORM_NAMES[platform] || platform || 'Unknown'
+}
 
 function properName(value, names) {
   const key = String(value || '').toLowerCase()

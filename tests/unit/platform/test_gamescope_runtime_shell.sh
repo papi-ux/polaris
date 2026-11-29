@@ -5,6 +5,8 @@ repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 runtime_lib="$repo_root/nix/modules/polaris-gamescope-runtime-lib.sh"
 # shellcheck source=/dev/null
 . "$runtime_lib"
+# The synthetic process tree uses this producer regardless of the CI host's PATH.
+gs=/usr/bin/gamescope
 
 fail() {
   echo "FAIL: $*" >&2
@@ -19,6 +21,8 @@ export POLARIS_X11_SOCKET_DIR="$work/tmp/.X11-unix"
 export POLARIS_STOP_WAIT_STEPS=2
 export POLARIS_FREEZE_WAIT_STEPS=2
 mkdir -p "$POLARIS_PROC_ROOT/net" "$POLARIS_X11_SOCKET_DIR" "$work/run" "$work/bin"
+# The kernel lock table always exists; tests add the rows they need.
+: >"$POLARIS_PROC_ROOT/locks"
 cat >"$work/bin/flock" <<'EOF'
 #!/usr/bin/env bash
 # Unit tests are single-process; production uses util-linux flock on fd 9.
@@ -540,7 +544,10 @@ mv "$work/proc-group-hidden" "$POLARIS_PROC_ROOT"
 write_process 420 1 9200 /nix/store/fake-gamescope/bin/.gamescope-wrapped --backend headless
 printf '/nix/store/fake-gamescope/bin/gamescope\0--backend\0headless\0' >"$POLARIS_PROC_ROOT/420/cmdline"
 printf '420 9200 idle /nix/store/fake-gamescope/bin/.gamescope-wrapped\n' >"$work/run/polaris-gamescope.pid"
+if polaris_validate_marker "$work/run/polaris-gamescope.pid" idle; then fail "unselected Nix executable accepted"; fi
+gs=/nix/store/fake-gamescope/bin/gamescope
 polaris_validate_marker "$work/run/polaris-gamescope.pid" idle || fail "Nix-wrapped gamescope marker rejected"
+gs=/usr/bin/gamescope
 
 # Select only the Xwayland that descends from and is socket-owned by the marker.
 write_process 410 1 9001 /usr/bin/gamescope --backend headless --hdr-enabled
@@ -591,6 +598,13 @@ unset POLARIS_PGREP_BIN
 
 polaris_process_has_argument "$work/run/polaris-gamescope.pid" idle --hdr-enabled ||
   fail "exact owner argument was not found"
+rm -f "$work/run/polaris-gamescope.env"
+for request_and_flag in '1 0' '0 0'; do
+  read -r request flag <<< "$request_and_flag"
+  status=0
+  polaris_write_runtime_env "$work/run/polaris-gamescope.pid" gamescope-0 idle "$work/run" "$POLARIS_MARKER_EXECUTABLE" "$request" "$flag" || status=$?
+  [ "$status" = 2 ] && [ ! -e "$work/run/polaris-gamescope.env" ] || fail "incompatible idle published session environment"
+done
 polaris_write_runtime_env "$work/run/polaris-gamescope.pid" gamescope-0 idle "$work/run" ||
   fail "owned runtime env was not emitted"
 grep -qx 'DISPLAY=:4' "$work/run/polaris-gamescope.env" || fail "runtime env routed to host X display"
@@ -835,6 +849,7 @@ fd_scan_regressions() (
   local scan_lock scan_calls scan_owner pid fd fd_name
   mkdir -p "$POLARIS_PROC_ROOT/991/fd" "$POLARIS_PROC_ROOT/992/fd" \
     "$POLARIS_PROC_ROOT/993/fd"
+  : >"$POLARIS_PROC_ROOT/locks"
   scan_lock="$work/run/fd-scan.lock"
   : >"$scan_lock"
   for pid in 991 992; do
@@ -922,6 +937,7 @@ fd_scan_regressions() (
   # orphan reclaim, retaining both paths and cleaning up the temporary pin.
   rm -rf "$POLARIS_PROC_ROOT"
   mkdir -p "$POLARIS_PROC_ROOT/991/fd"
+  : >"$POLARIS_PROC_ROOT/locks"
   : >"$work/run/gamescope-0"
   : >"$work/run/gamescope-0.lock"
   # shellcheck disable=SC2329
@@ -944,6 +960,7 @@ fd_scan_regressions() (
   source "$runtime_lib"
   rm -rf "$POLARIS_PROC_ROOT"
   mkdir -p "$POLARIS_PROC_ROOT"
+  : >"$POLARIS_PROC_ROOT/locks"
   ln -s "/proc/$BASHPID" "$POLARIS_PROC_ROOT/$BASHPID"
   exec 7<"$work/run/gamescope-0.lock"
   rm -f "$work/run/gamescope-0.lock"
@@ -986,6 +1003,67 @@ if polaris_wayland_lock_has_no_deleted_holder "$work/run/gamescope-0.lock"; then
 fi
 mv "$work/proc-hidden" "$POLARIS_PROC_ROOT"
 rm -f "$work/run/gamescope-0.lock"
+
+# #796: a hidden same-UID fd table is not a holder. On KDE kwin_wayland,
+# (sd-pam), polkit-kde-auth, ssh-agent and sshd-session hide theirs and
+# systemd --user refuses readlink; no process held gamescope-0, yet every
+# reclaim was refused. The kernel's lock table is the readable evidence.
+held_lock_row() {
+  local device major minor
+  device="$(command stat -Lc '%d' "$work/run")"
+  major=$(( ((device >> 8) & 0xfff) | ((device >> 32) & ~0xfff) ))
+  minor=$(( (device & 0xff) | ((device >> 12) & ~0xff) ))
+  printf '1: FLOCK  ADVISORY  WRITE %s %02x:%02x:%s 0 EOF\n' "$1" "$major" "$minor" "$2" \
+    >>"$POLARIS_PROC_ROOT/locks"
+}
+unnamed_runtime_inode() {
+  printf '%s\n' "$(( $(find "$work/run" -xdev -printf '%i\n' | sort -n | tail -1) + 1000003 ))"
+}
+: >"$POLARIS_PROC_ROOT/locks"
+: >"$work/run/gamescope-0"
+: >"$work/run/gamescope-0.lock"
+write_unix_header
+mkdir -p "$POLARIS_PROC_ROOT/4180" "$POLARIS_PROC_ROOT/3224/fd"
+: >"$POLARIS_PROC_ROOT/4180/fd"
+ln -s 'pipe:[42]' "$POLARIS_PROC_ROOT/3224/fd/0"
+: >"$POLARIS_PROC_ROOT/3224/fd/1"
+polaris_remove_orphan_socket "$work/run/gamescope-0" ||
+  fail "hidden same-UID fd tables blocked a free orphan's reclaim (#796)"
+[ ! -e "$work/run/gamescope-0" ] || fail "#796 orphan survived reclaim"
+[ -e "$work/run/gamescope-0.lock" ] || fail "#796 reclaim unlinked the Wayland lock"
+
+# A hidden process holding a lock on an inode with no name here may hold the
+# unlinked predecessor of gamescope-0.lock.
+: >"$work/run/gamescope-0"
+held_lock_row 4180 "$(unnamed_runtime_inode)"
+if polaris_remove_orphan_socket "$work/run/gamescope-0"; then
+  fail "hidden holder of a lock on a deleted inode allowed reclaim"
+fi
+[ -e "$work/run/gamescope-0" ] || fail "hidden deleted-lock holder lost its socket"
+
+# A hidden holder's lock on a named file, and a readable holder's lock on a
+# deleted one, say nothing about gamescope-0.lock.
+: >"$POLARIS_PROC_ROOT/locks"
+: >"$work/run/wayland-1.lock"
+held_lock_row 4180 "$(command stat -Lc '%i' "$work/run/wayland-1.lock")"
+mkdir -p "$POLARIS_PROC_ROOT/6679/fd"
+ln -s 'pipe:[43]' "$POLARIS_PROC_ROOT/6679/fd/0"
+held_lock_row 6679 "$(unnamed_runtime_inode)"
+polaris_remove_orphan_socket "$work/run/gamescope-0" ||
+  fail "named locks or readable holders blocked reclaim"
+[ ! -e "$work/run/gamescope-0" ] || fail "orphan beside unrelated locks survived reclaim"
+
+# A lock table that cannot be read is unknown ownership.
+: >"$work/run/gamescope-0"
+mv "$POLARIS_PROC_ROOT/locks" "$work/locks-hidden"
+if polaris_remove_orphan_socket "$work/run/gamescope-0"; then
+  fail "unreadable lock table allowed reclaim"
+fi
+[ -e "$work/run/gamescope-0" ] || fail "unreadable lock table lost the socket"
+mv "$work/locks-hidden" "$POLARIS_PROC_ROOT/locks"
+: >"$POLARIS_PROC_ROOT/locks"
+rm -rf "$POLARIS_PROC_ROOT/4180" "$POLARIS_PROC_ROOT/3224" "$POLARIS_PROC_ROOT/6679"
+rm -f "$work/run/gamescope-0" "$work/run/gamescope-0.lock" "$work/run/wayland-1.lock"
 
 # Replacing the lock after socket-table validation must revoke cleanup before
 # unlink, even if the replacement is an unlocked regular file.

@@ -16,7 +16,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">Linux GPU Encoding</div>
-        <h3 class="settings-section-title">VA-API behavior</h3>
+        <h3 class="settings-section-title">VA-API Behavior</h3>
         <p class="settings-section-copy">{{ $t('config.vaapi_session_settings_desc') }}</p>
       </div>
 

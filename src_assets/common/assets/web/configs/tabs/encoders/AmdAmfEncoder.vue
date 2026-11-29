@@ -15,7 +15,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">AMD Hardware Encoding</div>
-        <h3 class="settings-section-title">AMF latency and quality</h3>
+        <h3 class="settings-section-title">AMF Latency and Quality</h3>
         <p class="settings-section-copy">Tune the AMD AMF path for your preferred latency target, rate-control model, and image quality behavior.</p>
       </div>
 

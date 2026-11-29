@@ -33,7 +33,7 @@ Polaris is Linux-only by design. Windows and macOS host ports are not planned.
 | AMD / VA-API | Supported, expanding validation | Mesa's radeonsi VA-API driver is the AMD baseline. Capture copies each frame through system memory on purpose, and Mission Control reports it as SHM; the DMA-BUF route stays off until it is proven safe ([why](launch-modes.md#if-you-have-an-amd-card)). |
 | Intel / VA-API | Unvalidated | Intel encodes through the same VA-API code as AMD, with Intel's own VA-API driver. No Intel GPU has been through release validation, so nothing on Intel is known to work or known to fail. Expect SHM capture, set `adapter_name` on an Arc card, and please report what you find. |
 | Vulkan Video | Experimental | `encoder = vulkan` asks for it on a GPU whose driver can encode with Vulkan Video. On AMD, Auto tries it first for Private Stream and for Gamescope Stream through the portal, with VA-API as the fallback. It carries no AV1 in this build, and no HDR on Gamescope Stream; `encoder = vaapi` keeps VA-API. See [Vulkan Encoder](configuration.md#vulkan-encoder). |
-| PyroWave | Experimental | Encoded with Vulkan compute rather than the video engine, so it needs a Vulkan 1.3 GPU that passes the host's check, of any vendor. The published measurements are from NVIDIA. Only Nova plays it ([Clients](#clients)). See [PyroWave](pyrowave.md). |
+| PyroWave | Experimental | Encoded with Vulkan compute rather than the video engine, so it needs a Vulkan 1.3 GPU that passes the host's check, of any vendor. The published measurements are from NVIDIA. Nova Beta on Android and Nova for Linux and Steam Deck support it. See [Clients](#clients) and [PyroWave](pyrowave.md). |
 | 4:4:4 | Limited | Of the standard codecs, only the software H.264 encoder offers 4:4:4 on a Linux host, on the CPU; NVENC, VA-API and Vulkan Video stream 4:2:0. PyroWave is the only way to get 4:4:4 from the GPU, on a GPU of any vendor that passes the host's check. The 4:4:4 row under **Settings > Encoder Profiles** says which of these a host has. |
 | Software encode | Supported fallback | Useful for diagnostics and unsupported hardware, but not the performance target. |
 | HDR / Main10 | Conditional | 10-bit SDR (Main10) works where the encoder offers it. True HDR needs real HDR metadata from the capture path, which only some stream modes have: see [HDR by stream mode](#hdr-by-stream-mode). |
@@ -216,7 +216,7 @@ to expect on older LTS hosts and what packages each one needs.
 - NVIDIA and NVENC are the most heavily validated hardware path. AMD and Mesa VAAPI are supported but
   still need broader real-hardware coverage before claiming parity. No Intel GPU has been through
   release validation.
-- Launch mode per launch, Play Setup, Spaces, PyroWave, watching another player's stream and host
+- Launch mode per launch, Play Setup, Spaces, watching another player's stream and host
   sleep need Nova. [Clients](#clients) lists what each client gets, and what the host can set for a
   Moonlight player instead.
 - MangoHud can still be risky on Steam Big Picture and some Steam and Proton launches.

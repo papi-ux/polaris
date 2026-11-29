@@ -88,7 +88,6 @@ SESSION_OUT="$(mktemp)"
 #!/usr/bin/env bash
 # polaris-gamescope-session (non-NixOS) — body from nix/modules/polaris-gamescope-session.sh
 set -euo pipefail
-export POLARIS_GAMESCOPE_BIN="${POLARIS_GAMESCOPE_BIN:-gamescope}"
 # Prefer system tools; keep user PATH.
 export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 # Module may re-export PATH via POLARIS_SESSION_PATH when set by the unit.

@@ -7,11 +7,13 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include "play_history.h"
 #include "generated/polaris_v1_contract.h"
 #include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -92,6 +94,25 @@
 #include "emulator_install.h"
 #include "emulator_library.h"
 #include "game_library_scanner.h"
+#include "library_catalog_host.h"
+#include "library_catalog_poster_response.h"
+#include "library_catalog_api.h"
+#include "library_catalog_autofill.h"
+#include "library_catalog_mangohud.h"
+#include "library_catalog_save_backups.h"
+#include "library_catalog_online.h"
+#include "library_catalog_community.h"
+#include "library_catalog_repository_http.h"
+#include "library_catalog_wikimedia_http.h"
+#include "library_catalog_libretro_http.h"
+#include "library_catalog_launchbox.h"
+#include "library_catalog_art_batch.h"
+#ifdef POLARIS_CATALOG_SGDB_FIXTURE
+#include "../tests/catalog/steamgriddb_offline_transport.h"
+#endif
+#include "library_catalog_discovery.h"
+#include "library_catalog_native_art.h"
+#include "library_catalog_reorder.h"
 
 #include <curl/curl.h>
 
@@ -99,6 +120,7 @@
   #include "platform/windows/utils.h"
   #include <Windows.h>
 #elif __linux__
+  #include "platform/linux/process_environment.h"
   #include "platform/linux/session_media.h"
   #include "platform/linux/multiseat_launch_service.h"
 #include "platform/linux/spaces_setup.h"
@@ -130,6 +152,7 @@
   #include "platform/linux/display_topology.h"
   #include "platform/linux/wayland.h"
   #include "display_inventory_policy.h"
+  #include "display_inventory_xrandr.h"
   #ifdef POLARIS_BUILD_VAAPI
     #include "platform/linux/vaapi.h"
   #endif
@@ -141,6 +164,10 @@ namespace v1 = polaris::contract::v1;
 
 namespace confighttp {
   namespace fs = std::filesystem;
+
+  namespace {
+    fs::path library_artwork_appdata();
+  }
 
   std::uint16_t client_settings_endpoint_https_port() {
     return net::map_port(nvhttp::PORT_HTTPS);
@@ -766,14 +793,6 @@ namespace confighttp {
     }
 #endif
 
-    struct steam_store_assets_t {
-      std::string header_image;
-      std::string capsule_image;
-      std::string capsule_imagev5;
-      std::string background;
-      std::string background_raw;
-    };
-
     bool steam_artwork_url_allowed(std::string_view url) {
       return game_artwork::is_allowed_provider_url(game_artwork::provider_e::steam, url);
     }
@@ -785,223 +804,6 @@ namespace confighttp {
 
     bool igdb_image_url_allowed(std::string_view url) {
       return http::url_is_https_host(url, "images.igdb.com");
-    }
-
-    std::optional<steam_store_assets_t> fetch_steam_store_assets(const std::string &appid) {
-      const std::string url = "https://store.steampowered.com/api/appdetails?appids=" + appid;
-      CURL *curl = curl_easy_init();
-      if (!curl) {
-        return std::nullopt;
-      }
-
-      std::string response;
-      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_string_curl_write_cb);
-      curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
-      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "Polaris/1.0");
-#if LIBCURL_VERSION_NUM >= 0x075500
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-#else
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
-#endif
-
-      const bool downloaded = http::redirect::follow(
-        url,
-        steam_artwork_url_allowed,
-        [&](const std::string &current_url) {
-          response.clear();
-          curl_easy_setopt(curl, CURLOPT_URL, current_url.c_str());
-          const CURLcode result = curl_easy_perform(curl);
-          long response_code = 0;
-          char *redirect_url = nullptr;
-          if (result == CURLE_OK) {
-            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-            curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &redirect_url);
-          }
-          return http::redirect::hop_result_t {
-            result == CURLE_OK,
-            response_code,
-            redirect_url && *redirect_url ? std::optional<std::string> {redirect_url} : std::nullopt,
-          };
-        }
-      );
-      curl_easy_cleanup(curl);
-
-      if (!downloaded) {
-        return std::nullopt;
-      }
-
-      try {
-        const auto data = nlohmann::json::parse(response);
-        if (!data.contains(appid) ||
-            !data[appid].value("success", false) ||
-            !data[appid].contains("data") ||
-            !data[appid]["data"].is_object()) {
-          return std::nullopt;
-        }
-
-        const auto &app = data[appid]["data"];
-        steam_store_assets_t assets;
-        assets.header_image = app.value("header_image", "");
-        assets.capsule_image = app.value("capsule_image", "");
-        assets.capsule_imagev5 = app.value("capsule_imagev5", "");
-        assets.background = app.value("background", "");
-        assets.background_raw = app.value("background_raw", "");
-        return assets;
-      } catch (...) {
-        return std::nullopt;
-      }
-    }
-
-    bool synthesize_steam_cover_from_header(const fs::path &header_path, const fs::path &output_path) {
-#ifdef __linux__
-      const fs::path magick_path {platf::linux_util::find_executable_in_path("magick")};
-#else
-      const auto magick_path = boost::process::v1::search_path("magick");
-#endif
-      if (magick_path.empty()) {
-        return false;
-      }
-
-#ifdef _WIN32
-      constexpr const char *quiet_redirect = ">NUL 2>&1";
-#else
-      constexpr const char *quiet_redirect = ">/dev/null 2>&1";
-#endif
-
-      std::string command =
-        shell_escape(magick_path.string()) +
-        " \\( " + shell_escape(header_path.string()) + " -resize 600x900^ -gravity center -extent 600x900 -blur 0x22 -modulate 88,92,100 \\)" +
-        " \\( " + shell_escape(header_path.string()) + " -resize 540x252 \\)" +
-        " -gravity north -geometry +0+72 -compose over -composite " +
-        shell_escape(output_path.string()) + " " + quiet_redirect;
-
-      const int result = std::system(command.c_str());
-      if (result != 0) {
-        std::error_code ec;
-        fs::remove(output_path, ec);
-        return false;
-      }
-
-      std::error_code ec;
-      if (!fs::exists(output_path, ec) || ec) {
-        return false;
-      }
-      const auto output_size = fs::file_size(output_path, ec);
-      return !ec && output_size > 0;
-    }
-
-    std::optional<std::string> download_best_steam_cover(const std::string &appid, const fs::path &coverdir, const std::string &stem) {
-      fs::create_directories(coverdir);
-
-      const std::string portrait_url = "https://steamcdn-a.akamaihd.net/steam/apps/" + appid + "/library_600x900_2x.jpg";
-      const fs::path portrait_path = coverdir / (stem + safe_cover_extension_from_url(portrait_url));
-      if (http::download_file(portrait_url, portrait_path.string(), steam_artwork_url_allowed)) {
-        return portrait_path.string();
-      }
-
-      const auto assets = fetch_steam_store_assets(appid);
-      if (!assets) {
-        return std::nullopt;
-      }
-
-      if (!assets->header_image.empty()) {
-        const auto tmp_stem = "steam_header_" + appid + "_" + uuid_util::uuid_t::generate().string();
-        const fs::path header_tmp_path = fs::temp_directory_path() / (tmp_stem + safe_cover_extension_from_url(assets->header_image));
-        if (http::download_file(assets->header_image, header_tmp_path.string(), steam_artwork_url_allowed)) {
-          const fs::path generated_path = coverdir / (stem + ".jpg");
-          if (synthesize_steam_cover_from_header(header_tmp_path, generated_path)) {
-            std::error_code ec;
-            fs::remove(header_tmp_path, ec);
-            BOOST_LOG(info) << "Generated Steam cover fallback for [" << appid << "] from store header art";
-            return generated_path.string();
-          }
-
-          std::error_code copy_error;
-          fs::copy_file(header_tmp_path, generated_path, fs::copy_options::overwrite_existing, copy_error);
-          std::error_code remove_error;
-          fs::remove(header_tmp_path, remove_error);
-          if (!copy_error) {
-            BOOST_LOG(info) << "Fell back to Steam header art for [" << appid << "]";
-            return generated_path.string();
-          }
-        }
-      }
-
-      for (const auto &candidate_url : {assets->capsule_image, assets->capsule_imagev5}) {
-        if (candidate_url.empty()) {
-          continue;
-        }
-
-        const fs::path candidate_path = coverdir / (stem + safe_cover_extension_from_url(candidate_url));
-        if (http::download_file(candidate_url, candidate_path.string(), steam_artwork_url_allowed)) {
-          BOOST_LOG(info) << "Fell back to Steam capsule art for [" << appid << "]";
-          return candidate_path.string();
-        }
-      }
-
-      return std::nullopt;
-    }
-
-    bool heroic_artwork_url_allowed(std::string_view url) {
-      return game_artwork::is_allowed_provider_url(game_artwork::provider_e::epic, url);
-    }
-
-    std::optional<std::string> download_best_heroic_cover(
-      const std::string &poster_url,
-      const std::string &hero_url,
-      const fs::path &coverdir,
-      const std::string &stem
-    ) {
-      std::error_code error;
-      fs::create_directories(coverdir, error);
-      if (error) {
-        return std::nullopt;
-      }
-
-      for (const auto extension : {".png", ".jpg", ".webp"}) {
-        const auto cached_path = coverdir / (stem + extension);
-        if (game_artwork::image_mime_type(cached_path)) {
-          return cached_path.string();
-        }
-      }
-
-      for (const auto &url : {poster_url, hero_url}) {
-        if (url.empty() || !heroic_artwork_url_allowed(url)) {
-          continue;
-        }
-
-        const auto temporary_path = coverdir / (stem + ".download");
-        fs::remove(temporary_path, error);
-        error.clear();
-        if (!http::download_file(url, temporary_path.string(), heroic_artwork_url_allowed)) {
-          continue;
-        }
-
-        const auto mime = game_artwork::image_mime_type(temporary_path);
-        const auto extension = !mime ? std::string {} :
-          *mime == "image/jpeg" ? ".jpg" :
-          *mime == "image/png" ? ".png" :
-          *mime == "image/webp" ? ".webp" : "";
-        if (extension.empty()) {
-          fs::remove(temporary_path, error);
-          continue;
-        }
-
-        const auto final_path = coverdir / (stem + extension);
-        fs::remove(final_path, error);
-        error.clear();
-        fs::rename(temporary_path, final_path, error);
-        if (!error && game_artwork::image_mime_type(final_path)) {
-          return final_path.string();
-        }
-        fs::remove(temporary_path, error);
-        fs::remove(final_path, error);
-      }
-
-      return std::nullopt;
     }
 
     std::optional<fs::path> executable_dir() {
@@ -2372,10 +2174,6 @@ namespace confighttp {
    *
    * @api_examples{/api/apps| GET| null}
    */
-  std::vector<fs::path> lutris_art_roots();
-  std::string lutris_image_path_for_app_node(const nlohmann::json &app);
-  void hydrate_lutris_app_images(nlohmann::json &file_tree);
-
   void getApps(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) {
       return;
@@ -2386,22 +2184,37 @@ namespace confighttp {
     try {
       std::string content = file_handler::read_file(config::stream.file_apps.c_str());
       nlohmann::json file_tree = nlohmann::json::parse(content);
-      hydrate_lutris_app_images(file_tree);
-      if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
-        // Read once for the whole library, because the file holds every app Steam knows.
-        std::set<std::string> steam_appids;
-        for (const auto &app : file_tree["apps"]) {
-          if (!app.is_object()) continue;
-          if (const auto appid = app.find("steam-appid"); appid != app.end() && appid->is_string()) steam_appids.insert(appid->get<std::string>());
+      const auto catalog = library_catalog::host()->snapshot();
+      const auto artwork = proc::proc.library_artwork_index();
+      library_catalog::project_apps(file_tree, *catalog, [&](const std::string &uuid) -> library_catalog::metadata_match {
+        if (artwork) {
+          const auto entry = artwork->find(uuid);
+          if (entry != artwork->end()) return {!entry->second.utility, entry->second.launcher};
         }
-        const auto steam_launch_options = game_library::steam_launch_option_counts(steam_appids);
+        return {false, {}};
+      });
+      if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
+        const auto appdata = library_artwork_appdata();
+        auto missing = nlohmann::json::array();
+        auto revisions = nlohmann::json::object();
         for (auto &app : file_tree["apps"]) {
           if (!app.is_object()) continue;
-          // Response only, as the editor's next save drops it: Steam may stop at its launch dialog.
-          if (const auto appid = app.find("steam-appid"); appid != app.end() && appid->is_string()) {
-            if (const auto options = steam_launch_options.find(appid->get<std::string>()); options != steam_launch_options.end()) {
-              if (auto note = game_library::steam_launch_choice_note(options->second); !note.empty()) {
-                app["steam-launch-note"] = std::move(note);
+          const auto uuid = library_catalog::field_text(app, "uuid");
+          if (artwork && game_artwork::is_valid_uuid(uuid)) {
+            const auto entry = artwork->find(uuid);
+            if (entry == artwork->end()) {
+              missing.push_back(uuid);
+            } else {
+              const auto &saved = entry->second;
+              try {
+                const auto configured = library_catalog::configured_artwork_image(saved.image_path, saved.utility);
+                const auto candidates = library_catalog::local_artwork_candidates(uuid, saved.steam_appid, configured, appdata);
+                auto lock = game_artwork::acquire_artwork_override_read_lock();
+                const auto media = library_catalog::listed_artwork(appdata, *catalog, uuid, saved.name, saved.utility, candidates, saved.launcher);
+                revisions[uuid] = media.at("revision");
+                if (!media.at("assets").contains("poster")) missing.push_back(uuid);
+              } catch (const std::exception &) {
+                // An interrupted artwork transaction is unavailable, not a known missing poster.
               }
             }
           }
@@ -2425,6 +2238,10 @@ namespace confighttp {
             };
           }
         }
+        if (artwork) {
+          file_tree["artwork_missing_poster"] = std::move(missing);
+          file_tree["artwork_revisions"] = std::move(revisions);
+        }
       }
 
       // Teardown can own the lifecycle mutex for seconds. Never occupy the
@@ -2435,6 +2252,7 @@ namespace confighttp {
       file_tree["current_app_available"] = context.has_value();
       file_tree["host_uuid"] = http::unique_id;
       file_tree["host_name"] = config::nvhttp.sunshine_name;
+      if (!catalog->order.empty()) file_tree["catalog_art_revision"] = catalog->revision;
       file_tree["artwork_lookup_off"] = apps_with_artwork_lookup_off(platf::appdata(), file_tree);
 
       send_response(response, file_tree);
@@ -2445,6 +2263,38 @@ namespace confighttp {
   }
 
   namespace {
+    void gamePlayHistory(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) return;
+      const std::string uuid = request->path_match[1].str();
+      auto &history = play_history::host();
+      const auto apps = proc::proc.get_apps();
+      const bool published = std::any_of(apps.begin(), apps.end(), [&](const auto &app) { return app.uuid == uuid; });
+      if (request->method == "POST") {
+        // An owner can also clear retained time after an entry was removed outside the console.
+        const bool cleared = published ? history.clear(uuid) : history.forget(uuid);
+        if (!cleared) {
+          return send_response(response, SimpleWeb::StatusCode::server_error_service_unavailable,
+            {{"error", "Play History could not be cleared on this PC."}});
+        }
+        return send_response(response, {{"status", true}});
+      }
+      if (!published) return not_found(response, request);
+      const auto saved = history.snapshot();
+      if (!saved) {
+        return send_response(response, SimpleWeb::StatusCode::server_error_service_unavailable,
+          {{"error", "Play History could not be read on this PC."}});
+      }
+      nlohmann::json result = {{"seconds", 0}, {"last_streamed", nullptr}, {"devices", nlohmann::json::array()}};
+      if (const auto played = saved->find(uuid); played != saved->end()) {
+        result["seconds"] = played->second.milliseconds / 1000;
+        result["last_streamed"] = played->second.last_streamed;
+        for (const auto &[id, device] : played->second.devices) {
+          result["devices"].push_back({{"name", device.name}, {"seconds", device.milliseconds / 1000}});
+        }
+      }
+      send_response(response, result);
+    }
+
     /**
      * @brief The lock every read, change and write of apps.json takes.
      *
@@ -2530,18 +2380,23 @@ namespace confighttp {
       if (inputTree.is_object()) {
         inputTree.erase("leave-game-mode-before-launch-readiness");
         inputTree.erase("steam-launch-note");
+        inputTree.erase("catalog_metadata");
       }
-      std::string validation_error;
-      if (!validation::validate_app_payload(inputTree, validation_error)) {
-        bad_request(response, request, validation_error);
-        return;
-      }
-
       std::scoped_lock apps_lock(apps_file_mutex());
       // Read the existing apps file.
       std::string content = file_handler::read_file(config::stream.file_apps.c_str());
       nlohmann::json fileTree = nlohmann::json::parse(content);
+      const auto apps = fileTree.find("apps");
+      const nlohmann::json empty_apps = nlohmann::json::array();
+      const auto &saved_apps = apps == fileTree.end() ? empty_apps : *apps;
+      std::string validation_error;
+      if (!validation::prepare_app_payload_for_save(inputTree, saved_apps, validation_error)) {
+        bad_request(response, request, validation_error);
+        return;
+      }
       const auto previous_image = stored_app_image(fileTree, app_string(inputTree, "uuid"));
+      library_catalog::preserve_source_identity(inputTree, saved_apps);
+      library_catalog::art_import::preserve_on_edit(inputTree, saved_apps);
 
       // Migrate/merge the new app into the file tree.
       proc::write_launch_as(inputTree, proc::normalize_launch_as(inputTree));
@@ -2750,6 +2605,7 @@ namespace confighttp {
     output["status"] = enabled;
     output["uuid"] = *uuid;
     output["automatic_lookup"] = game_artwork::automatic_artwork_lookup_enabled(appdata, *uuid);
+    library_catalog::autofill::notify();
     if (!enabled) output["error"] = "Polaris could not turn artwork lookup back on for this entry.";
     send_response(response, output);
   }
@@ -2769,100 +2625,55 @@ namespace confighttp {
     print_req(request);
 
     try {
-      std::stringstream ss;
-      ss << request->content.rdbuf();
-
-      nlohmann::json input_tree = nlohmann::json::parse(ss.str());
-      nlohmann::json output_tree;
-
+      const auto input = nlohmann::json::parse(request->content.string());
       std::scoped_lock apps_lock(apps_file_mutex());
-      // Read the existing apps file.
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json fileTree = nlohmann::json::parse(content);
-
-      // Get the desired order of UUIDs from the request.
-      if (!input_tree.contains("order") || !input_tree["order"].is_array()) {
-        throw std::runtime_error("Missing or invalid 'order' array in request body");
-      }
-      const auto& order_uuids_json = input_tree["order"];
-
-      // Get the original apps array from the fileTree.
-      // Default to an empty array if "apps" key is missing or if it's present but not an array (after logging an error).
-      nlohmann::json original_apps_list = nlohmann::json::array();
-      if (fileTree.contains("apps")) {
-        if (fileTree["apps"].is_array()) {
-          original_apps_list = fileTree["apps"];
-        } else {
-          // "apps" key exists but is not an array. This is a malformed state.
-          BOOST_LOG(error) << "ReorderApps: 'apps' key in apps configuration file ('" << config::stream.file_apps
-                           << "') is present but not an array.";
-          throw std::runtime_error("'apps' in file is not an array, cannot reorder.");
-        }
-      } else {
-        // "apps" key is missing. Treat as an empty list. Reordering an empty list is valid.
-        BOOST_LOG(debug) << "ReorderApps: 'apps' key missing in apps configuration file ('" << config::stream.file_apps
-                         << "'). Treating as an empty list for reordering.";
-        // original_apps_list is already an empty array, so no specific action needed here.
-      }
-
-      nlohmann::json reordered_apps_list = nlohmann::json::array();
-      std::vector<bool> item_moved(original_apps_list.size(), false);
-
-      // Phase 1: Place apps according to the 'order' array from the request.
-      // Iterate through the desired order of UUIDs.
-      for (const auto& uuid_json_value : order_uuids_json) {
-        if (!uuid_json_value.is_string()) {
-          BOOST_LOG(warning) << "ReorderApps: Encountered a non-string UUID in the 'order' array. Skipping this entry.";
-          continue;
-        }
-        std::string target_uuid = uuid_json_value.get<std::string>();
-        bool found_match_for_ordered_uuid = false;
-
-        // Find the first unmoved app in the original list that matches the current target_uuid.
-        for (size_t i = 0; i < original_apps_list.size(); ++i) {
-          if (item_moved[i]) {
-            continue; // This specific app object has already been placed.
+      auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      const auto stored = tree.value("apps", nlohmann::json::array());
+      const auto catalog = library_catalog::host()->snapshot();
+      // Include hidden games when checking who owns each numeric launch ID.
+      const auto published = proc::proc.get_apps(library_catalog::state {});
+      std::optional<boost::process::v1::environment> environment;
+      const auto resolve = [&](const std::string &raw) {
+        if (raw.find('$') == std::string::npos) return raw;
+        const auto variable_name = [&](const std::string &key) {
+#ifdef _WIN32
+          for (const auto &entry : *environment) {
+            if (boost::iequals(entry.get_name(), key)) return entry.get_name();
           }
-
-          const auto& app_item = original_apps_list[i];
-          // Ensure the app item is an object and has a UUID to match against.
-          if (app_item.is_object() && app_item.contains("uuid") && app_item["uuid"].is_string()) {
-            if (app_item["uuid"].get<std::string>() == target_uuid) {
-              reordered_apps_list.push_back(app_item); // Add the found app object to the new list.
-              item_moved[i] = true;                    // Mark this specific object as moved.
-              found_match_for_ordered_uuid = true;
-              break; // Found an app for this UUID, move to the next UUID in the 'order' array.
+#endif
+          return key;
+        };
+        const auto lookup = [&](const std::string &key) { return (*environment)[variable_name(key)].to_string(); };
+        if (!environment && raw.find("$(") != std::string::npos) {
+          // proc::parse applies the file's ordered overrides to the native
+          // environment on refresh. Preview them on an owned copy.
+          {
+#ifdef __linux__
+            std::lock_guard lock(process_environment::mutex);
+#endif
+            environment.emplace(boost::this_process::environment());
+          }
+          if (const auto vars = tree.find("env"); vars != tree.end() && vars->is_object()) {
+            for (const auto &[key, value] : vars->items()) {
+              (*environment)[variable_name(key)] = library_catalog::expand_reorder_value(value.get_ref<const std::string &>(), lookup);
             }
           }
         }
-
-        if (!found_match_for_ordered_uuid) {
-          // This means a UUID specified in the 'order' array was not found in the original_apps_list
-          // among the currently available (unmoved) app objects.
-          // Per instruction "If the uuid is missing from the original json file, omit it."
-          BOOST_LOG(debug) << "ReorderApps: UUID '" << target_uuid << "' from 'order' array not found in available apps list or its matching app was already processed. Omitting.";
+        return library_catalog::expand_reorder_value(raw, lookup);
+      };
+      const auto candidates = [&](const std::string &name, const std::string &cover, int slot) {
+        return proc::calculate_app_id(resolve(name), resolve(cover), slot);
+      };
+      auto reordered = library_catalog::reorder_visible_apps(stored, input.at("order"), *catalog, published, candidates,
+        {FALLBACK_DESKTOP_UUID, VIRTUAL_DISPLAY_UUID, REMOTE_INPUT_UUID, TERMINATE_APP_UUID});
+      if (reordered != stored) {
+        tree["apps"] = std::move(reordered);
+        if (file_handler::write_file(config::stream.file_apps.c_str(), tree.dump(4)) != 0) {
+          throw std::runtime_error("Could not save the library order.");
         }
+        proc::refresh(config::stream.file_apps);
       }
-
-      // Phase 2: Append any remaining apps from the original list that were not explicitly ordered.
-      // These are app objects that were not marked 'item_moved' in Phase 1.
-      for (size_t i = 0; i < original_apps_list.size(); ++i) {
-        if (!item_moved[i]) {
-          reordered_apps_list.push_back(original_apps_list[i]);
-        }
-      }
-
-      // Update the fileTree with the new, reordered list of apps.
-      fileTree["apps"] = reordered_apps_list;
-
-      // Write the modified fileTree back to the apps configuration file.
-      file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4));
-
-      // Notify relevant parts of the system that the apps configuration has changed.
-      proc::refresh(config::stream.file_apps);
-
-      output_tree["status"] = true;
-      send_response(response, output_tree);
+      send_response(response, nlohmann::json {{"status", true}});
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "ReorderApps: "sv << e.what();
       bad_request(response, request, e.what());
@@ -2912,8 +2723,14 @@ namespace confighttp {
       }
 
       // Write the updated JSON back to the file.
-      file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4));
+      if (file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4)) != 0) {
+        return bad_request(response, request, "The game could not be removed from the saved Library.");
+      }
       proc::refresh(config::stream.file_apps);
+      if (input_tree.value("clear_play_history", false) && !play_history::host().forget(uuid)) {
+        return send_response(response, SimpleWeb::StatusCode::server_error_service_unavailable,
+          {{"error", "The game was removed, but its Play History could not be cleared."}});
+      }
 
       // Prepare and send the response.
       nlohmann::json outputTree;
@@ -2928,227 +2745,6 @@ namespace confighttp {
 
   // ---- Game Scanner API ----
 
-  // Steam genre cache: appid -> genre strings
-  static std::unordered_map<std::string, std::vector<std::string>> steam_genre_cache;
-  static std::mutex genre_cache_mutex;
-
-  static std::filesystem::path genre_cache_path() {
-    return platf::appdata() / "steam_genres_cache.json";
-  }
-
-  static void load_genre_cache() {
-    std::lock_guard<std::mutex> lock(genre_cache_mutex);
-    if (!steam_genre_cache.empty()) return;  // already loaded
-    std::ifstream file(genre_cache_path());
-    if (!file.is_open()) return;
-    try {
-      auto root = nlohmann::json::parse(file);
-      for (auto &[appid, genres] : root.items()) {
-        std::vector<std::string> vec;
-        for (const auto &g : genres) {
-          if (g.is_string()) vec.push_back(g.get<std::string>());
-        }
-        steam_genre_cache[appid] = vec;
-      }
-    } catch (...) {}
-  }
-
-  static void save_genre_cache() {
-    std::lock_guard<std::mutex> lock(genre_cache_mutex);
-    nlohmann::json root = nlohmann::json::object();
-    for (const auto &[appid, genres] : steam_genre_cache) {
-      root[appid] = genres;
-    }
-    std::ofstream file(genre_cache_path());
-    if (file.is_open()) file << root.dump(2);
-  }
-
-  static size_t append_string_curl_write_cb(void *contents, size_t size, size_t nmemb, std::string *out) {
-    out->append(static_cast<char *>(contents), size * nmemb);
-    return size * nmemb;
-  }
-
-  /**
-   * @brief Fetch genre tags for a Steam appid from the Steam Store API.
-   * @return Vector of genre description strings, empty on failure.
-   */
-  static std::vector<std::string> fetch_steam_genres(const std::string &appid) {
-    // Check cache first
-    {
-      std::lock_guard<std::mutex> lock(genre_cache_mutex);
-      auto it = steam_genre_cache.find(appid);
-      if (it != steam_genre_cache.end()) return it->second;
-    }
-
-    std::string url = "https://store.steampowered.com/api/appdetails?appids=" + appid + "&filters=genres";
-
-    CURL *curl = curl_easy_init();
-    if (!curl) return {};
-
-    std::string response;
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_string_curl_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Polaris/1.0");
-
-    CURLcode res = curl_easy_perform(curl);
-    curl_easy_cleanup(curl);
-
-    std::vector<std::string> genres;
-
-    if (res != CURLE_OK) return genres;
-
-    try {
-      auto data = nlohmann::json::parse(response);
-      if (data.contains(appid) &&
-          data[appid].value("success", false) &&
-          data[appid].contains("data") &&
-          data[appid]["data"].contains("genres")) {
-        for (const auto &g : data[appid]["data"]["genres"]) {
-          if (g.contains("description")) {
-            genres.push_back(g["description"].get<std::string>());
-          }
-        }
-      }
-    } catch (...) {}
-
-    // Cache the result (even if empty, to avoid re-fetching failures)
-    {
-      std::lock_guard<std::mutex> lock(genre_cache_mutex);
-      steam_genre_cache[appid] = genres;
-    }
-
-    return genres;
-  }
-
-  /**
-   * @brief Parse a Valve ACF (KeyValues) file for top-level AppState fields.
-   */
-  static std::unordered_map<std::string, std::string> parse_acf(const std::string &path) {
-    std::unordered_map<std::string, std::string> fields;
-    std::ifstream file(path);
-    if (!file.is_open()) return fields;
-
-    std::string line;
-    int depth = 0;
-    while (std::getline(file, line)) {
-      // Trim
-      auto start = line.find_first_not_of(" \t");
-      if (start == std::string::npos) continue;
-      line = line.substr(start);
-
-      if (line == "{") { depth++; continue; }
-      if (line == "}") { depth--; continue; }
-
-      // Only parse top-level key-value pairs (depth == 1, inside AppState)
-      if (depth != 1) continue;
-
-      // Parse "key"  "value" format
-      if (line.size() < 5 || line[0] != '"') continue;
-      auto end_key = line.find('"', 1);
-      if (end_key == std::string::npos) continue;
-      std::string key = line.substr(1, end_key - 1);
-
-      auto start_val = line.find('"', end_key + 1);
-      if (start_val == std::string::npos) continue;
-      auto end_val = line.find('"', start_val + 1);
-      if (end_val == std::string::npos) continue;
-      std::string val = line.substr(start_val + 1, end_val - start_val - 1);
-
-      fields[key] = val;
-    }
-    return fields;
-  }
-
-  /**
-   * @brief Parse libraryfolders.vdf to discover all configured Steam library paths.
-   *
-   * Returns a list of <library_root>/steamapps paths for every entry in the VDF.
-   * The "path" key sits at depth==2 (inside a numbered section inside "libraryfolders").
-   */
-  static std::vector<std::string> parse_steam_library_folders(const std::string &vdf_path) {
-    std::vector<std::string> paths;
-    std::ifstream file(vdf_path);
-    if (!file.is_open()) return paths;
-
-    std::string line;
-    int depth = 0;
-    while (std::getline(file, line)) {
-      auto start = line.find_first_not_of(" \t");
-      if (start == std::string::npos) continue;
-      line = line.substr(start);
-
-      if (line == "{") { depth++; continue; }
-      if (line == "}") { depth--; continue; }
-
-      // "path" is at depth==2 (inside a numbered section inside "libraryfolders")
-      if (depth != 2) continue;
-      if (line.size() < 5 || line[0] != '"') continue;
-
-      auto end_key = line.find('"', 1);
-      if (end_key == std::string::npos) continue;
-      std::string key = line.substr(1, end_key - 1);
-      if (key != "path") continue;
-
-      auto start_val = line.find('"', end_key + 1);
-      if (start_val == std::string::npos) continue;
-      auto end_val = line.find('"', start_val + 1);
-      if (end_val == std::string::npos) continue;
-      std::string val = line.substr(start_val + 1, end_val - start_val - 1);
-
-      if (!val.empty()) paths.push_back(val + "/steamapps");
-    }
-    return paths;
-  }
-
-  /**
-   * @brief Scan for installed Steam, Lutris, and Heroic games.
-   */
-  std::vector<fs::path> lutris_game_config_dirs() {
-    return game_library::lutris_game_config_dirs(game_library::library_home_roots());
-  }
-
-  std::vector<fs::path> lutris_art_roots() {
-    return game_library::lutris_art_roots(game_library::library_home_roots());
-  }
-
-  std::string lutris_image_path_for_app_node(const nlohmann::json &app) {
-    if (!app.is_object()) {
-      return {};
-    }
-
-    if (app.contains("image-path") && app["image-path"].is_string() && !app["image-path"].get<std::string>().empty()) {
-      return {};
-    }
-
-    const auto source = app.contains("source") && app["source"].is_string() ? app["source"].get<std::string>() : "";
-    if (!boost::iequals(source, "lutris")) {
-      return {};
-    }
-
-    const auto slug = app.contains("lutris-slug") && app["lutris-slug"].is_string() ? app["lutris-slug"].get<std::string>() : "";
-    if (!game_library::is_lutris_slug_safe(slug)) {
-      return {};
-    }
-
-    return game_library::find_lutris_image_path(slug, lutris_art_roots());
-  }
-
-  void hydrate_lutris_app_images(nlohmann::json &file_tree) {
-    if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-      return;
-    }
-
-    for (auto &app : file_tree["apps"]) {
-      auto image_path = lutris_image_path_for_app_node(app);
-      if (!image_path.empty()) {
-        app["image-path"] = image_path;
-      }
-    }
-  }
-
   /**
    * @brief Publish a Heroic launcher entry once a Heroic game has been imported.
    *
@@ -3162,11 +2758,13 @@ namespace confighttp {
     }
 
     const auto launcher_command = game_library::heroic_launcher_command(install);
-    const auto matches_launcher = [&launcher_command](const std::string &value) {
+    const auto flatpak_command = game_library::heroic_launcher_command(game_library::launcher_install_t::flatpak);
+    const auto matches_launcher = [&flatpak_command](const std::string &value) {
       const auto trimmed = boost::trim_copy(value);
-      return boost::iequals(trimmed, launcher_command) ||
-             boost::iequals(trimmed, "heroic") ||
-             boost::iequals(trimmed, "setsid heroic");
+      return boost::iequals(trimmed, "heroic") ||
+             boost::iequals(trimmed, "setsid heroic") ||
+             boost::iequals(trimmed, flatpak_command) ||
+             boost::iequals("setsid " + trimmed, flatpak_command);
     };
 
     for (const auto &app : file_tree["apps"]) {
@@ -3174,11 +2772,17 @@ namespace confighttp {
         continue;
       }
 
-      if (boost::iequals(boost::trim_copy(app.value("name", "")), "Heroic")) {
+      // A reviewed game can itself be titled Heroic. Only use the display name
+      // as a fallback for an existing manual or legacy launcher entry.
+      const auto source = library_catalog::field_text(app, "source");
+      if ((source.empty() || boost::iequals(source, "manual") || boost::iequals(source, "heroic")) &&
+          library_catalog::field_text(app, "heroic-app-name").empty() &&
+          library_catalog::field_text(app, "catalog-record-id").empty() &&
+          boost::iequals(boost::trim_copy(library_catalog::field_text(app, "name")), "Heroic")) {
         return;
       }
 
-      if (matches_launcher(app.value("cmd", ""))) {
+      if (matches_launcher(library_catalog::field_text(app, "cmd"))) {
         return;
       }
 
@@ -3208,6 +2812,42 @@ namespace confighttp {
     BOOST_LOG(info) << "Added Heroic library launcher to the app list.";
   }
 
+  namespace {
+    emulator_install::run_result_t run_flatpak_step(const std::vector<std::string> &argv, std::chrono::milliseconds timeout, std::stop_token stop) {
+#ifdef __linux__
+      const auto result = platf::run_process_argv_capture(argv, timeout, 128 * 1024, stop, true);
+      if (result.truncated && argv.at(1) == "remotes")
+        return {1, false, "The list of Flatpak remotes was too large to verify."};
+      return {result.exit_status, result.timed_out, result.output};
+#else
+      return {};
+#endif
+    }
+
+    std::optional<std::string> service_flatpak_binary() {
+#ifdef __linux__
+      if (::geteuid() != 0) {
+        const auto binary = library_catalog::local_games::installed_binary("flatpak");
+        if (!binary.empty()) return binary.string();
+      }
+#endif
+      return std::nullopt;
+    }
+
+    emulator_install::installer_t &emulator_installer() {
+      static emulator_install::installer_t installer {run_flatpak_step, service_flatpak_binary};
+      return installer;
+    }
+
+    nlohmann::json install_job_json(std::string_view id) {
+      const auto job = emulator_installer().job(id);
+      if (!job) return nullptr;
+      return {{"state",emulator_install::state_name(job->state)},{"message",job->message},
+              {"generation",job->generation},{"started_at",job->started_at},{"finished_at",job->finished_at}};
+    }
+  }  // namespace
+
+#ifdef POLARIS_TESTS
   void ensure_lutris_library_app(nlohmann::json &file_tree) {
     if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
       file_tree["apps"] = nlohmann::json::array();
@@ -3355,41 +2995,6 @@ namespace confighttp {
       std::error_code error;
       const auto canonical = std::filesystem::weakly_canonical(rom, error);
       return (error || canonical.empty() ? rom.lexically_normal() : canonical).string();
-    }
-
-    emulator_install::run_result_t run_flatpak_step(const std::vector<std::string> &argv, std::chrono::milliseconds timeout) {
-#ifdef __linux__
-      // Flatpak reports why an install failed on standard error, so both streams are kept.
-      const auto result = platf::run_process_argv_capture(argv, timeout, 4 * 1024 * 1024, {}, true);
-      return {result.exit_status, result.timed_out, result.output};
-#else
-      return {};
-#endif
-    }
-
-    std::optional<std::string> service_flatpak_binary() {
-      if (const auto found = emulator_library::find_on_path("flatpak", service_path_env())) {
-        return found->string();
-      }
-      return std::nullopt;
-    }
-
-    emulator_install::installer_t &emulator_installer() {
-      static emulator_install::installer_t installer {run_flatpak_step, service_flatpak_binary};
-      return installer;
-    }
-
-    nlohmann::json install_job_json(std::string_view emulator_id) {
-      const auto job = emulator_installer().job(emulator_id);
-      if (!job) {
-        return nullptr;
-      }
-      return {
-        {"state", std::string(emulator_install::state_name(job->state))},
-        {"message", job->message},
-        {"started_at", job->started_at},
-        {"finished_at", job->finished_at},
-      };
     }
 
     nlohmann::json rom_folder_json(const emulator_library::source_t &source, const rom_folder_plan_t &plan) {
@@ -3696,15 +3301,11 @@ namespace confighttp {
    *
    * @api_examples{/api/library/sources| GET| null}
    */
+#endif
   void getLibrarySources(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) return;
-    print_req(request);
-
-    nlohmann::json output;
-    output["status"] = true;
-    output["presets"] = emulator_presets_json();
-    output["sources"] = rom_folders_json(load_library_sources());
-    send_response(response, output);
+    send_response(response, {{"status",true},{"sources",nlohmann::json::array()},{"presets",nlohmann::json::array()},
+      {"available",false},{"reason","No installed source provides ROM folder discovery."}});
   }
 
   /**
@@ -3717,128 +3318,119 @@ namespace confighttp {
    * @api_examples{/api/library/sources| POST| {"path":"~/Games/switch","emulator":"eden"}}
    */
   void addLibrarySource(resp_https_t response, req_https_t request) {
-    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) return;
-    print_req(request);
+    if (!authenticate(response, request)) return;
+    send_response(response, SimpleWeb::StatusCode::client_error_conflict,
+      {{"status",false},{"code","source_unavailable"},{"error","No installed package provides ROM folder discovery."}});
+  }
 
-    nlohmann::json output;
-    try {
-      std::stringstream ss;
-      ss << request->content.rdbuf();
-      const auto body = nlohmann::json::parse(ss.str());
-      const auto home = account_home();
-      const auto string_field = [&body](const char *key) {
-        const auto it = body.find(key);
-        return it != body.end() && it->is_string() ? boost::trim_copy(it->get<std::string>()) : std::string {};
+  namespace {
+    using runtime_homes_t = std::vector<std::filesystem::path>;
+
+    bool runtime_detected(const runtime_homes_t &homes, const std::string &preset_id, const std::string &installation) {
+#ifdef __linux__
+      const auto &preset = library_catalog::local_games::find_preset(preset_id);
+      return std::any_of(homes.begin(), homes.end(), [&](const auto &home) {
+        return library_catalog::local_games::installed_emulator(home, preset, installation).ready();
+      });
+#else
+      return false;
+#endif
+    }
+
+    const char *mgba_install_remedy(const runtime_homes_t &homes) {
+#ifdef __linux__
+      if (homes.empty() || ::geteuid() == 0) {
+        return "Run Polaris under the Linux account that will use mGBA, then check again.";
+      }
+      if (!emulator_installer().installable(*emulator_library::find_preset("mgba"))) {
+        return "Install Flatpak on this host, then choose Check Again.";
+      }
+      return nullptr;
+#else
+      return "The built-in installer supports Linux. On this host, use Add a Game Manually for an emulator installed separately.";
+#endif
+    }
+
+    nlohmann::json emulator_runtimes(const runtime_homes_t &homes) {
+      nlohmann::json rows = nlohmann::json::array();
+      auto detected_install = [&](const std::string &id) -> std::string {
+        if (runtime_detected(homes,id,"native")) return "native";
+        if (runtime_detected(homes,id,"flatpak")) return "flatpak";
+        return {};
       };
+      const auto installation = detected_install("mgba-gba");
+      const char *remedy = mgba_install_remedy(homes);
+      rows.push_back({{"id","mgba"},{"name","mGBA"},{"system","Game Boy Advance, Game Boy, Game Boy Color"},
+                      {"state",!installation.empty() ? "detected" : remedy ? "unavailable" : "available"},
+                      {"installation",installation},{"package_id","io.mgba.mGBA"},{"origin","Flathub"},{"scope","user"},
+                      {"job",install_job_json("mgba")}});
+      if (installation.empty() && remedy) rows.back()["unavailable_reason"] = remedy;
+#ifdef __linux__
+      for (const auto &preset : library_catalog::local_games::presets()) {
+        if (std::string_view(preset.flatpak) == "io.mgba.mGBA") continue;
+        const auto found = detected_install(preset.id);
+        rows.push_back({{"id",preset.id},{"name",preset.runtime_name},{"system",preset.system_name},{"requires_core",*preset.core != '\0'},
+                        {"installation",found},{"state",found.empty() ? "unavailable" : "detected"}});
+      }
+#endif
+      return {{"status",true},{"runtimes",std::move(rows)}};
+    }
 
-      emulator_library::source_t source;
-      source.id = uuid_util::uuid_t::generate().string();
-      source.path = emulator_library::expand_home(string_field("path"), home);
-      source.emulator = string_field("emulator");
-      source.launcher = emulator_library::expand_home(string_field("launcher"), home);
-      source.command = string_field("command");
-      if (const auto extensions = body.find("extensions"); extensions != body.end()) {
-        if (extensions->is_array()) {
-          std::vector<std::string> raw;
-          for (const auto &extension : *extensions) {
-            if (extension.is_string()) {
-              raw.push_back(extension.get<std::string>());
-            }
-          }
-          source.extensions = emulator_library::normalize_extensions(raw);
-        } else if (extensions->is_string()) {
-          source.extensions = emulator_library::parse_extension_list(extensions->get<std::string>());
+    void emulator_runtime_request(resp_https_t response, req_https_t request, const runtime_homes_t &homes) {
+      using http = SimpleWeb::StatusCode;
+      if (!authenticate(response,request)) return;
+      if (request->method == "GET") {
+        send_response(response,emulator_runtimes(homes));
+        return;
+      }
+      if (!validateContentType(response,request,"application/json")) return;
+      auto refuse = [&](http code, const char *reason, const char *message) {
+        send_response(response,code,{{"status",false},{"code",reason},{"error",message}});
+      };
+      const auto raw = request->content.string();
+      const auto body = raw.size() <= 256 ? nlohmann::json::parse(raw,nullptr,false) : nlohmann::json(nullptr);
+      if (!body.is_object() || !body.contains("emulator") || !body.at("emulator").is_string()) {
+        refuse(http::client_error_bad_request,"invalid_request","Choose a supported emulator.");
+        return;
+      }
+      if (body.at("emulator") != "mgba") {
+        refuse(http::client_error_conflict,"source_unavailable","Only mGBA can be installed here.");
+        return;
+      }
+      if (request->path == "/api/library/emulators/cancel") {
+        if (body.size() != 2 || !body.contains("generation") || !body["generation"].is_number_unsigned() ||
+            body["generation"].get<std::uint64_t>() > std::numeric_limits<std::int64_t>::max()) {
+          refuse(http::client_error_bad_request,"invalid_request","Choose the current installation to cancel.");
+          return;
+        }
+        if (!emulator_installer().cancel(body["generation"].get<std::int64_t>())) {
+          refuse(http::client_error_conflict,"stale_job","This installation is no longer active. Refresh to check this PC.");
+          return;
+        }
+      } else {
+        if (body.size() != 2 || !body.contains("confirm") || body.at("confirm") != true) {
+          refuse(http::client_error_bad_request,"confirmation_required","Review and confirm the mGBA installation.");
+          return;
+        }
+        if (runtime_detected(homes,"mgba-gba","native") || runtime_detected(homes,"mgba-gba","flatpak")) {
+          send_response(response,emulator_runtimes(homes));
+          return;
+        }
+        if (const auto *remedy = mgba_install_remedy(homes)) {
+          refuse(http::client_error_conflict, "runtime_unavailable", remedy);
+          return;
+        }
+        const auto started = emulator_installer().start(*emulator_library::find_preset("mgba"), [homes] {
+          return runtime_detected(homes,"mgba-gba","flatpak");
+        });
+        if (started == emulator_install::start_e::not_installable) {
+          refuse(http::client_error_conflict,"runtime_unavailable","Flatpak is unavailable.");
+          return;
         }
       }
-      // A preset carries no template of its own, and a custom command names its emulator itself.
-      if (source.emulator == emulator_library::custom_emulator_id) {
-        source.launcher.clear();
-      } else {
-        source.command.clear();
-      }
-      if (const auto problem = emulator_library::validate_source(source); problem) {
-        bad_request(response, request, *problem);
-        return;
-      }
-      source.path = std::filesystem::path(source.path).lexically_normal().string();
-      if (source.path.size() > 1 && source.path.back() == '/') {
-        source.path.pop_back();
-      }
-
-      auto sources = load_library_sources();
-      const auto identity = rom_identity(source.path);
-      const auto existing = std::find_if(sources.begin(), sources.end(), [&](const emulator_library::source_t &candidate) {
-        return candidate.emulator == source.emulator && rom_identity(candidate.path) == identity;
-      });
-      if (existing != sources.end()) {
-        source.id = existing->id;
-        *existing = source;
-      } else {
-        sources.push_back(source);
-      }
-      save_library_sources(sources);
-
-      output["status"] = true;
-      output["source"] = rom_folder_json(source, plan_rom_folder(source));
-      output["sources"] = rom_folders_json(sources);
-    } catch (const std::exception &e) {
-      output["status"] = false;
-      output["error"] = e.what();
+      send_response(response,http::success_accepted,emulator_runtimes(homes));
     }
-    send_response(response, output);
-  }
-
-  /**
-   * @brief Install a ROM folder preset's emulator from Flathub, for the account Polaris runs as.
-   *
-   * The body names the preset: `{"emulator": "eden"}`. The install runs in the background
-   * and answers 202 with the job; the folder list carries its progress as `install_job`.
-   * When it finishes, the saved commands of that emulator's entries follow the install.
-   * Only the preset's own Flatpak id is installed; keys, firmware and BIOS images never are.
-   *
-   * @api_examples{/api/library/emulators/install| POST| {"emulator":"eden"}}
-   */
-  void installEmulator(resp_https_t response, req_https_t request) {
-    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) return;
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    const auto body = nlohmann::json::parse(ss.str(), nullptr, false);
-    const auto emulator_it = body.is_object() ? body.find("emulator") : body.end();
-    const auto emulator_id = body.is_object() && emulator_it != body.end() && emulator_it->is_string() ?
-                               boost::trim_copy(emulator_it->get<std::string>()) :
-                               std::string {};
-    const auto *preset = emulator_library::find_preset(emulator_id);
-    if (preset == nullptr) {
-      bad_request(response, request, emulator_id.empty() ? "Name the emulator to install" : "Unknown emulator: " + emulator_id);
-      return;
-    }
-    const std::string label {preset->label};
-    if (!emulator_installer().installable(*preset)) {
-      bad_request(response, request, preset->flatpak_id.empty() ?
-                                       label + " has no Flatpak to install." :
-                                       "Flatpak is not installed on this host, so " + label + " cannot be installed from Flathub. Install Flatpak, or install " + label + " another way.");
-      return;
-    }
-    const auto install = emulator_library::detect_install(*preset, "", game_library::library_home_roots(), service_path_env());
-    if (install.kind != emulator_library::install_e::missing) {
-      send_response(response, SimpleWeb::StatusCode::client_error_conflict, {{"status", false}, {"error", label + " is already installed."}, {"install_job", install_job_json(preset->id)}});
-      return;
-    }
-    switch (emulator_installer().start(*preset, refresh_emulator_entry_commands)) {
-      case emulator_install::start_e::already_running:
-        send_response(response, SimpleWeb::StatusCode::client_error_conflict, {{"status", false}, {"error", label + " is already being installed."}, {"install_job", install_job_json(preset->id)}});
-        return;
-      case emulator_install::start_e::not_installable:
-        bad_request(response, request, label + " cannot be installed from Flathub on this host.");
-        return;
-      case emulator_install::start_e::started:
-        break;
-    }
-    BOOST_LOG(info) << "Installing " << label << " (" << preset->flatpak_id << ") from Flathub for the ROM folders.";
-    send_response(response, SimpleWeb::StatusCode::success_accepted, {{"status", true}, {"install_job", install_job_json(preset->id)}});
-  }
+  }  // namespace
 
   /**
    * @brief Remove a ROM folder. Entries already imported from it stay.
@@ -3847,163 +3439,14 @@ namespace confighttp {
    */
   void deleteLibrarySource(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) return;
-    print_req(request);
-
-    const std::string id = request->path_match.size() > 1 ? request->path_match[1].str() : std::string {};
-    auto sources = load_library_sources();
-    const auto before = sources.size();
-    sources.erase(std::remove_if(sources.begin(), sources.end(), [&](const emulator_library::source_t &candidate) {
-      return candidate.id == id;
-    }), sources.end());
-
-    nlohmann::json output;
-    if (sources.size() == before) {
-      output["status"] = false;
-      output["error"] = "Unknown ROM folder";
-      send_response(response, output);
-      return;
-    }
-    save_library_sources(sources);
-    output["status"] = true;
-    output["sources"] = rom_folders_json(sources);
-    send_response(response, output);
-  }
-
-  namespace {
-    std::string epic_string(const nlohmann::json &j, const char *key) {
-      const auto it = j.find(key);
-      return it != j.end() && it->is_string() ? it->get<std::string>() : std::string {};
-    }
-    epic_library::identity_t epic_request_identity(const nlohmann::json &j) {
-      return {epic_string(j, "namespace"), epic_string(j, "item_id"), epic_string(j, "artifact_id")};
-    }
-    std::optional<epic_library::identity_t> epic_app_identity(const nlohmann::json &app) {
-      const epic_library::identity_t i {epic_string(app, "epic-namespace"),
-        epic_string(app, "epic-item-id"), epic_string(app, "epic-artifact-id")};
-      if (epic_library::valid_identity(i)) return i;
-      if (epic_string(app, "source") == "heroic" && epic_string(app, "heroic-store") == "epic")
-        return epic_library::heroic_identity(epic_string(app, "heroic-app-name"), game_library::library_home_roots());
-      return {};
-    }
-    void write_epic_identity(nlohmann::json &app, const epic_library::identity_t &i) {
-      app["epic-namespace"] = i.namespace_id;
-      app["epic-item-id"] = i.item_id;
-      app["epic-artifact-id"] = i.artifact_id;
-    }
-    void select_official_epic(nlohmann::json &app, const epic_library::installation_t &game) {
-      // Launch is derived afresh at admission. An empty saved command cannot be redirected to
-      // an arbitrary browser-supplied executable or accidentally acquire generic child ownership.
-      app["source"] = "epic_launcher";
-      app["cmd"] = "";
-      app["detached"] = nlohmann::json::array();
-      write_epic_identity(app, game.identity);
-      proc::write_launch_as(app, "desktop_display");
-    }
-    std::optional<game_library::heroic_game_t> epic_heroic_provider(const epic_library::identity_t &i) {
-      const auto homes = game_library::library_home_roots();
-      const auto catalog = epic_library::heroic_identity(i.artifact_id, homes);
-      if (!catalog || *catalog != i) return {};
-      for (const auto &file : game_library::heroic_installed_files(homes)) {
-        if (file.store != "epic") continue;
-        std::error_code ec;
-        const auto size = fs::file_size(file.path, ec);
-        if (ec || size > 16 * 1024 * 1024) continue;
-        std::ifstream stream(file.path);
-        const std::string raw {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-        for (const auto &game : game_library::parse_heroic_installed_json(raw, "epic", file.install))
-          if (game.app_name == i.artifact_id) return game;
-      }
-      for (auto install : {game_library::launcher_install_t::native, game_library::launcher_install_t::flatpak})
-        if (auto g = game_library::find_heroic_cached_game(homes, i.artifact_id, "epic", install)) return g;
-      return {};
-    }
-  }
-
-  const char *change_apps_file_under_snapshot(proc::session_snapshot_guard_t snapshot, std::mutex &apps_file,
-                                              const std::function<const char *()> &change,
-                                              const std::function<void()> &reload) {
-    std::scoped_lock apps_lock(apps_file);
-    {
-      const proc::session_snapshot_guard_t held {std::move(snapshot)};
-      if (const auto refused = change()) return refused;
-    }
-    reload();
-    return nullptr;
+    send_response(response, SimpleWeb::StatusCode::client_error_conflict,
+      {{"status",false},{"code","source_unavailable"},{"error","No installed package provides ROM folder discovery."}});
   }
 
   void setEpicProvider(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request) || !validateContentType(response, request, "application/json")) return;
-    const auto fail = [&](const char *message) {
-      send_response(response, SimpleWeb::StatusCode::client_error_conflict,
-        {{"status", false}, {"code", "provider_unavailable"}, {"error", message}});
-    };
-    try {
-      const auto raw = request->content.string();
-      const auto body = raw.size() <= 2048 ? nlohmann::json::parse(raw, nullptr, false) : nlohmann::json();
-      const auto i = epic_request_identity(body);
-      const auto provider = epic_string(body, "provider");
-      if (!body.is_object() || !epic_library::valid_identity(i) || (provider != "official" && provider != "heroic")) {
-        bad_request(response, request, "Choose a provider for an exact Epic title identity.");
-        return;
-      }
-      // Native proof capture runs before either the lifecycle snapshot or apps-file lock.
-      if (provider == "official") proc::proc.remember_epic_launcher();
-      auto guard = proc::proc.try_session_status_guard();
-      if (!guard.owns_snapshot()) { fail("A session is changing. Try the provider change when it is idle."); return; }
-      const auto uuid = request->path_match[1].str();
-      if (uuid.empty() || proc::proc.get_running_app_uuid() == uuid) { fail("End this game's session before changing its provider."); return; }
-      const auto refused = change_apps_file_under_snapshot(std::move(guard), apps_file_mutex(), [&]() -> const char * {
-        auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
-        auto &apps = tree.at("apps");
-        auto it = std::find_if(apps.begin(), apps.end(), [&](const auto &app) { return epic_string(app, "uuid") == uuid; });
-        if (it == apps.end()) return "That library entry no longer exists.";
-        const auto known = epic_app_identity(*it);
-        if (!known || *known != i || (epic_string(*it, "source") != "heroic" && epic_string(*it, "source") != "epic_launcher")) {
-          return "The library entry's Epic identity cannot be verified. It was left unchanged.";
-        }
-        auto next = *it; // UUID, artwork, history, pad/stream settings and all unrelated fields survive.
-        if (provider == "official") {
-          const auto title = epic_library::find(epic_library::scan(game_library::library_home_roots()), i);
-          if (!title) return "This official Epic installation is unavailable. Finish its update and scan again.";
-          if (epic_string(next, "source") == "heroic") {
-            // Restore the exact former launch/provider fields when the owner switches back.
-            auto restore = nlohmann::json::object();
-            for (const char *field : {"source", "cmd", "detached", "launch-as", "launch-as-basis", "desktop-mirror", "virtual-display", "heroic-app-name", "heroic-store", "heroic-runner", "heroic-install"})
-              if (next.contains(field)) restore[field] = next[field];
-            next["epic-previous-provider"] = std::move(restore);
-          }
-          select_official_epic(next, *title);
-        } else {
-          const auto heroic = epic_heroic_provider(i);
-          if (!heroic) return "An installed Heroic provider for this exact Epic title was not found.";
-          if (next.contains("epic-previous-provider") && next["epic-previous-provider"].is_object()) {
-            const auto restore = next["epic-previous-provider"];
-            for (const char *field : {"source", "cmd", "detached", "launch-as", "launch-as-basis", "desktop-mirror", "virtual-display", "heroic-app-name", "heroic-store", "heroic-runner", "heroic-install"}) {
-              next.erase(field);
-              if (restore.contains(field)) next[field] = restore[field];
-            }
-            next.erase("epic-previous-provider");
-          }
-          next["source"] = "heroic";
-          next["cmd"] = "";
-          next["detached"] = nlohmann::json::array({heroic->command});
-          next["heroic-app-name"] = heroic->app_name;
-          next["heroic-store"] = "epic";
-          next["heroic-runner"] = heroic->runner;
-          next["heroic-install"] = game_library::heroic_install_name(heroic->install);
-          write_epic_identity(next, i);
-        }
-        *it = std::move(next);
-        if (file_handler::write_file(config::stream.file_apps.c_str(), tree.dump(4)) != 0) throw std::runtime_error("save failed");
-        return nullptr;
-      }, [] {
-        // Only the entry checked above changed, and it isn't running, so no stream has to end. Another
-        // game's session keeps going, as it does when an emulator install rewrites its entries.
-        proc::refresh(config::stream.file_apps, false);
-      });
-      if (refused) { fail(refused); return; }
-      send_response(response, {{"status", true}, {"uuid", uuid}, {"provider", provider}});
-    } catch (const std::exception &) { fail("The provider could not be changed. Refresh the library before trying again."); }
+    if (!authenticate(response, request)) return;
+    send_response(response, SimpleWeb::StatusCode::client_error_conflict,
+      {{"status",false},{"code","source_unavailable"},{"error","No installed package provides official Epic discovery."}});
   }
 
   void epicSession(resp_https_t response, req_https_t request) {
@@ -4127,9 +3570,9 @@ namespace confighttp {
   }
 
   void epicSetup(resp_https_t response, req_https_t request) {
-    // Trusted prerequisite support is intentionally unknown pending a complete passive capability
-    // binding. Default omission cannot yield ready; launch still checks its independent policy.
-    readEpicSetup(response, request, [](const auto &title) { return proc::proc.read_epic_setup(title); });
+    if (!authenticate(response, request, false, true)) return;
+    send_response(response, SimpleWeb::StatusCode::client_error_conflict,
+      {{"status",false},{"code","source_unavailable"},{"error","No installed package provides official Epic discovery."}});
   }
 
 #ifdef POLARIS_TESTS
@@ -4167,696 +3610,262 @@ namespace confighttp {
   }
 #endif
 
-  void scanGames(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) return;
-    print_req(request);
-
-    nlohmann::json output;
-    nlohmann::json steam_games = nlohmann::json::array();
-
-    // Get existing apps to check for duplicates
-    std::set<std::string> existing_cmds;
-    std::set<std::string> existing_lutris_slugs;
-    std::set<std::string> existing_heroic_keys;
-    std::set<std::string> existing_rom_paths;
-    nlohmann::json existing_epic_apps = nlohmann::json::array();
-    try {
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      auto apps_tree = nlohmann::json::parse(content);
-      if (apps_tree.contains("apps") && apps_tree["apps"].is_array()) {
-        existing_epic_apps = apps_tree["apps"];
-        for (const auto &app : apps_tree["apps"]) {
-          if (app.contains("detached") && app["detached"].is_array()) {
-            for (const auto &cmd : app["detached"]) {
-              if (cmd.is_string()) existing_cmds.insert(cmd.get<std::string>());
-            }
-          }
-          if (app.contains("cmd") && app["cmd"].is_string()) {
-            existing_cmds.insert(app["cmd"].get<std::string>());
-          }
-          if (app.contains("rom-path") && app["rom-path"].is_string()) {
-            existing_rom_paths.insert(rom_identity(app["rom-path"].get<std::string>()));
-          }
-          const auto app_source = app.contains("source") && app["source"].is_string() ? app["source"].get<std::string>() : "";
-          if (boost::iequals(app_source, "lutris")) {
-            const auto slug = app.contains("lutris-slug") && app["lutris-slug"].is_string() ? app["lutris-slug"].get<std::string>() : "";
-            if (!slug.empty()) {
-              existing_lutris_slugs.insert(slug);
-            }
-          } else if (boost::iequals(app_source, "heroic")) {
-            const auto store = app.contains("heroic-store") && app["heroic-store"].is_string() ?
-              app["heroic-store"].get<std::string>() : "";
-            const auto app_name = app.contains("heroic-app-name") && app["heroic-app-name"].is_string() ?
-              app["heroic-app-name"].get<std::string>() : "";
-            if (!game_library::heroic_runner_for_store(store).empty() &&
-                game_library::is_heroic_app_name_safe(app_name)) {
-              existing_heroic_keys.insert(store + "/" + app_name);
-            }
-          }
-        }
-      }
-    } catch (...) {}
-
-    // Scan Steam appmanifest files
-    std::vector<std::string> steam_paths;
-    std::set<std::string> seen_steam_paths;
-    std::set<std::string> seen_appids;
-    auto append_steam_path = [&](const fs::path &path) {
-      const auto value = path.lexically_normal().string();
-      if (!value.empty() && seen_steam_paths.insert(value).second) {
-        steam_paths.push_back(value);
-      }
-    };
-    for (const auto &home : game_library::library_home_roots()) {
-      append_steam_path(home / ".steam/steam/steamapps");
-      append_steam_path(home / ".local/share/Steam/steamapps");
-
-      const std::vector<std::string> vdf_candidates = {
-        (home / ".steam/steam/steamapps/libraryfolders.vdf").string(),
-        (home / ".local/share/Steam/steamapps/libraryfolders.vdf").string(),
-        (home / ".local/share/Steam/config/libraryfolders.vdf").string(),
-      };
-      for (const auto &vdf : vdf_candidates) {
-        for (const auto &lib_path : parse_steam_library_folders(vdf)) {
-          append_steam_path(lib_path);
-        }
-      }
+  // Authenticated catalog management for this host library.
+  nlohmann::json read_catalog_request(req_https_t request) {
+    std::string bytes;
+    std::array<char, 4096> chunk;
+    while (request->content.read(chunk.data(), chunk.size()) || request->content.gcount() > 0) {
+      bytes.append(chunk.data(), static_cast<size_t>(request->content.gcount()));
+      library_catalog::require(bytes.size() <= library_catalog::max_request, "Catalog request is too large");
     }
-
-    for (const auto &steam_path : steam_paths) {
-      if (!std::filesystem::exists(steam_path)) continue;
-
-      for (const auto &entry : std::filesystem::directory_iterator(steam_path)) {
-        if (!entry.is_regular_file()) continue;
-        auto fname = entry.path().filename().string();
-        if (fname.rfind("appmanifest_", 0) != 0 || fname.find(".acf") == std::string::npos) continue;
-
-        auto fields = parse_acf(entry.path().string());
-        if (fields.empty() || fields["name"].empty() || fields["appid"].empty()) continue;
-
-        // StateFlags 4 = fully installed
-        int state = 0;
-        try { state = std::stoi(fields["StateFlags"]); } catch (...) {}
-        if (state != 4) continue;
-
-        // Skip duplicates (symlinked library paths)
-        if (seen_appids.count(fields["appid"])) continue;
-        seen_appids.insert(fields["appid"]);
-
-        // stoi stops at the first non-digit, so "99999 rm -rf" would pass the
-        // range filter below with the junk still attached. The appid reaches a
-        // launch command and a cover filename, so require it to be digits.
-        if (!game_artwork::is_valid_steam_appid(fields["appid"])) continue;
-
-        // Skip tools/redistributables (appid < 100000 or name contains "Redistributable" or "Proton")
-        int appid_int = 0;
-        try { appid_int = std::stoi(fields["appid"]); } catch (...) {}
-        if (appid_int < 10000) continue;
-        if (fields["name"].find("Redistributable") != std::string::npos) continue;
-        if (fields["name"].find("Proton") != std::string::npos) continue;
-        if (fields["name"].find("Steam Linux Runtime") != std::string::npos) continue;
-        if (fields["name"].find("Steamworks") != std::string::npos) continue;
-
-        auto launch_cmds = steam_library_launch_commands(fields["appid"]);
-        bool already = std::all_of(launch_cmds.begin(), launch_cmds.end(), [&](const auto &cmd) {
-          return existing_cmds.count(cmd) > 0;
-        });
-
-        nlohmann::json game;
-        game["appid"] = fields["appid"];
-        game["name"] = fields["name"];
-        game["cover_url"] = "https://steamcdn-a.akamaihd.net/steam/apps/" + fields["appid"] + "/library_600x900_2x.jpg";
-        game["cmd"] = launch_cmds.empty() ? "" : launch_cmds.front();
-        game["source"] = "steam";
-        game["already_imported"] = already;
-        steam_games.push_back(game);
-      }
-    }
-
-    // Fetch Steam genres and classify each game
-    load_genre_cache();
-    bool cache_dirty = false;
-    for (auto &game : steam_games) {
-      std::string appid = game["appid"].get<std::string>();
-      auto genres = fetch_steam_genres(appid);
-      if (!genres.empty()) cache_dirty = true;
-
-      nlohmann::json genre_arr = nlohmann::json::array();
-      for (const auto &g : genres) genre_arr.push_back(g);
-      game["genres"] = genre_arr;
-
-      auto cat = game_classifier::classify(game["name"].get<std::string>(), genres);
-      game["game_category"] = game_classifier::category_to_string(cat);
-    }
-    if (cache_dirty) save_genre_cache();
-
-    // Scan Lutris games
-    nlohmann::json lutris_games = nlohmann::json::array();
-    const auto home_roots = game_library::library_home_roots();
-    if (!home_roots.empty()) {
-      auto lutris_yml_dirs = lutris_game_config_dirs();
-      auto lutris_roots = lutris_art_roots();
-
-      for (const auto &lutris_game : game_library::scan_lutris_library(lutris_yml_dirs)) {
-        bool already = existing_cmds.count(lutris_game.command) > 0 ||
-          existing_lutris_slugs.count(lutris_game.slug) > 0;
-
-        nlohmann::json game;
-        game["name"] = lutris_game.name;
-        game["slug"] = lutris_game.slug;
-        game["cmd"] = lutris_game.command;
-        game["source"] = "lutris";
-        game["already_imported"] = already;
-        if (!lutris_game.runner.empty()) {
-          game["runner"] = lutris_game.runner;
-        }
-        auto image_path = lutris_game.image_path.empty() ?
-          game_library::find_lutris_image_path(lutris_game.slug, lutris_roots) :
-          lutris_game.image_path;
-        if (!image_path.empty()) {
-          game["image_path"] = image_path;
-          game["image-path"] = image_path;
-          game["cover_path"] = image_path;
-        }
-        auto cat = game_classifier::classify(lutris_game.name, {});
-        game["game_category"] = game_classifier::category_to_string(cat);
-        lutris_games.push_back(game);
-      }
-    }
-
-    // Scan Heroic Games Launcher (GOG, Epic, Amazon and sideloaded apps), native and Flatpak installs
-    nlohmann::json heroic_games = nlohmann::json::array();
-    std::set<std::string> seen_heroic_keys;
-    const auto heroic_cache_key = [](game_library::launcher_install_t install,
-                                     const std::string &store,
-                                     const std::string &app_name) {
-      return game_library::heroic_install_name(install) + "/" + store + "/" + app_name;
-    };
-    const auto append_heroic_artwork = [](nlohmann::json &game, const game_library::heroic_game_t &entry) {
-      if (!entry.poster_url.empty()) {
-        game["poster_url"] = entry.poster_url;
-      }
-      if (!entry.hero_url.empty()) {
-        game["hero_url"] = entry.hero_url;
-      }
-      // What the title installs as and what will execute it. Absent rather than
-      // guessed when Heroic did not record it.
-      if (!entry.platform.empty()) {
-        game["platform"] = entry.platform;
-      }
-      if (!entry.runtime.empty()) {
-        game["runtime"] = entry.runtime;
-      }
-      if (!entry.runtime_name.empty()) {
-        game["runtime_name"] = entry.runtime_name;
-      }
-    };
-    // The wine or proton choice lives per game under the Heroic config root, and
-    // the library files sit at different depths beneath it: store_cache is one
-    // level down, legendaryConfig/legendary is two. Walk up to the directory that
-    // actually holds GamesConfig rather than assuming a fixed depth.
-    const auto attach_heroic_runtime = [](game_library::heroic_game_t &entry, const std::filesystem::path &library_path) {
-      const auto config_root = game_library::heroic_config_root_for_library(library_path);
-      if (config_root.empty()) {
-        return;
-      }
-
-      auto runtime = game_library::heroic_runtime_for_app(config_root, entry.app_name, entry.platform);
-      entry.runtime = std::move(runtime.runtime);
-      entry.runtime_name = std::move(runtime.runtime_name);
-    };
-    const auto heroic_already_imported = [&existing_cmds, &existing_heroic_keys](
-                                           const std::string &store,
-                                           const std::string &app_name
-                                         ) {
-      if (existing_heroic_keys.count(store + "/" + app_name) > 0) {
-        return true;
-      }
-
-      // A title can already be published under either install's command form, including one
-      // a user typed by hand before this scan could find their Flatpak.
-      for (const auto &candidate : game_library::heroic_launch_commands(store, app_name)) {
-        if (existing_cmds.count(candidate) > 0) {
-          return true;
-        }
-      }
-
-      return false;
-    };
-
-    if (!home_roots.empty()) {
-      // Legendary's installed manifest owns launch truth but does not include artwork.
-      // Join its entries to the same-install store cache before de-duplicating the two
-      // sources so an installed title keeps Heroic's official portrait and hero art.
-      std::unordered_map<std::string, game_library::heroic_game_t> heroic_cache_metadata;
-      for (const auto &[cache_path, store, install] : game_library::heroic_cache_files(home_roots)) {
-        if (store != "epic" || !std::filesystem::exists(cache_path)) {
-          continue;
-        }
-        try {
-          std::ifstream cache_file(cache_path);
-          std::stringstream cache_payload;
-          cache_payload << cache_file.rdbuf();
-          for (auto &entry : game_library::parse_heroic_cache_json(cache_payload.str(), store, install)) {
-            attach_heroic_runtime(entry, cache_path);
-            heroic_cache_metadata.emplace(
-              heroic_cache_key(entry.install, entry.store, entry.app_name),
-              std::move(entry)
-            );
-          }
-        } catch (...) {}
-      }
-
-      for (const auto &[library_path, store, install] : game_library::heroic_installed_files(home_roots)) {
-        if (!std::filesystem::exists(library_path)) continue;
-        try {
-          std::ifstream file(library_path);
-          std::stringstream payload;
-          payload << file.rdbuf();
-          std::vector<game_library::heroic_game_t> entries;
-          if (store == "gog") {
-            // GOG's installed electron-store contains identities but no titles. Join it to
-            // the pre-install-overlay games cache from the same Heroic installation.
-            const auto cache_path = library_path.parent_path().parent_path() / "store_cache" / "gog_library.json";
-            if (!std::filesystem::exists(cache_path)) continue;
-            std::ifstream cache_file(cache_path);
-            std::stringstream cache_payload;
-            cache_payload << cache_file.rdbuf();
-            entries = game_library::parse_heroic_gog_library_json(payload.str(), cache_payload.str(), install);
-          } else {
-            entries = game_library::parse_heroic_installed_json(payload.str(), store, install);
-          }
-
-          for (auto &entry : entries) {
-            if (const auto cached = heroic_cache_metadata.find(
-                  heroic_cache_key(entry.install, entry.store, entry.app_name)
-                ); cached != heroic_cache_metadata.end()) {
-              entry.poster_url = cached->second.poster_url;
-              entry.hero_url = cached->second.hero_url;
-              entry.platform = cached->second.platform;
-              entry.runtime = cached->second.runtime;
-              entry.runtime_name = cached->second.runtime_name;
-            }
-
-            // Both installs can hold the same title, and the launch command follows the
-            // install this entry came from.
-            if (!seen_heroic_keys.insert(entry.store + "/" + entry.app_name).second) continue;
-
-            nlohmann::json game;
-            game["name"] = entry.name;
-            game["app_name"] = entry.app_name;
-            game["store"] = entry.store;
-            game["runner"] = entry.runner;
-            game["install"] = game_library::heroic_install_name(entry.install);
-            game["cmd"] = entry.command;
-            game["source"] = "heroic";
-            game["already_imported"] = heroic_already_imported(entry.store, entry.app_name);
-            append_heroic_artwork(game, entry);
-            heroic_games.push_back(game);
-          }
-        } catch (const std::exception &e) {
-          BOOST_LOG(warning) << "Failed to parse Heroic library at " << library_path.string() << ": " << e.what();
-        }
-      }
-
-      // Also check Heroic library.json (a combined library cache)
-      for (const auto &[library_path, store, install] : game_library::heroic_cache_files(home_roots)) {
-        // GOG cache entries are deliberately not marked installed. They were joined to
-        // gog_store/installed.json above and must never be imported independently.
-        if (store == "gog") continue;
-        if (!std::filesystem::exists(library_path)) continue;
-        try {
-          std::ifstream file(library_path);
-          std::stringstream payload;
-          payload << file.rdbuf();
-          for (auto &entry : game_library::parse_heroic_cache_json(payload.str(), store, install)) {
-            // Skip what installed.json or the other install already provided
-            if (!seen_heroic_keys.insert(entry.store + "/" + entry.app_name).second) continue;
-
-            attach_heroic_runtime(entry, library_path);
-            nlohmann::json game;
-            game["name"] = entry.name;
-            game["app_name"] = entry.app_name;
-            game["store"] = entry.store;
-            game["runner"] = entry.runner;
-            game["install"] = game_library::heroic_install_name(entry.install);
-            game["cmd"] = entry.command;
-            game["source"] = "heroic";
-            game["already_imported"] = heroic_already_imported(entry.store, entry.app_name);
-            append_heroic_artwork(game, entry);
-            heroic_games.push_back(game);
-          }
-        } catch (...) {}
-      }
-    }
-
-    // Scan the ROM folders: one candidate per file the folder's emulator can load
-    const auto rom_folder_scan = scan_rom_folders(existing_cmds, existing_rom_paths);
-
-    // Sort all by name
-    std::sort(steam_games.begin(), steam_games.end(),
-      [](const nlohmann::json &a, const nlohmann::json &b) {
-        return a["name"].get<std::string>() < b["name"].get<std::string>();
-      });
-    std::sort(lutris_games.begin(), lutris_games.end(),
-      [](const nlohmann::json &a, const nlohmann::json &b) {
-        return a["name"].get<std::string>() < b["name"].get<std::string>();
-      });
-    std::sort(heroic_games.begin(), heroic_games.end(),
-      [](const nlohmann::json &a, const nlohmann::json &b) {
-        return a["name"].get<std::string>() < b["name"].get<std::string>();
-      });
-
-    output["steam_games"] = steam_games;
-    output["lutris_games"] = lutris_games;
-    output["heroic_games"] = heroic_games;
-    auto epic_games = nlohmann::json::array();
-    const auto epic_scan = proc::proc.scan_epic_library(game_library::library_home_roots());
-    const auto &epic_snapshot = epic_scan.snapshot;
-    append_epic_setup_scan(output, epic_scan);
-    for (const auto &title : epic_snapshot.games) {
-      const auto &i = title.identity;
-      nlohmann::json row {{"name", title.name}, {"source", "epic_launcher"},
-        {"namespace", i.namespace_id}, {"item_id", i.item_id}, {"artifact_id", i.artifact_id},
-        {"already_imported", false}, {"existing_uuid", ""}, {"providers", nlohmann::json::array({"official"})},
-        {"provider", "official"}, {"installed_platform", "windows"}, {"runtime", "proton"}, {"lifecycle", "owner_confirmation"}};
-      const auto catalog = epic_library::heroic_identity(i.artifact_id, game_library::library_home_roots());
-      const bool heroic_available = catalog && *catalog == i && std::any_of(heroic_games.begin(), heroic_games.end(), [&](const auto &g) {
-        return epic_string(g, "store") == "epic" && epic_string(g, "app_name") == i.artifact_id;
-      });
-      if (heroic_available) row["providers"].push_back("heroic");
-      for (const auto &existing : existing_epic_apps) {
-        if (auto known = epic_app_identity(existing); known && *known == i) {
-          row["already_imported"] = true;
-          row["existing_uuid"] = epic_string(existing, "uuid");
-          row["provider"] = epic_string(existing, "source") == "epic_launcher" ? "official" : "heroic";
-          break;
-        }
-      }
-      epic_games.push_back(std::move(row));
-      // One exact title row with explicit providers, rather than another import under each launcher.
-      if (heroic_available) heroic_games.erase(std::remove_if(heroic_games.begin(), heroic_games.end(), [&](const auto &g) {
-        return epic_string(g, "store") == "epic" && epic_string(g, "app_name") == i.artifact_id;
-      }), heroic_games.end());
-    }
-    output["heroic_games"] = heroic_games;
-    output["epic_games"] = epic_games;
-    output["epic_warnings"] = epic_snapshot.warnings;
-    output["emulator_games"] = rom_folder_scan.games;
-    output["library_sources"] = rom_folder_scan.folders;
-    output["status"] = true;
-    send_response(response, output);
+    return library_catalog::parse(bytes);
   }
 
-  /**
-   * @brief Import selected games as Polaris apps.
-   */
-  void importGames(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) return;
-    print_req(request);
+  static void catalog_steam_route(nlohmann::json &app, const std::string &id) {
+    app["detached"] = steam_library_launch_commands(id);
+    app["prep-cmd"] = nlohmann::json::array({{{"undo",proc::canonical_steam_shutdown_undo()}}});
+    app["steam-launch-mode"] = std::string{proc::STEAM_LAUNCH_MODE_DIRECT};
+  }
 
-    nlohmann::json output;
+  // Only rows built from an accepted source review reach this function.
+  static void append_reviewed_game(nlohmann::json &library, nlohmann::json &app,
+                                   std::optional<game_library::launcher_install_t> &imported_heroic_install) {
+    if (library_catalog::field_text(app, "source") == "heroic") {
+      const auto heroic = game_library::heroic_game_from_metadata(
+        library_catalog::field_text(app, "heroic-app-name"), library_catalog::field_text(app, "heroic-store"),
+        library_catalog::field_text(app, "heroic-runner"), library_catalog::field_text(app, "heroic-install"));
+      library_catalog::require(heroic.has_value(), "Invalid reviewed Heroic game");
+      imported_heroic_install = heroic->install;
+    }
+    proc::write_launch_as(app, "host_default");
+    proc::migrate_apps(&library, &app);
+  }
+
+  // Commit the launcher and all selected games in one write, after the last game.
+  static void save_reviewed_library(nlohmann::json &fileTree,
+                                    std::optional<game_library::launcher_install_t> imported_heroic_install) {
+    if (imported_heroic_install) {
+      ensure_heroic_library_app(fileTree, *imported_heroic_install);
+    }
     try {
-      std::stringstream ss;
-      ss << request->content.rdbuf();
-      auto body = nlohmann::json::parse(ss.str());
+      library_catalog::atomic_write(config::stream.file_apps, fileTree.dump(4), library_catalog::write_target::saved_library);
+    } catch (const std::exception &) {
+      const auto reason = file_handler::unwritable_file_reason(config::stream.file_apps);
+      BOOST_LOG(error) << "Game import could not save the library at " << config::stream.file_apps
+                       << (reason.empty() ? std::string {} : ": " + reason);
+      throw std::runtime_error(reason.empty() ? "The imported games could not be saved." :
+                               "The imported games could not be saved: " + reason);
+    }
+    proc::refresh(config::stream.file_apps, false);
+  }
 
-      if (!body.contains("games") || !body["games"].is_array()) {
-        output["status"] = false;
-        output["error"] = "Missing 'games' array";
-        send_response(response, output);
+  using catalog_post_t = std::function<void(std::function<void()>)>;
+  static void catalog_online_action(resp_https_t, req_https_t, cover_lookup::workers_t &, catalog_post_t, nlohmann::json);
+  static void catalog_repository_action(resp_https_t, req_https_t, cover_lookup::workers_t &, catalog_post_t, nlohmann::json);
+
+  static void catalog_import_action(resp_https_t, req_https_t, cover_lookup::workers_t &, catalog_post_t, nlohmann::json);
+  static void catalog_save_backups_action(resp_https_t, req_https_t, cover_lookup::workers_t &, catalog_post_t, nlohmann::json);
+
+  static bool catalog_provider_configured() {
+#ifdef POLARIS_CATALOG_SGDB_FIXTURE
+    return library_catalog::offline_artwork::configured();
+#else
+    const auto key = config::steamgriddb_api_key();
+    return std::any_of(key.begin(),key.end(),[](unsigned char c) {return !std::isspace(c);});
+#endif
+  }
+
+  static std::optional<library_catalog::library_entry> catalog_media_game(const std::string &uuid, const library_catalog::state &state) {
+    for (const auto &app : proc::proc.get_apps(state)) {
+      if (app.uuid == uuid) return library_catalog::library_entry {app.uuid,app.name,proc::uses_bundled_utility_artwork(app),
+        app.catalog_metadata,library_catalog::local_artwork_candidates(app,platf::appdata()),
+        !library_catalog::configured_artwork_image(app).empty(),proc::artwork_launcher_record(app)};
+    }
+    return {};
+  }
+
+  using catalog_homes_t = std::function<std::vector<std::filesystem::path>()>;
+
+  bool set_paired_game_mangohud(const std::string &uuid, bool enabled) {
+    std::scoped_lock lock(apps_file_mutex());
+    const auto catalog = library_catalog::host();
+    const auto policy = catalog->snapshot();
+    const auto published = proc::proc.get_apps(*policy);
+    const auto app = std::find_if(published.begin(), published.end(), [&](const auto &item) { return item.uuid == uuid; });
+    if (app == published.end()) return false;
+    // The plugin owns the choice only for a game it can manage while it is enabled with access.
+    // Every other entry, including Steam Big Picture and a disconnected or revoked plugin, keeps
+    // the saved-environment toggle paired clients have always used.
+    const auto *tool = policy->mangohud_tool();
+    if (tool && tool->active() && proc::can_use_mangohud_tool(*app)) {
+      catalog->set_mangohud(policy->revision, uuid, enabled);
+      return true;
+    }
+
+    // Older Nova clients explicitly edit the saved environment. Keep that
+    // behavior for existing overrides and profiles using the legacy control.
+    auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+    for (auto &row : tree.at("apps")) {
+      if (row.value("uuid", "") != uuid) continue;
+      std::optional<std::string> value;
+      if (enabled) value = "1";
+      else if (policy->requests_mangohud(uuid)) value = "0";
+      if (value) row["env"]["MANGOHUD"] = *value;
+      else if (auto env = row.find("env"); env != row.end() && env->is_object()) {
+        env->erase("MANGOHUD");
+        if (env->empty()) row.erase(env);
+      }
+      library_catalog::atomic_write(config::stream.file_apps, tree.dump(4), library_catalog::write_target::saved_library);
+      proc::proc.set_app_mangohud_configured(uuid, value);
+      return true;
+    }
+    return false;
+  }
+
+  void libraryCatalog(resp_https_t response, req_https_t request, cover_lookup::workers_t &workers, catalog_post_t post,
+                      const catalog_homes_t &homes) {
+    if (!authenticate(response, request)) return;
+    try {
+      auto body = nlohmann::json {{"action", "list"}};
+      if (request->method == "POST") {
+        if (!validateContentType(response, request, "application/json")) return;
+        body = read_catalog_request(request);
+      }
+      // A package change and a reviewed import have one order on this library.
+      // Listing, artwork reads and summary requests acquire their own read context.
+      const auto action = library_catalog::field_text(body, "action");
+      if (action == "artwork-autofill-status" || action == "artwork-autofill-set") {
+        std::lock_guard lock(apps_file_mutex());
+        auto catalog = library_catalog::host();
+        if (action == "artwork-autofill-set") {
+          library_catalog::only_keys(body,{"action","revision","enabled"});
+          catalog->set_artwork_autofill(body.at("revision").get<uint64_t>(),body.at("enabled").get<bool>());
+        } else library_catalog::only_keys(body,{"action"});
+        const auto state = catalog->snapshot();
+        const auto key = state->packages.contains("steamgriddb") && catalog_provider_configured();
+        send_response(response,{{"status",true},{"revision",state->revision},{"autofill",library_catalog::autofill::status(*state,key)}});
         return;
       }
-
-      std::scoped_lock apps_lock(apps_file_mutex());
-      // Read existing apps file
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json fileTree = nlohmann::json::parse(content);
-
-      int imported = 0;
-      auto imported_games = nlohmann::json::array();
-      bool imported_lutris_game = false;
-      std::optional<game_library::launcher_install_t> imported_heroic_install;
-      std::vector<emulator_library::source_t> rom_folders;
-      bool rom_folders_loaded = false;
-      std::set<std::string> imported_rom_folders;  // ids, so each emulator is published once
-      for (const auto &game : body["games"]) {
-        std::string name = game.value("name", "");
-        std::string source = game.value("source", "steam");
-        std::string appid = game.value("appid", "");
-
-        if (name.empty()) continue;
-
-        // A Steam appid is digits. It is interpolated into the launch command
-        // bash -lc runs and into the cover filename, so anything else silently
-        // writes outside the covers directory or changes what that shell line
-        // means. Nothing here grants a caller more than the app API already
-        // does -- "cmd" is a free-form string by design -- but the endpoint
-        // should not depend on that to stay well behaved.
-        if (source == "steam" && !appid.empty() && !game_artwork::is_valid_steam_appid(appid)) {
-          bad_request(response, request, "Steam appid must be numeric: " + appid);
-          return;
-        }
-
-        // Build the app entry
-        nlohmann::json app;
-        app["name"] = name;
-        app["uuid"] = ""; // Will be generated by migrate_apps
-        app["cmd"] = "";
-        app["auto-detach"] = true;
-        app["wait-all"] = true;
-        app["exit-timeout"] = 5;
-        proc::write_launch_as(app, "host_default");
-
-        app["source"] = source;
-
-        if (source == "steam" && !appid.empty()) {
-          app["detached"] = steam_library_launch_commands(appid);
-          app["prep-cmd"] = nlohmann::json::array({
-            {
-              {"undo", proc::canonical_steam_shutdown_undo()}
-            }
-          });
-          app["steam-appid"] = appid;
-          app["steam-launch-mode"] = std::string {proc::STEAM_LAUNCH_MODE_DIRECT};
-
-          // Download cover art from Steam CDN to local covers directory
-          const std::string coverdir = platf::appdata().string() + "/covers/";
-          file_handler::make_directory(coverdir);
-          if (const auto cover_path = download_best_steam_cover(appid, coverdir, "steam_" + appid); cover_path) {
-            app["image-path"] = *cover_path;
-          } else {
-            app["image-path"] = "https://steamcdn-a.akamaihd.net/steam/apps/" + appid + "/library_600x900_2x.jpg";
-          }
-        } else if (source == "lutris") {
-          std::string slug = game.value("slug", game.value("lutris-slug", ""));
-          if (!game_library::is_lutris_slug_safe(slug)) {
-            BOOST_LOG(warning) << "Skipping Lutris import for [" << name << "]: missing or unsafe slug";
-            continue;
-          }
-
-          app["lutris-slug"] = slug;
-          app["detached"] = nlohmann::json::array({ game_library::lutris_launch_command(slug) });
-
-          std::string runner = game.value("runner", game.value("lutris-runner", ""));
-          if (!runner.empty()) {
-            app["lutris-runner"] = runner;
-          }
-
-          std::string image_path = game.value("image_path", game.value("image-path", game.value("cover_path", "")));
-          if (image_path.empty()) {
-            image_path = game_library::find_lutris_image_path(slug, lutris_art_roots());
-          }
-          if (!image_path.empty()) {
-            app["image-path"] = image_path;
-          }
-          imported_lutris_game = true;
-        } else if (source == "epic_launcher") {
-          const auto identity = epic_request_identity(game);
-          const auto title = epic_library::find(epic_library::scan(game_library::library_home_roots()), identity);
-          if (!title) {
-            bad_request(response, request, "The exact Epic installation is unavailable. Scan again after its update finishes.");
-            return;
-          }
-          if (std::any_of(fileTree["apps"].begin(), fileTree["apps"].end(), [&](const auto &existing) {
-                const auto known = epic_app_identity(existing);
-                return known && *known == identity;
-              })) continue;
-          app["name"] = title->name;
-          app["exclude-global-prep-cmd"] = true;
-          select_official_epic(app, *title);
-        } else if (source == "heroic") {
-          // Heroic launch data crosses an authenticated browser boundary. Treat the
-          // browser's free-form cmd as display-only and rebuild from exact scanner metadata.
-          const auto app_name = game.contains("app_name") && game["app_name"].is_string() ?
-            game["app_name"].get<std::string>() : "";
-          const auto store = game.contains("store") && game["store"].is_string() ?
-            game["store"].get<std::string>() : "";
-          const auto runner = game.contains("runner") && game["runner"].is_string() ?
-            game["runner"].get<std::string>() : "";
-          const auto install_name = game.contains("install") && game["install"].is_string() ?
-            game["install"].get<std::string>() : "";
-          const auto heroic = game_library::heroic_game_from_metadata(app_name, store, runner, install_name);
-          if (!heroic) {
-            bad_request(response, request, "Heroic import metadata is missing or invalid");
-            return;
-          }
-
-          const auto &command = heroic->command;
-
-          bool already_imported = false;
-          if (fileTree.contains("apps") && fileTree["apps"].is_array()) {
-            const auto candidates = game_library::heroic_launch_commands(store, app_name);
-            for (const auto &existing : fileTree["apps"]) {
-              if (!existing.is_object()) continue;
-              const auto string_field = [&existing](std::string_view key) {
-                const auto value = existing.find(key);
-                return value != existing.end() && value->is_string() ? value->get<std::string>() : "";
-              };
-              const auto existing_source = string_field("source");
-              const auto existing_store = string_field("heroic-store");
-              const auto existing_app_name = string_field("heroic-app-name");
-              if (boost::iequals(existing_source, "heroic") &&
-                  existing_store == store && existing_app_name == app_name) {
-                already_imported = true;
-                break;
-              }
-
-              const auto command_matches = [&candidates](const nlohmann::json &value) {
-                return value.is_string() &&
-                       std::find(candidates.begin(), candidates.end(), value.get<std::string>()) != candidates.end();
-              };
-              if ((existing.contains("cmd") && command_matches(existing["cmd"])) ||
-                  (existing.contains("detached") && existing["detached"].is_array() &&
-                   std::any_of(existing["detached"].begin(), existing["detached"].end(), command_matches))) {
-                already_imported = true;
-                break;
-              }
-            }
-          }
-          if (already_imported) {
-            continue;
-          }
-
-          app["detached"] = nlohmann::json::array({command});
-          app["heroic-app-name"] = app_name;
-          app["heroic-store"] = store;
-          app["heroic-runner"] = heroic->runner;
-          app["heroic-install"] = install_name;
-          // Remember which packaging produced an import so the launcher entry
-          // published below can use the command that exists on this host.
-          imported_heroic_install = heroic->install;
-
-          if (const auto cached = game_library::find_heroic_cached_game(
-                game_library::library_home_roots(),
-                app_name,
-                store,
-                heroic->install
-              ); cached) {
-            const fs::path coverdir = platf::appdata() / "covers";
-            if (const auto cover_path = download_best_heroic_cover(
-                  cached->poster_url,
-                  cached->hero_url,
-                  coverdir,
-                  "heroic_" + store + "_" + app_name
-                ); cover_path) {
-              app["image-path"] = *cover_path;
-            }
-          }
-        } else if (source == "emulator") {
-          // The browser names the file and the folder it was scanned from; the command,
-          // the pad and the entry's identity are rebuilt here from the persisted folder.
-          if (!rom_folders_loaded) {
-            rom_folders = load_library_sources();
-            rom_folders_loaded = true;
-          }
-          const auto source_id = game.value("source_id", "");
-          const auto rom_path = game.value("rom_path", "");
-          const auto folder = std::find_if(rom_folders.begin(), rom_folders.end(), [&](const emulator_library::source_t &candidate) {
-            return candidate.id == source_id;
-          });
-          if (folder == rom_folders.end()) {
-            bad_request(response, request, "Unknown ROM folder for " + name);
-            return;
-          }
-          const auto plan = plan_rom_folder(*folder);
-          const auto rom = rom_import_target(*folder, plan, rom_path);
-          if (!rom) {
-            bad_request(response, request, "Not a game file inside its ROM folder: " + rom_path);
-            return;
-          }
-          const auto command = rom_launch_command(*folder, plan, *rom);
-          if (rom_already_published(fileTree, *rom, command)) {
-            continue;
-          }
-          app["cmd"] = command;
-          // The emulator is the game: when it dies within seconds the session should end and
-          // the client return to its library, not stream an empty compositor; and a save
-          // flush deserves more than the default grace.
-          app["auto-detach"] = false;
-          app["exit-timeout"] = 10;
-          app["emulator"] = folder->emulator;
-          app["rom-folder"] = folder->id;
-          app["rom-path"] = rom->string();
-          if (const auto cover = copy_rom_cover(*folder, plan, *rom, library_sources_path().parent_path() / "covers"); cover) {
-            app["image-path"] = *cover;
-          }
-          if (plan.preset != nullptr && !plan.preset->gamepad.empty()) {
-            app["gamepad"] = std::string(plan.preset->gamepad);
-          }
-          if (plan.preset != nullptr) {
-            imported_rom_folders.insert(folder->id);
-          }
-        }
-
-        // Persist game classification metadata
-        if (game.contains("game_category") && game["game_category"].is_string()) {
-          app["game-category"] = game["game_category"];
-        }
-        if (game.contains("genres") && game["genres"].is_array()) {
-          app["genres"] = game["genres"];
-        }
-
-        // Merge into apps file
-        proc::migrate_apps(&fileTree, &app);
-        imported_games.push_back({{"uuid", app.at("uuid")}, {"name", app.at("name")}});
-        imported++;
+      if (action.starts_with("art-import-")) {
+        catalog_import_action(response,request,workers,std::move(post),std::move(body));
+        return;
       }
-
-      if (imported_lutris_game) {
-        ensure_lutris_library_app(fileTree);
+      if (action.starts_with("save-backups-")) {
+        catalog_save_backups_action(response,request,workers,std::move(post),std::move(body));
+        return;
       }
-
-      if (imported_heroic_install) {
-        ensure_heroic_library_app(fileTree, *imported_heroic_install);
+      if (library_catalog::community::remote_action(body)) {
+        catalog_repository_action(response,request,workers,std::move(post),std::move(body));
+        return;
       }
-
-      for (const auto &folder_id : imported_rom_folders) {
-        const auto folder = std::find_if(rom_folders.begin(), rom_folders.end(), [&](const emulator_library::source_t &candidate) {
-          return candidate.id == folder_id;
-        });
-        if (folder == rom_folders.end()) {
-          continue;
+      if (library_catalog::online::handles(body)) {
+        catalog_online_action(response,request,workers,std::move(post),std::move(body));
+        return;
+      }
+      std::unique_lock inventory_lock(apps_file_mutex(), std::defer_lock);
+      if (action == "mangohud-games" || action == "mangohud-set") {
+        inventory_lock.lock();
+        auto catalog = library_catalog::host();
+        auto result = library_catalog::mangohud_games(*catalog, body, proc::proc.get_apps(*catalog->snapshot()));
+        result["status"] = true;
+        send_response(response, result);
+        return;
+      }
+      if (action == "install" || action == "update" || action == "remove" || action == "disable" ||
+          action == "enable" || action == "grant" || action == "revoke" || action == "hide" ||
+          action == "undo-hide" || action == "link" || action == "confirm-import" || action == "discover" ||
+          action == "diagnose" || action == "media-save" || action == "priority" || action == "match" ||
+          action == "rom-folders" || action == "add-rom-folder" || action == "remove-rom-folder" ||
+          action == "approve-steam-art-account" || action == "remove-steam-art-account" || action == "refresh-steam-art-game" ||
+          action == "steam-folders" || action == "approve-steam-folder" || action == "remove-steam-folder") inventory_lock.lock();
+      if (action == "link" || action == "confirm-import") {
+        auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+        std::optional<game_library::launcher_install_t> imported_heroic_install;
+        const auto policy = library_catalog::host()->snapshot();
+        library_catalog::reviewed_art_homes art_homes;
+        nlohmann::json fresh_app;
+        auto result = library_catalog::confirm_source(*policy,body,tree,
+          homes,catalog_steam_route,[&](auto &library,auto &app) {
+            append_reviewed_game(library, app, imported_heroic_install);
+            fresh_app = app;
+          },{},&art_homes);
+        save_reviewed_library(tree, imported_heroic_install);
+        if (!fresh_app.is_null() && !art_homes.empty()) {
+          auto budget = library_catalog::native_art::import_byte_budget;
+          result["native_artwork"] = library_catalog::native_art::copy_for_import(*policy,fresh_app,art_homes,platf::appdata(),budget);
         }
-        if (const auto plan = plan_rom_folder(*folder); plan.preset != nullptr) {
-          ensure_emulator_launcher_app(fileTree, *plan.preset, plan.install);
+        result["status"] = true;
+        send_response(response,result);
+        return;
+      }
+      auto result = library_catalog::request(*library_catalog::host(), body, platf::appdata(), [&] {
+        std::unique_lock read_lock(apps_file_mutex(),std::defer_lock);
+        if (!inventory_lock.owns_lock()) read_lock.lock();
+        const auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+        return tree.value("apps", nlohmann::json::array());
+      }, [&](const std::string &uuid) -> std::optional<library_catalog::library_entry> {
+        if (action == "media" || action == "media-preview" || action == "media-save")
+          return catalog_media_game(uuid,*library_catalog::host()->snapshot());
+        for (const auto &app : proc::proc.get_apps()) {
+          if (app.uuid == uuid) {
+            if (body.at("action") == "artwork") library_catalog::promote_local_artwork_poster(app, platf::appdata());
+            library_catalog::library_entry entry {app.uuid, app.name, proc::uses_bundled_utility_artwork(app), app.catalog_metadata};
+            entry.launcher = proc::artwork_launcher_record(app);
+            entry.configured_posters = library_catalog::local_artwork_candidates(app, platf::appdata());
+            return entry;
+          }
         }
+        return {};
+      }, homes);
+      if (action == "rom-folders" || action == "browse-rom-folders" ||
+          action == "add-rom-folder" || action == "remove-rom-folder") result["host_name"] = config::nvhttp.sunshine_name;
+      if (action == "media" && !result.at("online_providers").empty()) {
+        for (auto &provider : result.at("online_providers")) provider["configured"] = catalog_provider_configured();
       }
-
-      // Write back
-      if (file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4)) != 0) {
-        throw std::runtime_error("The imported games could not be saved.");
-      }
-      proc::refresh(config::stream.file_apps);
-
-      output["status"] = true;
-      output["imported"] = imported;
-      output["imported_games"] = std::move(imported_games);
+      result["status"] = true;
+      send_response(response, result);
+    } catch (const nlohmann::json::exception &) {
+      bad_request(response, request, "Invalid catalog JSON or missing package field");
     } catch (const std::exception &e) {
-      output["status"] = false;
-      output["error"] = e.what();
+      bad_request(response, request, e.what());
     }
-    send_response(response, output);
+  }
+
+  void scanGames(resp_https_t response, req_https_t request, const catalog_homes_t &homes) {
+    if (!authenticate(response, request)) return;
+    try {
+      std::scoped_lock lock(apps_file_mutex());
+      const auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      send_response(response, library_catalog::discover_sources(*library_catalog::host()->snapshot(), tree.at("apps"),
+        homes));
+    } catch (const std::exception &e) { bad_request(response, request, e.what()); }
+  }
+
+  void importGames(resp_https_t response, req_https_t request, const catalog_homes_t &homes) {
+    if (!authenticate(response, request) || !validateContentType(response, request, "application/json")) return;
+    try {
+      const auto body = read_catalog_request(request);
+      std::scoped_lock apps_lock(apps_file_mutex());
+      auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+      const auto policy = library_catalog::host()->snapshot();
+      library_catalog::reviewed_art_homes art_homes;
+      auto additions = library_catalog::prepare_import(*policy, body.at("games"), tree.at("apps"),
+        homes, catalog_steam_route,{},&art_homes);
+      auto imported = nlohmann::json::array();
+      std::optional<game_library::launcher_install_t> imported_heroic_install;
+      for (auto &app : additions) {
+        append_reviewed_game(tree, app, imported_heroic_install);
+        imported.push_back({{"uuid",app.at("uuid")},{"name",app.at("name")}});
+      }
+      if (!additions.empty()) {
+        save_reviewed_library(tree, imported_heroic_install);
+        auto budget = library_catalog::native_art::import_byte_budget;
+        for (const auto &app : additions) {
+          library_catalog::native_art::copy_for_import(*policy,app,art_homes,platf::appdata(),budget);
+        }
+      }
+      send_response(response, {{"status",true},{"imported",imported.size()},{"imported_games",std::move(imported)}});
+    } catch (const std::exception &e) { bad_request(response, request, e.what()); }
   }
 
   /**
@@ -6606,7 +5615,9 @@ namespace confighttp {
     }
     if (std::find(changed.begin(), changed.end(), "steamgriddb_api_key") != changed.end()) {
       const auto it = written_vars.find("steamgriddb_api_key");
+      std::lock_guard lock(apps_file_mutex());
       config::set_steamgriddb_api_key(it == written_vars.end() ? std::string {} : it->second);
+      library_catalog::autofill::credentials_changed();
       BOOST_LOG(info) << "SaveConfig: SteamGridDB key applied at runtime"sv;
     }
 #ifdef __linux__
@@ -6794,7 +5805,7 @@ namespace confighttp {
     if (error) return std::nullopt;
     std::ostringstream tag;
     tag << '"' << std::hex << std::hash<std::string> {}(image.string()) << '-' << size << '-'
-        << written.time_since_epoch().count() << '"';
+        << static_cast<std::int64_t>(written.time_since_epoch().count()) << '"';
     return tag.str();
   }
 
@@ -6833,9 +5844,6 @@ namespace confighttp {
             }
 
             image_path = app.value("image-path", "");
-            if (image_path.empty()) {
-              image_path = lutris_image_path_for_app_node(app);
-            }
             break;
           }
         }
@@ -6939,51 +5947,7 @@ namespace confighttp {
      * while a fill runs still wins. A fill refused by the full or stopping workers is forgotten, and
      * the next view tries again.
      */
-    void schedule_library_artwork_fill(cover_lookup::workers_t &workers, const fs::path &appdata, const proc::ctx_t &app) {
-      auto plan = library_artwork_fill_plan(appdata, app);
-      if (plan.empty()) return;
-      const auto now = nvhttp::artwork_clock_milliseconds();
-      {
-        auto &fills = library_artwork_fills();
-        std::lock_guard lock(fills.mutex);
-        if (fills.running.contains(app.uuid)) return;
-        if (const auto retry = fills.retry_after.find(app.uuid); retry != fills.retry_after.end() && now < retry->second) return;
-        if (fills.retry_after.size() >= library_artwork_retry_bound) {
-          std::erase_if(fills.retry_after, [now](const auto &entry) { return entry.second <= now; });
-          if (fills.retry_after.size() >= library_artwork_retry_bound) fills.retry_after.clear();
-        }
-        fills.running.insert(app.uuid);
-        fills.retry_after[app.uuid] = now + library_artwork_retry_milliseconds;
-      }
 
-      auto fill = [appdata, uuid = app.uuid, plan = std::move(plan), transport = library_artwork_transport()](
-                    const std::shared_ptr<cover_lookup::completion_t> &ticket) {
-        bool complete = false;
-        auto finished = util::fail_guard([&uuid, &complete] { forget_library_artwork_fill(uuid, complete); });
-        // Shutdown cancels the ticket; a download not yet started then never starts.
-        const game_artwork::providers::transport_t cancellable = [&ticket, &transport](
-          const game_artwork::providers::request_t &request, std::uintmax_t maximum_bytes
-        ) -> std::optional<game_artwork::providers::transport_response_t> {
-          if (ticket->cancelled()) return std::nullopt;
-          return transport(request, maximum_bytes);
-        };
-        try {
-          (void) game_artwork::providers::execute_download_plan(appdata, uuid, plan, cancellable);
-          // Everything arrived, so the window has nothing to hold back: if Remove artwork and Find
-          // artwork again take the images away, the next view fills them at once.
-          complete = std::all_of(plan.begin(), plan.end(), [&](const game_artwork::providers::request_t &request) {
-            return game_artwork::find_cached_asset(appdata, uuid, *request.kind).has_value();
-          });
-        } catch (...) {
-          // A failed fill keeps every valid cached image and waits out its retry window.
-        }
-      };
-      try {
-        if (workers.submit_completion(std::move(fill)) == cover_lookup::admission_e::accepted) return;
-      } catch (...) {
-      }
-      forget_library_artwork_fill(app.uuid, true);
-    }
 
     void write_library_artwork_miss(resp_https_t response) {
       SimpleWeb::CaseInsensitiveMultimap headers;
@@ -7009,17 +5973,12 @@ namespace confighttp {
   }
 
   /**
-   * @brief Serve an entry's background (hero) or logo from the host artwork cache Nova reads.
+   * @brief Serve the poster, hero, logo or icon for a published Library entry.
    *
-   * The image Nova shows for the entry, chosen the same way: a pick made in Nova first, then the
-   * entry's own art, then Steam's, then SteamGridDB's, except that a Desktop or utility entry never
-   * shows a SteamGridDB match. The URL names the entry, not the image, so the browser revalidates
-   * with the image's entity tag and an unchanged image answers 304 without its bytes.
-   *
-   * A Steam title missing either image answers 404 at once and fetches what it lacks from Steam's
-   * public CDN in the background, so the next view shows it. No fill runs for an entry after Remove
-   * artwork, for a Desktop or utility entry, or against SteamGridDB, and the browser only ever loads
-   * the image from the host.
+   * Use locally available artwork, including saved player selections and installed artwork packs.
+   * A cached file supports ETag revalidation. The current-poster view also considers the saved
+   * configured image without promoting it into the cache. A missing image returns 404 and does
+   * not start a provider lookup or download.
    *
    * @api_examples{/api/apps/<uuid>/artwork/hero| GET| null}
    */
@@ -7033,7 +5992,8 @@ namespace confighttp {
       return;
     }
 
-    const auto apps = proc::proc.get_apps();
+    const auto catalog = library_catalog::host()->snapshot();
+    const auto apps = proc::proc.get_apps(*catalog);
     const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
       return boost::iequals(candidate.uuid, uuid);
     });
@@ -7043,6 +6003,17 @@ namespace confighttp {
     }
 
     const auto appdata = library_artwork_appdata();
+    const auto query = request->parse_query_string();
+    const auto media = query.find("media");
+    if (*kind == game_artwork::kind_e::poster && media != query.end() && media->second == "current") {
+      // Library cards and cancellation read the saved poster without cache promotion,
+      // transaction recovery or a fill. Ordinary image requests retain their own flow.
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      append_common_security_headers(headers);
+      library_catalog::write_current_poster(response, request, appdata, *catalog, *app, std::move(headers));
+      return;
+    }
+    if (*kind == game_artwork::kind_e::poster) library_catalog::promote_local_artwork_poster(*app, appdata);
     if (!game_artwork::recover_interrupted_artwork_override(appdata, app->uuid)) {
       SimpleWeb::CaseInsensitiveMultimap headers;
       append_common_security_headers(headers);
@@ -7053,6 +6024,19 @@ namespace confighttp {
     }
     {
       auto artwork_lock = game_artwork::acquire_artwork_override_read_lock();
+      if (!catalog->order.empty()) {
+        const auto manifest = library_catalog::artwork_manifest(appdata, *catalog, app->uuid, app->name, proc::uses_bundled_utility_artwork(*app),
+          proc::artwork_launcher_record(*app), library_catalog::local_artwork_candidates(*app, appdata));
+        if (const auto *bytes = library_catalog::packaged_bytes(*catalog, manifest, std::string(game_artwork::kind_name(*kind)))) {
+          SimpleWeb::CaseInsensitiveMultimap headers;
+          append_common_security_headers(headers);
+          headers.emplace("Content-Type", "image/png");
+          headers.emplace("Cache-Control", "private, no-cache");
+          headers.emplace("ETag", "\"" + manifest.at("revision").get<std::string>() + "\"");
+          response->write(SimpleWeb::StatusCode::success_ok, *bytes, headers);
+          return;
+        }
+      }
       auto asset = game_artwork::find_cached_asset(appdata, app->uuid, *kind);
       // As in Nova: a utility or desktop entry never shows an automatic SteamGridDB match, even one
       // whose file outlived its removal.
@@ -7079,13 +6063,13 @@ namespace confighttp {
       }
     }
 
-    schedule_library_artwork_fill(fills, appdata, *app);
+    // A read-only library image request can serve a saved asset or an installed artwork pack.
     write_library_artwork_miss(response);
   }
 
   // The fill owner lives until server shutdown has joined every accepted fill.
   void registerLibraryArtwork(SimpleWeb::ServerBase<SimpleWeb::HTTPS> &server, cover_lookup::workers_t &fills) {
-    server.resource["^/api/apps/([^/]+)/artwork/(hero|logo)$"]["GET"] = [&fills](resp_https_t response, req_https_t request) {
+    server.resource["^/api/apps/([^/]+)/artwork/(poster|hero|logo|icon)$"]["GET"] = [&fills](resp_https_t response, req_https_t request) {
       getLibraryArtwork(response, request, fills);
     };
   }
@@ -7137,7 +6121,8 @@ namespace confighttp {
     }
     void submit_cover_action(resp_https_t response, req_https_t request,
                              cover_lookup::workers_t &workers, cover_post_t post,
-                             cover_work_t work, std::function<void()> failure) {
+                             cover_work_t work, std::function<void()> failure,
+                             const char *busy_message = "Two cover lookups are already running. Try again shortly.") {
       const auto headers = cover_headers();
 #ifdef POLARIS_TESTS
       const auto observer = cover_commit_observer;
@@ -7166,10 +6151,440 @@ namespace confighttp {
           response->write(SimpleWeb::StatusCode::server_error_service_unavailable,
             nlohmann::json {{"status", false}, {"code", stopping ? "cover_lookup_stopping" : "cover_lookup_busy"},
               {"error", stopping ? "The host is shutting down. Try again after it restarts." :
-                                  "Two cover lookups are already running. Try again shortly."}}.dump(), headers);
+                                  busy_message}}.dump(), headers);
         }
       } catch (...) { failure(); }
     }
+  }
+
+  // Keep normal catalog/Library lock order. Copy the saved row before releasing
+  // it for an upstream request and recheck all three revisions before publishing.
+  static nlohmann::json art_import_local(const nlohmann::json &body, const std::string &action,
+                                         const std::function<nlohmann::json(const library_catalog::art_import::scope &,
+                                               nlohmann::json &, const library_catalog::media_view &)> &use = {}) {
+    using namespace library_catalog;
+    const auto uuid=label(body.at("uuid"),64);
+    require(game_artwork::is_valid_uuid(uuid),"Choose a saved game.");
+    std::scoped_lock inventory(apps_file_mutex());
+    const auto state=host()->snapshot();
+    const auto entry=catalog_media_game(uuid,*state);
+    require(entry && state->visible_uuid(uuid),"This game is hidden or unavailable.");
+    const auto path=config::stream.file_apps;
+    auto library=json::parse(file_handler::read_file(path.c_str()));
+    auto &apps=library.at("apps");
+    auto game=std::find_if(apps.begin(),apps.end(),[&](const auto &row){return field_text(row,"uuid")==uuid;});
+    require(game!=apps.end() && state->visible(*game),"This saved game is unavailable.");
+    const auto appdata=platf::appdata();
+    const auto operation=[&]() -> json {
+      const auto placeholder = proc::validate_app_image_path({});
+      auto posters = entry->configured_posters;
+      if (posters && !entry->utility) std::erase_if(*posters,[&](const auto &p){ return p.path == fs::path(placeholder); });
+      const auto view=read_media(appdata,*state,uuid,entry->name,entry->utility,posters,{},entry->launcher);
+      if (action=="art-import-status") {
+        auto result = art_import::status(*state,*game,view,placeholder);
+        const auto &providers = result.at("providers");
+        if (std::any_of(providers.begin(),providers.end(),[](const auto &p){return p.at("id") == "libretro-artwork";}))
+          result["libretro"] = libretro::options(*game);
+        return result;
+      }
+      const auto ctx=art_import::authorize(body,*state,*game,view,path,placeholder);
+      return use(ctx,*game,view);
+    };
+    json result;
+    if (action=="art-import-apply" || action=="art-import-batch-apply") {
+      bool refresh = false;
+      {
+        auto lock=game_artwork::acquire_artwork_cache_write_lock();
+        result=operation();
+        refresh = result.contains("field") || (result.contains("fields") && !result.at("fields").empty());
+        if (refresh) {
+          try { atomic_write(path,library.dump(4),write_target::saved_library); }
+          catch (const std::exception &e) {
+            if (action != "art-import-batch-apply") throw;
+            result["errors"].push_back({{"choice","fields"},{"message",e.what()}});
+            result["fields"] = json::array();
+            refresh = false;
+          }
+        }
+      }
+      if (refresh) proc::refresh(path,false);
+    } else {
+      auto lock=game_artwork::acquire_artwork_override_read_lock();result=operation();
+    }
+    return result;
+  }
+
+  static void catalog_import_action(resp_https_t response, req_https_t request, cover_lookup::workers_t &workers,
+                                    catalog_post_t post, nlohmann::json body) {
+    using namespace library_catalog;
+    static art_import::reviews<json> searches;
+    static art_import::reviews<art_import::record> records;
+    static art_import::reviews<libretro::edition> editions;
+    static art_import::reviews<art_import::proposal> previews;
+    static art_import::batch::choices batch_choices;
+    static libretro::review_databases databases;
+    const auto action=field_text(body,"action");
+    const auto reply=[response](json r){r["status"]=true;send_response(response,r);};
+#if defined(__linux__) && defined(POLARIS_BUILD_GIO)
+    if (action == "art-import-launchbox-folder" || action == "art-import-launchbox-platform" || action == "art-import-launchbox-browse") {
+      const auto access = launchbox::access_key(*host()->snapshot(),body,config::stream.file_apps);
+      submit_cover_action(response,request,workers,std::move(post),
+        [response,request,body,action,access,reply](const auto &) -> std::function<void()> {
+          try {
+            require(launchbox::access_key(*host()->snapshot(),body,config::stream.file_apps) == access, "LaunchBox access changed.");
+            json r;
+            if (action == "art-import-launchbox-browse") {
+              const auto homes = game_library::library_home_roots();
+              require(!homes.empty(), "The host home folder is unavailable. Enter the mounted path.");
+              r = rom_browser::browse(homes.front(),body);
+            } else if (action == "art-import-launchbox-folder") r = launchbox::open_folder(access,body);
+            else r = launchbox::open_platform(access,body);
+            return [response,request,body,reply,access,r=std::move(r)] {
+              try {
+                require(launchbox::access_key(*host()->snapshot(),body,config::stream.file_apps) == access, "LaunchBox access changed.");
+                reply(r);
+              } catch (const std::exception &e) { bad_request(response,request,e.what()); }
+            };
+          } catch (const std::exception &e) {
+            return [response,request,msg=std::string(e.what())]{bad_request(response,request,msg);};
+          }
+        }, [response,request]{bad_request(response,request,"Open the LaunchBox folder again.");});
+      return;
+    }
+#endif
+    if (action=="art-import-status") {reply(art_import_local(body,action));return;}
+    if (action=="art-import-batch-release") {
+      reply(art_import_local(body,action,[&](const auto &ctx,json &,const auto &) -> json {
+        batch_choices.release(art_import::batch::review_key(ctx,body));
+        return json::object();
+      })); return;
+    }
+    if (action=="art-import-batch-apply") {
+      std::string key;
+      auto result=art_import_local(body,action,[&](const auto &ctx,json &row,const auto &view) {
+        key=art_import::batch::review_key(ctx,body);
+        const auto selected=batch_choices.selected(key,body.at("reviews"));
+        return art_import::batch::apply(ctx,row,view.manifest.at("assets"),selected,[&](const auto &p) {
+          write_media_role(platf::appdata(),field_text(row,"uuid"),*game_artwork::parse_kind(p.role),media_image{p.bytes,p.mime,p.credit});
+        });
+      });
+      batch_choices.release(key);
+      reply(std::move(result)); return;
+    }
+    if (action=="art-import-apply") {
+      reply(art_import_local(body,action,[&](const auto &ctx,json &row,const auto &) -> json {
+        const auto p=previews.get(ctx.fingerprint,body.at("review"));
+        if (!p.field.empty()) {
+          require(ctx.provider != "launchbox-library" || art_import::launchbox_field_open(row,p.field),
+                  "This detail already has a saved value or was cleared.");
+          art_import::save_field(row,p);return {{"field",p.field},{"value",p.value}};
+        }
+        art_import::available_role(ctx,p.role);
+        write_media_role(platf::appdata(),field_text(row,"uuid"),*game_artwork::parse_kind(p.role),
+                         media_image{p.bytes,p.mime,p.credit});
+        return {{"role",p.role},{"image_digest",digest(p.bytes)}};
+      }));return;
+    }
+    if (field_text(body,"provider")=="es-de-library") {
+      require(action=="art-import-preview" || action=="art-import-batch-fields","Choose a local gamelist to start.");
+      reply(art_import_local(body,action,[&](const auto &ctx,json &row,const auto &view) -> json {
+        if (action=="art-import-batch-fields") {
+          const auto key=art_import::batch::review_key(ctx,body);
+          json fields=json::array();
+          const auto &values=body.at("fields");
+          require(values.is_object() && values.size()<=art_import::columns.size(),"Choose supported game details.");
+          for (const auto &[field,value]:values.items()) {
+            require(art_import::columns.contains(field),"Unsupported game detail.");
+            if (!art_import::batch::missing_field(row,field)) continue;
+            auto choice = json{{"record_id",body.at("record_id")},{"record_title",body.at("record_title")},{"field",field},{"value",value}};
+            fields.push_back(batch_choices.put(key,art_import::local_choice(ctx,choice)));
+          }
+          return {{"choices",fields}};
+        }
+        const auto p=art_import::local_choice(ctx,body);
+        if (body.contains("batch")) {
+          require(p.role.empty() || art_import::batch::missing_role(view.manifest.at("assets"),p.role),"This image is already filled.");
+          return batch_choices.put(art_import::batch::review_key(ctx,body),p);
+        }
+        return art_import::preview(p,previews.add(ctx.fingerprint,p));
+      }));return;
+    }
+    require(action=="art-import-search" || action=="art-import-record" || action=="art-import-preview" || action=="art-import-batch-fields","Unknown artwork import action.");
+    art_import::scope start;
+    const auto recheck=[&] {
+      art_import_local(body,action,[&](const auto &ctx,json &,const auto &) -> json {
+        require(ctx.provider=="wikimedia" || ctx.provider=="libretro-artwork" || ctx.provider=="launchbox-library","Choose a connected game details source.");
+        if (start.fingerprint.empty()) start=ctx;
+        else require(ctx.fingerprint==start.fingerprint,"The game or access changed. Review again.");
+        return {};
+      });
+    };
+    recheck();
+    const auto fail=[response,request]{bad_request(response,request,"The artwork import could not finish. Review it again.");};
+    submit_cover_action(response,request,workers,std::move(post),
+      [response,request,body=std::move(body),start,action,reply](const auto &ticket) -> std::function<void()> {
+        try {
+          const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(16);
+          const wikimedia::fetch get=[&](const std::string &url,size_t bound) {
+            require(!ticket->cancelled(),"Artwork request cancelled.");
+            art_import_local(body,action,[&](const auto &now,json &,const auto &) -> json {
+              require(now.fingerprint==start.fingerprint,"Source access changed during this request.");return {};
+            });
+            const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
+            require(remaining>0,"The game details request timed out. Try again later.");
+            return start.provider=="libretro-artwork" ? libretro::https_get(url,bound,long(remaining))
+                                                      : wikimedia::https_get(url,bound,long(remaining));
+          };
+          json result;
+          const auto make_preview=[&](const art_import::proposal &p) {
+            return body.contains("batch") ? batch_choices.put(art_import::batch::review_key(start,body),p)
+                                         : art_import::preview(p,previews.add(start.fingerprint,p));
+          };
+          if (action == "art-import-batch-fields") {
+            const auto key=art_import::batch::review_key(start,body);
+            auto choices=json::array();
+            art_import_local(body,action,[&](const auto &now,json &row,const auto &) -> json {
+              require(now.fingerprint==start.fingerprint,"The game or source changed. Review this game again.");
+              const auto review_fields=[&](const auto &record, const auto &choose) {
+                for (const auto &item:record.fields.items()) if (art_import::batch::missing_field(row,item.key())) {
+                  choices.push_back(batch_choices.put(key,choose([](const auto &,size_t) -> std::string {
+                    throw std::logic_error("A stored metadata field cannot require another network request.");
+                  },now,record,json{{"field",item.key()}})));
+                }
+              };
+#if defined(__linux__) && defined(POLARIS_BUILD_GIO)
+              if (start.provider == launchbox::id) {
+                const auto values = launchbox::fields(now,body);
+                for (const auto &[name, value] : values.items()) {
+                  if (art_import::launchbox_field_open(row,name))
+                    choices.push_back(batch_choices.put(key,launchbox::choose(now,{{"record",body.at("record")},{"field",name}})));
+                }
+              } else
+#endif
+              if (start.provider=="libretro-artwork") review_fields(editions.get(start.source_generation,body.at("record")),libretro::choose);
+              else review_fields(records.get(start.source_generation,body.at("record")),wikimedia::choose);
+              return {};
+            });
+            result = {{"choices",choices}};
+#if defined(__linux__) && defined(POLARIS_BUILD_GIO)
+          } else if (start.provider == launchbox::id) {
+            art_import_local(body,action,[&](const auto &now,json &,const auto &) -> json {
+              require(now.fingerprint == start.fingerprint, "The game or access changed. Review it again."); return {};
+            });
+            const auto access = launchbox::access_key(*host()->snapshot(),body,config::stream.file_apps);
+            if (action == "art-import-search") result = launchbox::search(access,start,body);
+            else if (action == "art-import-record") result = launchbox::record(access,start,body);
+            else {
+              const auto p = launchbox::choose(start,body);
+              art_import_local(body,action,[&](const auto &now,json &row,const auto &view) -> json {
+                require(now.fingerprint == start.fingerprint, "The game or access changed. Review it again.");
+                if (!p.field.empty()) require(art_import::launchbox_field_open(row,p.field), "This detail already has a saved value or was cleared.");
+                if (body.contains("batch") && !p.role.empty())
+                  require(art_import::batch::missing_role(view.manifest.at("assets"),p.role),"This image is already filled.");
+                return {};
+              });
+              result = make_preview(p);
+            }
+#endif
+          } else if (start.provider=="libretro-artwork") {
+            if (action=="art-import-record") {
+              const auto system_id=label(body.at("system"),32), title=label(body.at("edition"),240);
+              const auto *system=libretro::find_system(system_id);
+              require(system,"Choose a supported Libretro system.");
+              libretro::edition edition;
+              if (body.contains("batch")) {
+                art_import::batch::review_key(start,body);
+                const auto key=digest(json::array({start.package_digest,body.at("revision"),body.at("batch")}).dump());
+                edition=libretro::lookup(*databases.get(key,*system,get),*system,title);
+              } else edition=libretro::lookup(get,system_id,title);
+              result = libretro::details(edition);
+              result["record"] = editions.add(start.source_generation,edition);
+            } else {
+              require(action=="art-import-preview","Choose a system and look up the exact edition.");
+              const auto edition = editions.get(start.source_generation,body.at("record"));
+              const auto p = libretro::choose(get,start,edition,body);
+              result = make_preview(p);
+            }
+          } else if (action=="art-import-search") {
+            auto matches=wikimedia::search(get,label(body.at("query"),120));
+            result={{"search",searches.add(start.source_generation,matches)},{"matches",std::move(matches)}};
+          } else if (action=="art-import-record") {
+            const auto id=label(body.at("item"),18);
+            const auto matches=searches.get(start.source_generation,body.at("search"));
+            require(wikimedia::returned_match(matches,id),"Choose a game from your search results.");
+            auto r=wikimedia::item(get,id);
+            auto public_images=r.images;
+            for (auto &img:public_images) img.erase("url");
+            result={{"title",r.title},{"item",r.id},{"fields",r.fields},{"images",public_images},{"media_status",r.media_status},{"record",records.add(start.source_generation,r)}};
+          } else {
+            const auto r=records.get(start.source_generation,body.at("record"));
+            const auto p=wikimedia::choose(get,start,r,body);
+            result=make_preview(p);
+          }
+          return [response,request,body,start,action,reply,result=std::move(result)] {
+            try {
+              art_import_local(body,action,[&](const auto &now,json &,const auto &) -> json {
+                require(now.fingerprint==start.fingerprint,"Access changed before the preview was ready.");return {};
+              });
+              reply(result);
+            } catch (const std::exception &e){bad_request(response,request,e.what());}
+          };
+        } catch (const nlohmann::json::exception &) {
+          return [response,request,start]{bad_request(response,request,start.provider=="libretro-artwork"
+            ? "Libretro returned incomplete edition data. Your saved game was kept."
+            : "Wikimedia returned incomplete game or image information.");};
+        } catch (const std::exception &e) {
+          return [response,request,msg=std::string(e.what())]{bad_request(response,request,msg);};
+        }
+      },fail);
+  }
+
+  // Game Save Backups: read the selected saved game under the Library lock, then run the host's
+  // Ludusavi without it. Status and the folder choice answer directly; every other step runs on a
+  // cover worker so a backup never holds the request thread. One operation runs at a time.
+  static void catalog_save_backups_action(resp_https_t response, req_https_t request, cover_lookup::workers_t &workers,
+                                          catalog_post_t post, nlohmann::json body) {
+#ifdef __linux__
+    namespace sb = library_catalog::save_backups;
+    const char *home = std::getenv("HOME");
+    library_catalog::require(home && *home == '/', "Polaris can't find your home folder.");
+    sb::context_t ctx;
+    ctx.paths = {fs::path(home), fs::path(platf::appdata())};
+    {
+      std::scoped_lock inventory(apps_file_mutex());
+      const auto uuid = library_catalog::field_text(body, "uuid");
+      if (!uuid.empty()) {
+        library_catalog::require(game_artwork::is_valid_uuid(uuid), "Choose a saved game.");
+        const auto state = library_catalog::host()->snapshot();
+        const auto tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
+        for (const auto &row : tree.at("apps")) {
+          if (library_catalog::field_text(row, "uuid") != uuid) continue;
+          library_catalog::require(state->visible(row), "This game is hidden or unavailable.");
+          ctx.game = sb::game_from_row(row);
+          ctx.has_game = true;
+          break;
+        }
+        library_catalog::require(ctx.has_game, "This saved game is no longer in the Library.");
+      }
+    }
+    ctx.ludusavi = sb::locate(ctx.paths);
+    ctx.running_uuid = [] { return proc::proc.running() > 0 ? proc::proc.get_running_app_uuid() : std::string {}; };
+    const auto action = library_catalog::field_text(body, "action");
+    if (action == "save-backups-status" || action == "save-backups-destination" || action == "save-backups-forget-title") {
+      auto result = sb::handle(*library_catalog::host(), body, ctx);
+      result["status"] = true;
+      send_response(response, result);
+      return;
+    }
+    submit_cover_action(response, request, workers, std::move(post),
+      [response, request, body = std::move(body), ctx](const auto &ticket) -> std::function<void()> {
+        try {
+          auto result = sb::handle(*library_catalog::host(), body, ctx, [ticket] { return ticket->cancelled(); });
+          result["status"] = true;
+          return [response, result = std::move(result)] { send_response(response, result); };
+        } catch (const nlohmann::json::exception &) {
+          return [response, request] { bad_request(response, request, "Ludusavi returned an answer Polaris can't read."); };
+        } catch (const std::exception &e) {
+          return [response, request, message = std::string(e.what())] { bad_request(response, request, message); };
+        }
+      },
+      [response, request] { bad_request(response, request, "The save backup step couldn't finish. Review it again."); });
+#else
+    (void)workers;
+    (void)post;
+    (void)body;
+    bad_request(response, request, "Game Save Backups is available on Linux hosts.");
+#endif
+  }
+
+  template<class Use>
+  static auto with_catalog_media(const nlohmann::json &body, bool write, Use use) {
+    std::scoped_lock inventory(apps_file_mutex());
+    const auto state = library_catalog::host()->snapshot();
+    const auto entry = catalog_media_game(library_catalog::label(body.at("uuid"),64),*state);
+    const auto appdata = platf::appdata();
+    const auto checked = [&] {
+      const auto ctx = library_catalog::online::authorize(*state,body,appdata,config::stream.file_apps,entry);
+      return use(ctx,*state,*entry,appdata);
+    };
+    if (write) {
+      auto lock = game_artwork::acquire_artwork_cache_write_lock();
+      return checked();
+    }
+    auto lock = game_artwork::acquire_artwork_override_read_lock();
+    return checked();
+  }
+
+  static void catalog_repository_action(resp_https_t response, req_https_t request, cover_lookup::workers_t &workers,
+                                        catalog_post_t post, nlohmann::json body) {
+    using namespace library_catalog;
+    const auto catalog = host();
+    const auto failure = [response,request] { bad_request(response,request,"The repository request could not finish."); };
+    submit_cover_action(response,request,workers,std::move(post),
+      [response,request,catalog,body=std::move(body)](const auto &ticket) -> std::function<void()> {
+        try {
+          auto finish = community::prepare(*catalog,body,[&](const std::string &url,size_t limit) {
+            require(!ticket->cancelled(), "The repository request was cancelled.");
+            return community::get_https(url,limit,[&] { return ticket->cancelled(); });
+          });
+          const bool changes_package = body.at("action") == "install" || body.at("action") == "update";
+          return [response,request,catalog,changes_package,finish=std::move(finish)]() mutable {
+            try {
+              std::unique_lock lock(apps_file_mutex(),std::defer_lock);
+              if (changes_package) lock.lock();
+              require(host() == catalog, "The active Library changed. Review the repository again.");
+              auto result = finish();
+              result["status"] = true;
+              send_response(response,result);
+            } catch (const nlohmann::json::exception &) { bad_request(response,request,"Invalid repository or package fields."); }
+              catch (const std::exception &e) { bad_request(response,request,e.what()); }
+          };
+        } catch (const nlohmann::json::exception &) {
+          return [response,request] { bad_request(response,request,"Invalid repository index or package fields."); };
+        } catch (const std::exception &e) {
+          return [response,request,message=std::string(e.what())] { bad_request(response,request,message); };
+        }
+      }, failure, "The host is handling other requests. Try the repository again shortly.");
+  }
+
+  static void catalog_online_action(resp_https_t response, req_https_t request, cover_lookup::workers_t &workers,
+                                    catalog_post_t post, nlohmann::json body) {
+    using namespace library_catalog;
+    static online::choices tokens;
+    const auto start = with_catalog_media(body,false,[](const auto &ctx,const auto &,const auto &,const auto &) {return ctx;});
+    const auto configured = catalog_provider_configured();
+    require(configured,"SteamGridDB is not configured. Add its API key in Polaris settings, or choose a local image.");
+#ifdef POLARIS_CATALOG_SGDB_FIXTURE
+    auto transport = offline_artwork::transport();
+#else
+    auto transport = nvhttp::artwork_transport(config::steamgriddb_api_key());
+#endif
+    const auto failure = [response,request] {bad_request(response,request,"Artwork request could not finish. Your current artwork is unchanged.");};
+    submit_cover_action(response,request,workers,std::move(post),
+      [response,request,body=std::move(body),start,transport=std::move(transport)](const auto &ticket) -> std::function<void()> {
+        try {
+          const auto check = [&] {
+            require(!ticket->cancelled(), "Artwork request was cancelled.");
+            with_catalog_media(body,false,[&](const auto &now,const auto &,const auto &,const auto &) {
+              require(start.scope == now.scope && catalog_provider_configured(),"Provider access changed. Review again.");
+            });
+          };
+          auto result = online::prepare(tokens,start,body,true,transport,check);
+          return [response,request,body,start,result=std::move(result)]() mutable {
+            try {
+              auto reply = with_catalog_media(body,result.writes_media(),[&](const auto &now,const auto &state,const auto &game,const auto &appdata) {
+                return online::finish(result,start,now,state,game,appdata,catalog_provider_configured());
+              });
+              reply["status"] = true;
+              send_response(response,reply);
+            } catch (const std::exception &e) { bad_request(response,request,e.what()); }
+          };
+        } catch (const nlohmann::json::exception &) {
+          return [response,request] {bad_request(response,request,"Invalid artwork request");};
+        } catch (const std::exception &e) {
+          return [response,request,message=std::string(e.what())] {bad_request(response,request,message);};
+        }
+      },failure);
   }
 
 #ifdef POLARIS_TESTS
@@ -7233,10 +6648,8 @@ namespace confighttp {
   /**
    * @brief Check a SteamGridDB API key against SteamGridDB without storing it.
    *
-   * The first-run wizard checks a typed key before saving it, or the stored
-   * key with `use_stored`. The running host only reads a saved key after a
-   * restart, so the check goes to SteamGridDB directly with the key given and
-   * answers with the same words the cover search uses.
+   * The Marketplace and first-run wizard can check a proposed key or the stored
+   * key with `use_stored`. The check returns the same status codes as cover search.
    *
    * @api_examples{/api/covers/key/check| POST| {"steamgriddb_api_key":"..."}}
    */
@@ -7593,10 +7006,19 @@ namespace confighttp {
       return id;
     }
 
+    // The same catalog grant follows the search job through the final conditional poster save.
+    std::function<bool()> &cover_apply_access() {
+      static std::function<bool()> access;
+      return access;
+    }
+
     /// The one run this host has at a time.
     artwork_sweep::sweeper_t &cover_sweeper() {
       static artwork_sweep::sweeper_t sweeper {
         [](const artwork_sweep::candidate_t &game) {
+          if (game.access_current && !game.access_current()) {
+            return artwork_sweep::lookup_t{{},false,false,"Artwork source access changed. Review this source again.",true};
+          }
 #ifdef POLARIS_TESTS
           if (const auto &injected = cover_sweep_lookup_override(); injected) {
             return injected(game);
@@ -7663,6 +7085,7 @@ namespace confighttp {
     }
 
     std::optional<std::set<std::string>> selected;
+    std::function<bool()> access;
     try {
       // A bounded explicit scope cannot accidentally turn an empty import into a whole-library run.
       std::array<char, 24577> bytes;
@@ -7671,6 +7094,11 @@ namespace confighttp {
       if (size > 24576) throw std::runtime_error("Cover search request is too large");
       const auto body = nlohmann::json::parse(bytes.data(), bytes.data() + size);
       if (!body.is_object()) throw std::runtime_error("Invalid cover search request");
+      if (body.contains("artwork_access")) {
+        const auto binding=body.at("artwork_access");
+        access=[binding]{return library_catalog::art_import::batch::sweep_access_current(*library_catalog::host()->snapshot(),binding);};
+        if (!access()) { bad_request(response,request,"Artwork source access changed. Refresh sources before searching."); return; }
+      }
       if (body.contains("uuids")) {
         const auto &uuids = body["uuids"];
         if (!uuids.is_array() || uuids.size() > artwork_sweep::maximum_games_per_run) {
@@ -7694,7 +7122,6 @@ namespace confighttp {
     try {
       std::scoped_lock apps_lock(apps_file_mutex());
       hydrated = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
-      hydrate_lutris_app_images(hydrated);
     } catch (const std::exception &e) {
       bad_request(response, request, e.what());
       return;
@@ -7704,6 +7131,7 @@ namespace confighttp {
     if (selected) {
       std::erase_if(games, [&](const auto &game) { return !selected->contains(game.uuid); });
     }
+    if (access) for (auto &game:games) game.access_current=access;
     const auto waiting = games.size();
     const auto run_id = crypto::rand_alphabet(32, "0123456789abcdef");
     switch (cover_sweeper().start(std::move(games), run_id)) {
@@ -7721,6 +7149,7 @@ namespace confighttp {
         return;
       case artwork_sweep::start_e::started:
         cover_apply_run() = run_id;
+        cover_apply_access()=std::move(access);
         break;
     }
     BOOST_LOG(info) << "Looking up covers for "sv << waiting << " game"sv << (waiting == 1 ? "" : "s")
@@ -7786,6 +7215,13 @@ namespace confighttp {
       ss << request->content.rdbuf();
       const auto body = nlohmann::json::parse(ss.str());
       uuid = body.value("uuid", std::string {});
+      if (body.contains("run_id")) {
+        const auto run=body.value("run_id",std::string{});
+        std::scoped_lock lock(cover_apply_mutex());
+        if (run.empty() || cover_apply_run()!=run || (cover_apply_access() && !cover_apply_access()())) {
+          bad_request(response,request,"The cover search or access changed. Review again."); return;
+        }
+      }
       // The same identity Nova sends for its alternatives, checked by the same parser.
       nlohmann::json identity {
         {"provider", "steamgriddb"},
@@ -7894,7 +7330,7 @@ namespace confighttp {
     bool cover_proposal_matches(const std::string &run_id, const std::string &uuid,
                                 const std::string &name, const std::string &provider_game_id) {
       const auto job = cover_sweeper().job();
-      if (run_id.empty() || cover_apply_run() != run_id || job.id != run_id) return false;
+      if (run_id.empty() || cover_apply_run() != run_id || job.id != run_id || (cover_apply_access() && !cover_apply_access()())) return false;
       return std::any_of(job.proposals.begin(), job.proposals.end(), [&](const auto &proposal) {
         return proposal.uuid == uuid && proposal.name == name &&
                proposal.outcome == artwork_sweep::outcome_e::proposed && proposal.match &&
@@ -7992,7 +7428,6 @@ namespace confighttp {
               }
               auto entry = std::find_if(apps.begin(), apps.end(), is_target);
               auto hydrated = tree;
-              hydrate_lutris_app_images(hydrated);
               const auto &images = hydrated["apps"];
               const auto image = std::find_if(images.begin(), images.end(), is_target);
               // Even a presently unreadable explicit image is a player's choice. Automatic import
@@ -10880,7 +10315,8 @@ namespace confighttp {
                               const std::string &device_id,
                               bool primary,
                               std::optional<int> width = std::nullopt,
-                              std::optional<int> height = std::nullopt) {
+                              std::optional<int> height = std::nullopt,
+                              std::optional<double> refresh_hz = std::nullopt) -> nlohmann::json & {
           nlohmann::json display;
           display["name"] = name;
           display["friendly_name"] = friendly_name;
@@ -10897,13 +10333,17 @@ namespace confighttp {
           }
 
           display["primary"] = primary;
-          if (width) {
+          if (width && *width > 0) {
             display["width"] = *width;
           }
-          if (height) {
+          if (height && *height > 0) {
             display["height"] = *height;
           }
-          displays.push_back(display);
+          if (refresh_hz && std::isfinite(*refresh_hz) && *refresh_hz > 0) {
+            display["refresh_hz"] = *refresh_hz;
+          }
+          displays.push_back(std::move(display));
+          return displays.back();
         };
 
         std::vector<std::unique_ptr<wl::monitor_t>> wayland_monitors;
@@ -10911,20 +10351,24 @@ namespace confighttp {
           wayland_monitors = wl::monitors(private_socket.c_str());
         }
 
+        const bool private_inventory = !wayland_monitors.empty();
         if (wayland_monitors.empty() && has_wayland_display) {
           wayland_monitors = wl::monitors();
         }
 
         for (std::size_t index = 0; index < wayland_monitors.size(); ++index) {
           const auto &monitor = wayland_monitors[index];
-          push_display(
+          auto &row = push_display(
             monitor->name,
             monitor->description,
             monitor->name,
             index == 0,
             static_cast<int>(monitor->viewport.width),
-            static_cast<int>(monitor->viewport.height)
+            static_cast<int>(monitor->viewport.height),
+            monitor->current_refresh_millihz / 1000.0
           );
+          if (private_inventory) row["private_display"] = true;
+          if (monitor->layout.mode_width <= 0 || monitor->layout.mode_height <= 0) row["logical_size"] = true;
         }
 
         // Fallback to Polaris's configured display device registry.
@@ -10935,47 +10379,23 @@ namespace confighttp {
               device.m_display_name,
               device.m_friendly_name,
               device.m_device_id,
-              device.m_info ? device.m_info->m_primary : false
+              device.m_info && device.m_info->m_primary,
+              device.m_info ? std::optional<int> {static_cast<int>(device.m_info->m_resolution.m_width)} : std::nullopt,
+              device.m_info ? std::optional<int> {static_cast<int>(device.m_info->m_resolution.m_height)} : std::nullopt,
+              device.m_info ? display_device::refresh_rate_hz(device.m_info->m_refresh_rate) : std::nullopt
             );
           }
         }
 
         // Final fallback to xrandr when richer telemetry is unavailable.
         if (displays.empty()) {
-          FILE *xpipe = popen("xrandr --query 2>/dev/null | grep ' connected'", "r");
-          if (xpipe) {
-            char buf[512];
-            while (fgets(buf, sizeof(buf), xpipe)) {
-              std::string line(buf);
-              if (!line.empty() && line.back() == '\n') line.pop_back();
-              // Format: "DP-3 connected primary 7680x2160+0+0 ..."
-              std::istringstream iss(line);
-              std::string name, status;
-              iss >> name >> status;
-              bool primary = false;
-              std::optional<int> width;
-              std::optional<int> height;
-
-              // Check for "primary" keyword and resolution
-              std::string token;
-              while (iss >> token) {
-                if (token == "primary") {
-                  primary = true;
-                } else if (token.find('x') != std::string::npos && token.find('+') != std::string::npos) {
-                  // Resolution like "7680x2160+0+0"
-                  auto xpos = token.find('x');
-                  auto plus = token.find('+');
-                  if (xpos != std::string::npos && plus != std::string::npos) {
-                    try {
-                      width = std::stoi(token.substr(0, xpos));
-                      height = std::stoi(token.substr(xpos + 1, plus - xpos - 1));
-                    } catch (...) {}
-                  }
-                }
-              }
-              push_display(name, "", name, primary, width, height);
+          const auto result = platf::run_process_argv_capture(
+            {"xrandr", "--query"}, std::chrono::seconds {2}, 256 * 1024
+          );
+          if (result.exit_status == 0 && !result.truncated) {
+            for (const auto &row : display_inventory::xrandr_outputs(result.output)) {
+              push_display(row.name, "", row.name, row.primary, row.width, row.height, row.refresh_hz);
             }
-            pclose(xpipe);
           }
         }
         inventory_cache.displays = displays;
@@ -11302,6 +10722,33 @@ namespace confighttp {
     });
   }
 
+  static void register_game_source_routes(https_server_t &server, cover_lookup::workers_t &cover_lookups, const catalog_homes_t &homes) {
+    const auto catalog_handler = [&server, &cover_lookups, homes](resp_https_t response, req_https_t request) {
+      libraryCatalog(response, request, cover_lookups, cover_post_for(server), homes);
+    };
+    server.resource["^/api/library/catalog$"]["GET"] = catalog_handler;
+    server.resource["^/api/library/catalog$"]["POST"] = withCsrf(catalog_handler);
+    server.resource["^/api/games/scan$"]["GET"] = [homes](resp_https_t response, req_https_t request) {
+      scanGames(response, request, homes);
+    };
+    server.resource["^/api/games/import$"]["POST"] = withCsrf([homes](resp_https_t response, req_https_t request) {
+      importGames(response, request, homes);
+    });
+    server.resource["^/api/epic/setup$"]["GET"] = epicSetup;
+    server.resource["^/api/epic/session$"]["GET"] = epicSession;
+    server.resource["^/api/epic/session$"]["POST"] = withCsrf(epicSession);
+    server.resource["^/api/apps/([^/]+)/epic-provider$"]["POST"] = withCsrf(setEpicProvider);
+    server.resource["^/api/library/sources$"]["GET"] = getLibrarySources;
+    server.resource["^/api/library/sources$"]["POST"] = withCsrf(addLibrarySource);
+    server.resource["^/api/library/sources/([^/]+)$"]["DELETE"] = withCsrf(deleteLibrarySource);
+    const auto runtime = [homes](resp_https_t response, req_https_t request) {
+      emulator_runtime_request(std::move(response), std::move(request), homes());
+    };
+    server.resource["^/api/library/emulators$"]["GET"] = runtime;
+    server.resource["^/api/library/emulators/install$"]["POST"] = withCsrf(runtime);
+    server.resource["^/api/library/emulators/cancel$"]["POST"] = withCsrf(runtime);
+  }
+
   /// `collector` must outlive `server` and be stopped once the server has stopped.
   void register_apps_stats_routes(https_server_t &server, tailscale_connection::status_collector_t &collector) {
     server.resource["^/api/apps$"]["GET"] = getApps;
@@ -11364,11 +10811,25 @@ namespace confighttp {
     server.config.port = 0;
     cover_lookup::workers_t fills; // Drained before the server is destroyed.
     server.default_resource["GET"] = not_found;
+    server.resource["^/api/apps$"]["GET"] = getApps;
     registerLibraryArtwork(server, fills);
     server.start([&](unsigned short port) {
       ready(port, [&]() { fills.stop_accepting(); server.stop(); });
     });
     fills.shutdown();
+  }
+
+  void run_library_source_routes_for_tests(
+    const std::string &cert, const std::string &key, const std::filesystem::path &home,
+    const std::function<void(unsigned short, std::function<void()>)> &ready
+  ) {
+    https_server_t server {cert, key};
+    server.config.address = "127.0.0.1";
+    server.config.port = 0;
+    cover_lookup::workers_t workers;
+    register_game_source_routes(server, workers, [home] { return std::vector<std::filesystem::path> {home}; });
+    server.start([&](unsigned short port) { ready(port, [&]() { server.stop(); }); });
+    workers.shutdown();
   }
 
   void run_console_app_routes_for_tests(
@@ -11415,7 +10876,13 @@ namespace confighttp {
     auto port_https = net::map_port(PORT_HTTPS);
     auto address_family = net::af_from_enum_string(config::sunshine.address_family);
     cover_lookup::workers_t cover_lookups;
-    cover_lookup::workers_t library_artwork_fills; // Background Steam fills; never a cover lookup's slot.
+    cover_lookup::workers_t library_artwork_fills;
+    std::atomic_bool stop_artwork {false};
+    auto stop_fills = util::fail_guard([&] {
+      stop_artwork = true;
+      library_catalog::autofill::notify();
+      library_artwork_fills.shutdown();
+    });
     https_server_t server { config::nvhttp.cert, config::nvhttp.pkey };
     recording_save_workers_t recording_saves; // Owns deferred responses while server lives.
     // Declared after the server so it is destroyed first; stopped explicitly below as well.
@@ -11612,19 +11079,12 @@ namespace confighttp {
     server.resource["^/polaris/v1/session/timing/runs/([^/]+)$"]["GET"] = getBenchmarkRun;
     server.resource["^/polaris/v1/session/timing/runs/([^/]+)$"]["DELETE"] = deleteBenchmarkRun;
     server.resource["^/api/apps/close$"]["POST"] = withCsrf(closeApp);
+    server.resource["^/api/apps/([^/]+)/play-history$"]["GET"] = gamePlayHistory;
+    server.resource["^/api/apps/([^/]+)/play-history/clear$"]["POST"] = withCsrf(gamePlayHistory);
     server.resource["^/api/apps/artwork/remove$"]["POST"] = withCsrf(removeAppArtwork);
     server.resource["^/api/apps/artwork/find$"]["POST"] = withCsrf(findAppArtwork);
     registerLibraryArtwork(server, library_artwork_fills);
-    server.resource["^/api/games/scan$"]["GET"] = scanGames;
-    server.resource["^/api/games/import$"]["POST"] = withCsrf(importGames);
-    server.resource["^/api/epic/setup$"]["GET"] = epicSetup;
-    server.resource["^/api/epic/session$"]["GET"] = epicSession;
-    server.resource["^/api/epic/session$"]["POST"] = withCsrf(epicSession);
-    server.resource["^/api/apps/([^/]+)/epic-provider$"]["POST"] = withCsrf(setEpicProvider);
-    server.resource["^/api/library/sources$"]["GET"] = getLibrarySources;
-    server.resource["^/api/library/sources$"]["POST"] = withCsrf(addLibrarySource);
-    server.resource["^/api/library/sources/([^/]+)$"]["DELETE"] = withCsrf(deleteLibrarySource);
-    server.resource["^/api/library/emulators/install$"]["POST"] = withCsrf(installEmulator);
+    register_game_source_routes(server, cover_lookups, [] { return game_library::library_home_roots(); });
     server.resource["^/polaris/v1/diagnostics/logs/tail$"]["GET"] = getLogTail;
     server.resource["^/polaris/v1/diagnostics/logs/previous$"]["GET"] = getPreviousLogs;
     server.resource["^/polaris/v1/diagnostics/kernel-gpu$"]["GET"] = getKernelGpuMessages;
@@ -11776,11 +11236,22 @@ namespace confighttp {
         return;
       }
     };
+    library_artwork_fills.submit([&] {
+      library_catalog::autofill::run(stop_artwork,apps_file_mutex(),catalog_provider_configured,[] {
+#ifdef POLARIS_CATALOG_SGDB_FIXTURE
+        return library_catalog::offline_artwork::transport();
+#else
+        return nvhttp::artwork_transport(config::steamgriddb_api_key());
+#endif
+      });
+    });
     std::thread tcp { accept_and_run, &server };
 
     // Wait for any event
     shutdown_event->view();
 
+    stop_artwork = true;
+    library_catalog::autofill::notify();
     cover_lookups.stop_accepting();
     library_artwork_fills.stop_accepting();
     recording_saves.stop_accepting();

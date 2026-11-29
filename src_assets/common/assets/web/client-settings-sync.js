@@ -201,7 +201,7 @@ export function labelForStreamDisplayMode(mode) {
   if (mode === 'headless_stream') return 'Private Stream'
   if (mode === 'host_virtual_display') return 'Host Virtual Display'
   if (mode === 'desktop_takeover') return 'Desktop Takeover'
-  if (mode === 'windowed_stream') return 'Private Stream (GPU-native)'
+  if (mode === 'windowed_stream') return 'Private Stream (GPU-Native)'
   if (mode === 'desktop_display') return 'Mirror Desktop'
   if (mode === 'gamescope_stream') return 'Gamescope Stream'
   if (mode === 'headless_dongle') return 'Headless Dongle'
@@ -209,7 +209,7 @@ export function labelForStreamDisplayMode(mode) {
 }
 
 export function resolveStreamDisplayRuntimeNotice(sync = {}, selectedMode = '') {
-  const selectedLabel = labelForStreamDisplayMode(selectedMode) || sync.desiredModeLabel || 'Stream display mode'
+  const selectedLabel = labelForStreamDisplayMode(selectedMode) || sync.desiredModeLabel || 'Stream Display Mode'
   const desiredLabel = sync.desiredModeLabel || labelForStreamDisplayMode(sync.desiredMode) || selectedLabel
   const effectiveLabel = sync.effectiveModeLabel || labelForStreamDisplayMode(sync.effectiveMode) || desiredLabel
   const modesDiffer = sync.desiredMode && sync.effectiveMode ? sync.desiredMode !== sync.effectiveMode : sync.relaunchRequired

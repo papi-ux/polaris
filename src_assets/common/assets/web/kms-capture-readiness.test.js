@@ -90,20 +90,20 @@ describe('KMS capture readiness wording', () => {
     expect(view.capability).toBe('Started without capabilities, for the portal and KWin')
     expect(view.detail).not.toMatch(/reinstall|without CAP_SYS_ADMIN|Action needed/i)
     expect(readout(view)).toEqual({
-      'Capture setting': 'Portal',
-      'Stream mode': 'Mirror Desktop, through Portal',
-      'Last stream': 'Portal (KWin output), for Pixel 10 Pro',
+      'Capture Setting': 'Portal',
+      'Stream Mode': 'Mirror Desktop, through Portal',
+      'Last Stream': 'Portal (KWin Output), for Pixel 10 Pro',
     })
 
     // kwin is the portal under another name, and the setting keeps the name it was given.
-    expect(readout(describe_({ ...portalHost, capture_setting: 'kwin' }))['Capture setting']).toBe('KWin (portal)')
+    expect(readout(describe_({ ...portalHost, capture_setting: 'kwin' }))['Capture Setting']).toBe('KWin (Portal)')
   })
 
   it('says Autodetect passes over KMS in a mode that starts Polaris without capabilities', () => {
     const view = describe_({ ...portalHost, capture: '', capture_setting: '', route: '' })
     expect(view.detail).toContain('Capture is on Autodetect, which passes over KMS in Mirror Desktop, so KMS is not used and needs nothing.')
     expect(view.detail).toContain('Nothing is broken.')
-    expect(readout(view)['Capture setting']).toBe('Autodetect')
+    expect(readout(view)['Capture Setting']).toBe('Autodetect')
   })
 
   it('tells a host without the package how to switch, without a warning', () => {
@@ -126,7 +126,7 @@ describe('KMS capture readiness wording', () => {
     expect(view.detail).not.toContain('gave up CAP_SYS_ADMIN')
     expect(view.capability).toBe('No CAP_SYS_ADMIN')
     expect(view.binary).toBe('/usr/bin/polaris-1.4.13')
-    expect(readout(view)['Last stream']).toBe('None since Polaris started')
+    expect(readout(view)['Last Stream']).toBe('None since Polaris started')
   })
 
   it('tells the truth about what choosing a stream mode in Settings does to capture', () => {
@@ -225,7 +225,7 @@ describe('KMS capture readiness wording', () => {
       'Capture is set to wlroots, which found nothing to capture in Mirror Desktop, so the automatic search stands in for it. ' +
       'The search tries NvFBC and wlroots before KMS. Polaris holds CAP_SYS_ADMIN, so KMS works whenever the search reaches it.',
     )
-    expect(readout(searching)['Capture setting']).toBe('wlroots')
+    expect(readout(searching)['Capture Setting']).toBe('wlroots')
 
     const portalFoundNothing = describe_({ ...portalHost, route: '' })
     expect(portalFoundNothing.detail).toContain(
@@ -271,7 +271,7 @@ describe('KMS capture readiness wording', () => {
 
   it('says a stream runs rather than none since Polaris started', () => {
     const idle = { ...kmsHost, observed: null }
-    expect(readout(describe_({ ...idle, streams_running: 0 }))['Last stream']).toBe('None since Polaris started')
+    expect(readout(describe_({ ...idle, streams_running: 0 }))['Last Stream']).toBe('None since Polaris started')
     expect(readout(describe_({ ...idle, streams_running: 1 }))['Streaming now']).toBe('Capture not open yet')
     expect(readout(describe_({ ...idle, streams_running: 2 }))['Streaming now']).toBe('2 clients at once')
     expect(readout(describe_({ ...kmsHost, streams_running: 1 }))['Streaming now']).toBe('KMS, for Steam Deck')

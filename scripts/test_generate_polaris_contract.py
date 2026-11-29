@@ -144,12 +144,12 @@ class ContractGeneratorTests(unittest.TestCase):
         raw = (ROOT / generator.SCHEMA).read_bytes()
         schema = generator.load_schema(raw)
         self.assertEqual(len(schema['objects']), 48)
-        self.assertEqual(sum(len(o['fields']) for o in schema['objects'].values()), 475)
+        self.assertEqual(sum(len(o['fields']) for o in schema['objects'].values()), 477)
         migrated = {name for name, obj in schema['objects'].items() if obj.get('generated')}
         self.assertEqual(migrated, set(schema['objects']))
         outputs = generator.render(schema, raw, Path(generator.__file__).read_bytes())
         definitions = generator.generated_values(outputs[generator.CPP].decode())
-        self.assertEqual(len(definitions), 438)
+        self.assertEqual(len(definitions), 440)
         generator.audit_emitters(ROOT, schema, definitions)
         self.assertNotIn(b'::space_launch_mode {', outputs[generator.CPP])
         self.assertNotIn(b'LIVE_TUNING', outputs[generator.JS])
@@ -175,6 +175,22 @@ class ContractGeneratorTests(unittest.TestCase):
             self.assertIn('SPACES_CAPACITY.CONCURRENT_ACTIVE', source)
             self.assertIn('SPACES_CAPACITY.CONCURRENT_LIMIT', source)
             self.assertNotIn('.capacity.concurrent_', source)
+
+    def test_game_time_and_catalog_metadata_match_their_reader_contracts(self):
+        schema = generator.load_schema((ROOT / generator.SCHEMA).read_bytes())
+        game = schema['objects']['game']
+        self.assertIn('play_time', game['optional'])
+        self.assertNotIn('play_time', schema['known_drift']['nova_reads_polaris_never_sends']['game'])
+        self.assertIn('catalog_metadata', game['optional'])
+        self.assertEqual(game['types']['catalog_metadata'], 'object')
+        self.assertIn('catalog_metadata', game['informational_ok'])
+        reads = {}
+        for kind, reader in generator.consumers(game):
+            reads.setdefault(kind, set()).update(reader['reads'])
+        for kind in ('nova_android', 'nova_shared', 'nova_deck'):
+            with self.subTest(reader=kind):
+                self.assertIn('play_time', reads[kind])
+                self.assertNotIn('catalog_metadata', reads[kind])
 
     def test_names_from_reuses_only_shared_fields_and_keeps_extra_names(self):
         self.schema['objects']['borrower'] = {

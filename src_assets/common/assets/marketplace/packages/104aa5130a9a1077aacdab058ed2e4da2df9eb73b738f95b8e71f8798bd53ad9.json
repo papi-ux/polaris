@@ -1,0 +1,10 @@
+{
+  "api": 8,
+  "version": "1.0.0",
+  "publisher": "Polaris",
+  "id": "mangohud",
+  "name": "MangoHud",
+  "kind": "tool",
+  "tool": "per-game-mangohud",
+  "permissions": ["configure-selected-game-overlay"]
+}

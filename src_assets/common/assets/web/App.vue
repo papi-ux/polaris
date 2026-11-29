@@ -4,7 +4,7 @@
        font size, so enlarged text counts as well as narrow screens) it is a phone shell with a
        drawer; at or above it the sidebar stays beside the page. dvh follows mobile browser bars. -->
   <div v-if="showNav" class="@container relative z-[1] flex h-dvh bg-background text-foreground">
-    <a href="#polaris-main" class="skip-link">Skip to main content</a>
+    <a href="#polaris-main" class="skip-link">Skip to Main Content</a>
     <!-- Mobile overlay -->
     <div v-if="sidebarOpen" data-sidebar-overlay class="fixed inset-0 bg-void/70 backdrop-blur-sm z-30 @3xl:hidden transition-opacity" @click="sidebarOpen = false"></div>
 
@@ -20,8 +20,8 @@
     >
       <div class="border-b border-storm/20 px-4 py-4">
         <h1 class="flex items-center gap-2 text-xl font-bold text-ice leading-none mt-1" :class="{ 'justify-center': sidebarCollapsed }">
-          <img src="/images/polaris-wordmark.svg?v=20260726" class="h-7 w-auto shrink-0 align-middle" alt="Polaris">
-          <div v-if="!sidebarCollapsed" class="sr-only">Polaris</div>
+          <span v-if="sidebarCollapsed" class="polaris-mascot w-7 shrink-0" role="img" aria-label="Polaris"></span>
+          <PolarisWordmark v-else class="h-7 w-auto max-w-full" />
         </h1>
       </div>
       <!-- The whole sidebar scrolls as one column, so its footer controls stay reachable on short
@@ -109,7 +109,7 @@
           class="focus-ring flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-storm transition-[background-color,color] duration-200 hover:bg-twilight/50 hover:text-silver"
           :class="{ 'flex-wrap': sidebarCollapsed }"
           :title="paletteShortcut"
-          :aria-label="`Open command palette (${paletteShortcut})`"
+          :aria-label="`Open Command Palette (${paletteShortcut})`"
           @click="commandPaletteOpen = true"
         >
           <svg class="h-4 w-4 shrink-0 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m21 21-4.35-4.35M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15Z"/></svg>
@@ -130,8 +130,8 @@
           type="button"
           class="focus-ring inline-flex items-center justify-center rounded-lg p-2 text-storm transition-[background-color,color] duration-200 hover:bg-twilight/50 hover:text-silver"
           @click="toggleCollapse"
-          :title="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
-          :aria-label="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+          :title="sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'"
+          :aria-label="sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'"
         >
           <svg class="w-4 h-4 transition-transform" :class="{ 'rotate-180': sidebarCollapsed }" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7"/></svg>
         </button>
@@ -145,11 +145,11 @@
       <!-- One compact row: a 44px menu target, the wordmark and the page name. The drawer
            already groups pages by section, so the header does not repeat it. -->
       <div data-mobile-header class="flex min-h-14 items-center gap-2 border-b border-storm/20 px-2 py-1.5 @3xl:hidden">
-        <button ref="menuButton" type="button" aria-label="Toggle navigation" aria-controls="polaris-sidebar" :aria-expanded="sidebarOpen" @click="toggleSidebar" class="focus-ring inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-silver transition-colors duration-200 hover:bg-twilight/50 hover:text-ice">
+        <button ref="menuButton" type="button" aria-label="Toggle Navigation" aria-controls="polaris-sidebar" :aria-expanded="sidebarOpen" @click="toggleSidebar" class="focus-ring inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-silver transition-colors duration-200 hover:bg-twilight/50 hover:text-ice">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
         </button>
         <h1 class="flex min-w-0 max-w-[160px] items-center text-lg font-bold leading-none text-ice">
-          <img src="/images/polaris-wordmark.svg?v=20260726" class="h-6 w-auto max-w-full object-contain align-middle" alt="Polaris">
+          <PolarisWordmark class="h-6 w-auto max-w-full" />
         </h1>
         <span aria-hidden="true" class="text-storm/60">/</span>
         <span data-mobile-page-label class="min-w-0 truncate text-sm font-medium text-silver">{{ currentPageLabel }}</span>
@@ -157,9 +157,12 @@
 
       <div class="relative z-[1] mx-auto max-w-[1360px] px-5 py-5 @3xl:px-6 @3xl:py-6">
         <SettingsUnreadableBanner v-if="settingsBannerVisible" />
-        <div :key="pageKey" class="page-enter">
-          <router-view :key="$route.path" />
-        </div>
+        <!-- One page at a time, keyed by its path: a query or hash change keeps the page and its state. -->
+        <router-view v-slot="{ Component, route: shown }">
+          <div :key="routeMotionKey(shown)" class="route-stage" :data-route-direction="routeDirection" data-route-stage>
+            <component :is="Component" />
+          </div>
+        </router-view>
       </div>
     </main>
     <CommandPalette v-if="commandPaletteActivated" v-model="commandPaletteOpen" />
@@ -167,7 +170,11 @@
     <Toast />
   </div>
   <div v-else>
-    <router-view />
+    <router-view v-slot="{ Component, route: shown }">
+      <div :key="routeMotionKey(shown)" class="route-stage" :data-route-direction="routeDirection" data-route-stage>
+        <component :is="Component" />
+      </div>
+    </router-view>
     <Toast />
   </div>
 </template>
@@ -178,6 +185,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Toast from './components/Toast.vue'
 import SpaceParticles from './components/SpaceParticles.vue'
+import PolarisWordmark from './components/PolarisWordmark.vue'
 import SettingsUnreadableBanner from './components/SettingsUnreadableBanner.vue'
 import ThemeToggle from './ThemeToggle.vue'
 import { initTheme } from './theme.js'
@@ -188,6 +196,7 @@ import { settingsUnreadable, showsSettingsBanner } from './settings-unreadable.j
 import { createNavSections, getNavItemByPath } from './nav-metadata.js'
 import { buildUpdateCenterState, isPrereleaseOptIn, updateStatusLightClass } from './update-center.js'
 import { versionPressCounter } from './secret-code.js'
+import { routeDirection, routeMotionKey } from './route-motion.js'
 
 const CommandPalette = defineAsyncComponent(() => import('./CommandPalette.vue'))
 const SecretCodePanel = defineAsyncComponent(() => import('./components/SecretCodePanel.vue'))
@@ -250,7 +259,7 @@ const sidebarUpdateDetail = computed(() => {
   if (sidebarUpdateError.value) return sidebarUpdateError.value
   if (sidebarUpdateState.value.status === 'update_available') return 'Open System to copy or download'
   if (sidebarUpdateState.value.latestVersion) return `Latest ${sidebarUpdateState.value.latestVersion}`
-  return 'System update details'
+  return 'System Update Details'
 })
 const sidebarUpdateTitle = computed(() => `Update Center: ${sidebarUpdateLabel.value}. ${sidebarUpdateDetail.value}`)
 const sidebarUpdateStatusLightClass = computed(() => updateStatusLightClass(sidebarUpdateState.value.statusTone))
@@ -328,7 +337,7 @@ watch(showNav, (visible) => {
 })
 
 const signingOut = ref(false)
-const signOutLabel = computed(() => (i18nReady ? t('navbar.sign_out') : 'Sign out'))
+const signOutLabel = computed(() => (i18nReady ? t('navbar.sign_out') : 'Sign Out'))
 const signOutPendingLabel = computed(() => (i18nReady ? t('navbar.sign_out_pending') : 'Signing out…'))
 
 // Ends the web session through the host. The auth guard treats the next
@@ -395,9 +404,7 @@ function handleKeydown(e) {
 
 }
 
-// Page enter animation on route change
-const pageKey = ref(0)
-watch(() => route.path, () => { pageKey.value++ })
+// A new page closes the phone drawer. Its entrance, scroll and focus are route-motion.js's.
 watch(() => route.path, () => { sidebarOpen.value = false })
 
 onMounted(() => {

@@ -1,4 +1,4 @@
-#include "../tests_common.h"
+#include <gtest/gtest.h>
 #include "../tests_paths.h"
 
 #include <src/game_library_scanner.h>
@@ -164,6 +164,21 @@ TEST(GameLibraryScannerTests, IncludesAccountHomeWhenRuntimeHomeIsProfile) {
   EXPECT_EQ(roots[0], std::filesystem::path("/tmp/agent-profile-home"));
   EXPECT_EQ(roots[1], std::filesystem::path("/tmp/account-home"));
 }
+
+#ifdef __linux__
+TEST(GameLibraryScannerTests, SharesOnePhysicalRootOnAtomicDesktops) {
+  using roots_t = std::vector<std::filesystem::path>;
+  const auto logical = (std::filesystem::path("/home") / "player").string();
+  const auto physical = (std::filesystem::path("/var/home") / "player").string();
+  for (const auto *target : {"var/home", "/var/home"}) {
+    EXPECT_EQ(game_library::library_home_roots(logical, physical, target), (roots_t {physical}));
+    EXPECT_EQ(game_library::library_home_roots("/tmp/profile", logical, target), (roots_t {"/tmp/profile", physical}));
+    EXPECT_EQ(game_library::library_home_roots("/homebrew/player", "", target), (roots_t {"/homebrew/player"}));
+  }
+  EXPECT_EQ(game_library::library_home_roots(logical, logical, {}), (roots_t {logical}));
+  EXPECT_EQ(game_library::library_home_roots(logical, logical, "/srv/homes"), (roots_t {logical}));
+}
+#endif
 
 namespace {
   // Trimmed from a real localconfig.vdf: the apps block sits five levels down, and the
@@ -1337,7 +1352,7 @@ TEST(SteamLaunchOptions, AV41KeyOutsideTheStringTableReportsNothing) {
 }
 
 #ifndef _WIN32
-TEST(SteamLaunchOptions, ReadsThisHostsFileWithoutChangingItAndNoticesWhenSteamDoes) {
+TEST(SteamLaunchOptions, ReadsTheInstalledFileWithoutChangingItAndNoticesWhenSteamDoes) {
   const auto home = test_paths::root() / "steam_launch_options_home";
   std::filesystem::remove_all(home);
   const auto appcache = home / ".local" / "share" / "Steam" / "appcache";
@@ -1347,16 +1362,11 @@ TEST(SteamLaunchOptions, ReadsThisHostsFileWithoutChangingItAndNoticesWhenSteamD
   appinfo_writer_t writer {k_appinfo_v41_magic};
   const auto hades = writer.file(writer.entry(1145360, writer.app({writer.option("a", "windows"), writer.option("b", "windows"), writer.option("c", "windows")})));
   std::ofstream(path, std::ios::binary) << hades;
-  // Ahead of any real Steam under the account's own home, which the lookup also reads.
   const auto newest = std::filesystem::file_time_type::clock::now() + std::chrono::hours(24);
   std::filesystem::last_write_time(path, newest);
 
-  const char *previous = std::getenv("HOME");
-  const std::string saved_home = previous ? previous : "";
-  ASSERT_EQ(setenv("HOME", home.c_str(), 1), 0);
-
-  EXPECT_EQ(game_library::steam_launch_option_counts({"1145360"}).at("1145360"), 3);
-  EXPECT_TRUE(game_library::steam_launch_option_counts({}).empty());
+  EXPECT_EQ(game_library::steam_launch_option_counts({"1145360"}, {home}).at("1145360"), 3);
+  EXPECT_TRUE(game_library::steam_launch_option_counts({}, {home}).empty());
   std::ifstream written(path, std::ios::binary);
   EXPECT_EQ(std::string(std::istreambuf_iterator<char>(written), {}), hades);
   EXPECT_EQ(std::filesystem::last_write_time(path), newest);
@@ -1365,13 +1375,8 @@ TEST(SteamLaunchOptions, ReadsThisHostsFileWithoutChangingItAndNoticesWhenSteamD
   appinfo_writer_t rewriter {k_appinfo_v41_magic};
   std::ofstream(path, std::ios::binary | std::ios::trunc) << rewriter.file(rewriter.entry(1145360, rewriter.app({rewriter.option("a", "windows")})));
   std::filesystem::last_write_time(path, newest + std::chrono::hours(1));
-  EXPECT_EQ(game_library::steam_launch_option_counts({"1145360"}).at("1145360"), 1);
+  EXPECT_EQ(game_library::steam_launch_option_counts({"1145360"}, {home}).at("1145360"), 1);
 
-  if (previous) {
-    setenv("HOME", saved_home.c_str(), 1);
-  } else {
-    unsetenv("HOME");
-  }
   std::filesystem::remove_all(home);
 }
 #endif

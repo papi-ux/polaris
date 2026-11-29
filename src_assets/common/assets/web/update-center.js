@@ -250,7 +250,7 @@ function buildActionMetadata(status, asset, installCommand, releaseUrl, kmsHelpe
     return {
       statusTone: 'update',
       statusLightLabel: 'Update available',
-      primaryActionLabel: releaseUrl ? 'Open release' : 'Update details',
+      primaryActionLabel: releaseUrl ? 'Open Release' : 'Update Details',
       primaryActionKind: releaseUrl ? 'open_release' : 'scroll_to_update_center',
       // There is a difference between finding no package for this host and finding the package but
       // not the DRM/KMS helper it is pinned to, and saying the first when the second is true sends
@@ -285,7 +285,7 @@ function buildActionMetadata(status, asset, installCommand, releaseUrl, kmsHelpe
     return {
       statusTone: 'warning',
       statusLightLabel: 'Update check unavailable',
-      primaryActionLabel: 'Check again',
+      primaryActionLabel: 'Check Again',
       primaryActionKind: 'refresh_update_status',
       primaryActionSummary: 'Release metadata could not be loaded from this browser session.',
     }
@@ -452,7 +452,7 @@ function buildLegacyUpdateCenterState({ currentVersion = '', latestRelease = nul
   }
 
   let status = 'current'
-  let statusLabel = 'Current release'
+  let statusLabel = 'Current Release'
   let summary = 'This host is on the latest public release.'
   if (isReleaseGreater(candidateRelease, currentVersion, true)) {
     status = 'update_available'
@@ -549,20 +549,20 @@ export function buildUpdateCenterState(options = {}) {
       statusTone: restart ? 'restart' : plan.update_needed ? 'update' : 'current',
       statusLightLabel: restart ? state.statusLightLabel : plan.update_needed ? 'Update available' : 'Up to date',
       primaryActionKind: restart ? 'scroll_to_update_center' : 'review_host_update',
-      primaryActionLabel: plan.update_needed && !restart ? 'Review update' : 'Update details',
+      primaryActionLabel: plan.update_needed && !restart ? 'Review Update' : 'Update Details',
       primaryActionSummary: restart ? state.primaryActionSummary : plan.update_needed
         ? 'Review the selected release before asking for approval on this PC.' : 'The selected release is installed.',
       latestVersion: plan.version, releaseUrl: plan.release_url, asset, kmsAsset,
       assetDigest: asset?.digest || '', kmsAssetDigest: kmsAsset?.digest || '',
       kmsHelperMissingFromRelease: false, installCommand: '', canCopyInstallCommand: false, manualInstallOnly: false,
-      packageLabel: 'Fedora 44 RPM release assets',
+      packageLabel: '',
     })
   }
   const journey = options.hostJourney
   if (journey?.hasJob) Object.assign(result, {
     status: journey.needsFinish ? 'restart_required' : journey.active ? 'updating' : journey.finished ? 'current' : 'unavailable',
     statusLabel: journey.title, primaryActionSummary: journey.message,
-    primaryActionLabel: 'Update details', primaryActionKind: 'scroll_to_update_center',
+    primaryActionLabel: 'Update Details', primaryActionKind: 'scroll_to_update_center',
     statusTone: journey.active ? 'update' : journey.needsFinish ? 'restart' : journey.finished ? 'current' : 'warning',
     statusLightLabel: journey.title,
   })
@@ -570,7 +570,7 @@ export function buildUpdateCenterState(options = {}) {
 }
 
 export function selectedReleaseLabel(plan = {}) {
-  return plan.release_kind === 'rc' || /-rc\./.test(plan.version || '') ? 'Release candidate'
+  return plan.release_kind === 'rc' || /-rc\./.test(plan.version || '') ? 'Release Candidate'
     : plan.release_kind === 'beta' || /-beta\./.test(plan.version || '') ? 'Beta' : 'Stable'
 }
 
@@ -616,7 +616,7 @@ export function describeHostUpdate(snapshot = {}, plan = null, local = {}) {
     (installed['polaris-kms']?.state === 'installed' && installed['polaris-kms'].version)))
   const busyReason = snapshot.busy?.reasons?.join(' ') || ''
   const stage = check.stage || job.state || ''
-  let title = plan?.update_needed ? 'Update available' : plan?.route === 'helper' ? 'Up to date' : 'Update this PC'
+  let title = plan?.update_needed ? 'Update available' : plan?.route === 'helper' ? 'Up to date' : 'Update This PC'
   let message = plan?.refusal?.message || (plan?.update_needed
     ? 'Choose Review to check the selected release on this host.' : 'The host checked the selected release.')
   if (local.reviewing && plan?.route === 'helper') {

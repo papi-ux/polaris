@@ -15,9 +15,11 @@
 #include <boost/filesystem/path.hpp>
 #include <boost/process/v1/environment.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 TEST(LinuxProcessArgv, PreservesShellMetacharactersAsLiteralArguments) {
@@ -129,6 +131,73 @@ TEST(LinuxRunCommand, AMissingProgramReportsAnError) {
 
 TEST(GamescopeRuntime, ClosesInheritedDescriptorsBeforeExec) {
   EXPECT_TRUE(stream_runtime::gamescope_runtime_closes_inherited_descriptors_for_tests());
+}
+
+namespace {
+  std::vector<std::string> gamescope_flags(const std::vector<std::string> &argv) {
+    const auto end = std::find(argv.begin(), argv.end(), "--");
+    return {argv.begin(), end};
+  }
+
+  bool has_flag(const std::vector<std::string> &argv, std::string_view flag) {
+    const auto flags = gamescope_flags(argv);
+    return std::find(flags.begin(), flags.end(), flag) != flags.end();
+  }
+}  // namespace
+
+TEST(GamescopeRuntime, SteamIntegrationIsTheOnlyFlagASteamLaunchAdds) {
+  // Issue #800: under --steam, gamescope focuses only windows with a Steam app
+  // ID, so a non-Steam app's window was never shown.
+  stream_runtime::start_params_t steam {};
+  steam.width = 2560;
+  steam.height = 1440;
+  steam.refresh_hz = 120;
+  auto other = steam;
+  other.steam_integration = false;
+
+  const auto with_steam = stream_runtime::gamescope_runtime_argv_for_tests("/usr/bin/gamescope", steam, false);
+  const auto without_steam = stream_runtime::gamescope_runtime_argv_for_tests("/usr/bin/gamescope", other, false);
+
+  EXPECT_TRUE(has_flag(with_steam, "--steam"));
+  EXPECT_FALSE(has_flag(without_steam, "--steam"));
+
+  auto expected = with_steam;
+  expected.erase(std::find(expected.begin(), expected.end(), "--steam"));
+  EXPECT_EQ(without_steam, expected);
+  EXPECT_EQ(
+    without_steam,
+    (std::vector<std::string> {
+      "/usr/bin/gamescope", "--backend", "headless", "--expose-wayland", "--xwayland-count", "2",
+      "-W", "2560", "-H", "1440", "-r", "120", "-w", "2560", "-h", "1440", "--", "sleep", "infinity",
+    })
+  );
+}
+
+TEST(GamescopeRuntime, ArgvKeepsHdrAndTheGameCommandWithoutSteamIntegration) {
+  stream_runtime::start_params_t params {};
+  params.width = 100;
+  params.height = 100;
+  params.refresh_hz = 10;
+  params.steam_integration = false;
+  params.game_cmd = "ffplay -fs 'chart; not a flag --steam'";
+
+  const auto argv = stream_runtime::gamescope_runtime_argv_for_tests("/opt/gamescope", params, true);
+
+  EXPECT_FALSE(has_flag(argv, "--steam"));
+  EXPECT_TRUE(has_flag(argv, "--hdr-enabled"));
+  EXPECT_EQ(
+    argv,
+    (std::vector<std::string> {
+      "/opt/gamescope", "--backend", "headless", "--expose-wayland", "--xwayland-count", "2",
+      "-W", "640", "-H", "480", "-r", "30", "-w", "640", "-h", "480", "--hdr-enabled",
+      "--", "bash", "-lc", "ffplay -fs 'chart; not a flag --steam'",
+    })
+  ) << "sizes below the floor are raised as before, and the command stays one argument";
+}
+
+TEST(GamescopeRuntime, StartParametersDefaultToSteamIntegration) {
+  EXPECT_TRUE(stream_runtime::start_params_t {}.steam_integration)
+    << "callers that do not choose keep the --steam runtime they always had";
 }
 
 TEST(LinuxProcessArgv, AlreadyCancelledCommandsDoNotLaunch) {

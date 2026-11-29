@@ -2,6 +2,11 @@
 
 add_compile_definitions(POLARIS_PLATFORM="linux")
 
+# The headless legacy-poster renderer uses the existing desktop text stack without a display.
+pkg_check_modules(MOONLIGHT_TEXT REQUIRED IMPORTED_TARGET pangocairo>=1.50 pangoft2>=1.50 fontconfig)
+list(APPEND PLATFORM_LIBRARIES PkgConfig::MOONLIGHT_TEXT)
+list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/moonlight_poster.cpp")
+
 # Bind the installed policy and recovery checks to the exact compiled bytes.
 set(POLARIS_STEAM_SECCOMP_SOURCE "${CMAKE_SOURCE_DIR}/containers/multiseat/seccomp/steam.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${POLARIS_STEAM_SECCOMP_SOURCE}")
@@ -655,6 +660,7 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/labwc_startup_diagnostics.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_session_helper.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_session_helper.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_build.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/game_mode_host.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/game_mode_host.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/game_mode_repaint.h"

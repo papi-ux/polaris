@@ -87,8 +87,8 @@ const props = defineProps({
   // Keeps the confirm button off until the slot's own condition is met.
   confirmDisabled: { type: Boolean, default: false },
   error: { type: String, default: '' },
-  eyebrow: { type: String, default: 'Confirm action' },
-  impactLabel: { type: String, default: 'Host impact' },
+  eyebrow: { type: String, default: 'Confirm Action' },
+  impactLabel: { type: String, default: 'Host Impact' },
 })
 
 const emit = defineEmits(['update:modelValue', 'confirm', 'cancel'])

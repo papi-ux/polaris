@@ -78,7 +78,7 @@ describe('Steam profile creation', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('was created')
     expect(wrapper.get('input').element.disabled).toBe(true)
-    expect(button('Retry creation')).toBeDefined()
+    expect(button('Retry Creation')).toBeDefined()
     refresh.mockImplementation(async () => {
       await wrapper.setProps({ profiles: [source, created] })
       return true
@@ -105,9 +105,9 @@ describe('Steam profile creation', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('still creating')
     expect(wrapper.text()).not.toContain('was created')
-    expect(button('Retry creation').element.disabled).toBe(true)
-    expect(button('Check creation status').element.disabled).toBe(false)
-    await button('Check creation status').trigger('click')
+    expect(button('Retry Creation').element.disabled).toBe(true)
+    expect(button('Check Creation Status').element.disabled).toBe(false)
+    await button('Check Creation Status').trigger('click')
     await flushPromises()
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('Player 2 was created')
@@ -124,7 +124,7 @@ describe('Steam profile creation', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('was created')
     expect(wrapper.get('[role=alert]').text()).toContain('Catalog requires review')
-    expect(button('Retry creation').element.disabled).toBe(true)
+    expect(button('Retry Creation').element.disabled).toBe(true)
   })
 
   it('offers the launchers this PC already runs a Space for, and sends the chosen one', async () => {
@@ -172,7 +172,7 @@ describe('Steam profile creation', () => {
         .toBe('Downloading the Heroic gaming runtime. You can leave this page and come back.')
       // Nothing to press while the host works: no retry, no status check, no half-true "still creating".
       expect(wrapper.text()).not.toContain('still creating')
-      expect(button('Check creation status')).toBeUndefined()
+      expect(button('Check Creation Status')).toBeUndefined()
       expect(wrapper.get('button[type=submit]').element.disabled).toBe(true)
       // It reads the job back on its own, sooner than the page would.
       const before = refresh.mock.calls.length
@@ -204,7 +204,7 @@ describe('Steam profile creation', () => {
       expect(wrapper.get('[role=alert]').text())
         .toBe('The runtime download did not finish. The Space was not created. Create the Space again.')
       expect(wrapper.find('[data-create-progress]').exists()).toBe(false)
-      expect(button('Retry creation').element.disabled).toBe(false)
+      expect(button('Retry Creation').element.disabled).toBe(false)
       await wrapper.get('form').trigger('submit')
       await flushPromises()
       expect(fetch).toHaveBeenCalledTimes(2)
@@ -304,7 +304,7 @@ describe('Steam profile creation', () => {
     await flushPromises()
     expect(wrapper.get('[role=alert]').text()).toContain('could not be verified')
     expect(wrapper.text()).not.toContain('was created')
-    expect(button('Retry creation')).toBeDefined()
+    expect(button('Retry Creation')).toBeDefined()
   })
 
   it('releases the busy state even when catalog refresh fails', async () => {

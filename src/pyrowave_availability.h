@@ -185,6 +185,23 @@ namespace pyrowave_availability {
     return std::nullopt;
   }
 
+  /// A source selected for this app which can supply only SDR. Unknown sources stay eligible.
+  enum class sdr_source_e { none, private_labwc, gamescope_build, kwin_virtual_output };
+
+  inline std::string_view sdr_source_message(sdr_source_e source) {
+    switch (source) {
+      case sdr_source_e::private_labwc:
+        return "Private Stream captures an SDR compositor. It cannot supply HDR10 to PyroWave.";
+      case sdr_source_e::gamescope_build:
+        return "The Gamescope build selected for this game runs in SDR. It cannot supply HDR10 to PyroWave.";
+      case sdr_source_e::kwin_virtual_output:
+        return "This game uses a KWin virtual display that supplies only SDR. It cannot supply HDR10 to PyroWave.";
+      case sdr_source_e::none:
+        return {};
+    }
+    return {};
+  }
+
   /// The launch_failure code for a PyroWave launch its capture route cannot feed.
   inline constexpr std::string_view k_capture_unreadable = "pyrowave_capture_unreadable";
 

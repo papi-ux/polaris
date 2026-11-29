@@ -56,7 +56,7 @@ describe('live Auto Quality strip', () => {
       },
     }, t)
 
-    expect(rows.map((row) => row.label)).toEqual(['Host state', 'Live bitrate', 'Network', 'Target'])
+    expect(rows.map((row) => row.label)).toEqual(['Host State', 'Live Bitrate', 'Network', 'Target'])
     expect(rows[0]).toMatchObject({ value: 'Recovering bitrate', note: 'Bitrate is recovering after packet loss.' })
     expect(rows[1]).toMatchObject({ value: '18.5 Mbps', note: 'Adaptive range 10 Mbps to 40 Mbps' })
     expect(rows[2]).toMatchObject({ value: '8 ms round trip', note: '1.2% of video frames lost over 20 s' })

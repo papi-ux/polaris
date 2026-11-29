@@ -14,6 +14,8 @@
 
 namespace confighttp::validation {
   bool validate_app_payload(const nlohmann::json &payload, std::string &error);
+  // Validate an editor submission against the rows read under the apps-file lock.
+  bool prepare_app_payload_for_save(nlohmann::json &payload, const nlohmann::json &saved_apps, std::string &error);
   bool validate_config_payload(const nlohmann::json &payload, std::string &error);
   // Runtime ownership uses its dedicated setup path; experimental native
   // downward tuning is config-file-only. Generic config GET omits these keys;

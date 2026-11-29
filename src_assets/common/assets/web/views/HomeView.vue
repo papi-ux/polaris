@@ -285,7 +285,7 @@
           </article>
           <article class="surface-subtle p-4">
             <div class="system-telemetry-label">{{ $t('index.package') }}</div>
-            <div class="system-update-package">{{ updateCenterState.packageLabel || $t('index.manual_release_page') }}</div>
+            <div class="system-update-package">{{ packageHeading || $t('index.manual_release_page') }}</div>
             <div class="system-update-meta break-all">{{ updateCenterState.asset?.name || $t('index.no_matching_package') }}</div>
             <div v-if="updateCenterState.assetDigest" class="system-update-digest">{{ updateCenterState.assetDigest }}</div>
             <template v-if="updateCenterState.kmsAsset">
@@ -358,6 +358,7 @@ import { ref, computed, inject } from 'vue'
 import { useSystemStats } from '../composables/useSystemStats'
 import PolarisVersion from '../polaris_version'
 import { buildUpdateCenterState, isPrereleaseOptIn, updateStatusLightClass } from '../update-center.js'
+import { helperPackageLabel } from '../update-plan-label.js'
 import { describeKmsCapture } from '../kms-capture-readiness.js'
 import { readConfigOrNull } from '../config-cache.js'
 import UpdateChannelControl from '../components/UpdateChannelControl.vue'
@@ -503,6 +504,8 @@ const updateCenterState = computed(() => buildUpdateCenterState({
 }))
 
 const updateCenterStatusLightClass = computed(() => updateStatusLightClass(updateCenterState.value.statusTone))
+// A plan the update helper made names the Fedora release it picked the pair for.
+const packageHeading = computed(() => hostPlan.value?.route === 'helper' ? helperPackageLabel(hostPlan.value) : updateCenterState.value.packageLabel)
 
 const updateCenterCtaClass = computed(() => {
   if (updateCenterState.value.status === 'update_available') {

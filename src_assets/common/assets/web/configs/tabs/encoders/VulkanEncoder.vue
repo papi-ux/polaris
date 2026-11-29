@@ -31,7 +31,7 @@ const vkQualitySaved = computed(() => {
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">Linux GPU Encoding</div>
-        <h3 class="settings-section-title">Vulkan Video behavior</h3>
+        <h3 class="settings-section-title">Vulkan Video Behavior</h3>
         <p class="settings-section-copy">Tune Polaris's experimental Vulkan Video path for low-latency hardware encoding.</p>
       </div>
 

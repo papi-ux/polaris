@@ -75,6 +75,7 @@ namespace artwork_sweep {
   struct candidate_t {
     std::string uuid;
     std::string name;  ///< the entry's name, which is what gets searched
+    std::function<bool()> access_current {};  ///< optional Marketplace grant for this review
   };
 
   /// The game a provider offered for one candidate.

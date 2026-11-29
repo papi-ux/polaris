@@ -36,7 +36,7 @@ describe('Dashboard Doctor layout', () => {
     expect(optimizer).toBeGreaterThan(confidence)
     expect(evidence).toBeGreaterThan(optimizer)
     expect(explain).toBeGreaterThan(evidence)
-    expect(template).toContain('role="list" aria-label="Doctor confidence and Live Tuning status"')
+    expect(template).toContain('role="list" aria-label="Doctor Confidence and Live Tuning Status"')
     expect(template.match(/role="listitem"/g)).toHaveLength(2)
     expect(webSource('views/DashboardView.vue')).not.toContain('doctor_confidence')
   })

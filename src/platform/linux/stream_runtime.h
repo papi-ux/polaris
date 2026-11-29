@@ -6,16 +6,20 @@
 
 #ifdef __linux__
 
+  #include "src/launch_failure.h"
   #include "src/platform/common.h"
   #include "labwc_startup_diagnostics.h"
+  #include "gamescope_build.h"
   #include "stream_display_policy.h"
   #include "wlgrab_capture_policy.h"
 
+  #include <chrono>
   #include <memory>
   #include <optional>
   #include <string>
   #include <string_view>
   #include <unistd.h>
+  #include <vector>
 
 namespace stream_runtime {
 
@@ -31,6 +35,12 @@ namespace stream_runtime {
     // When refresh_hz runs below it the launch was deliberately clamped, and
     // resume refresh re-applies are held to that ceiling (issue #367).
     int requested_refresh_hz = 0;
+    bool hdr_requested = false;
+    // Start an owned gamescope with --steam. Its Steam focus policy shows only
+    // windows that carry a Steam app ID, so a launch that does not use Steam
+    // needs it off, or its window is never focused and the stream stays black
+    // (issue #800). labwc ignores it.
+    bool steam_integration = true;
   };
 
   class stream_runtime_t {
@@ -47,11 +57,27 @@ namespace stream_runtime {
     virtual bool is_healthy() const = 0;
     virtual pid_t pid() const = 0;
 
+    virtual platf::gamescope_build::selection_t gamescope_build() const {
+      return {};
+    }
     virtual std::string wrap_cmd(const std::string &cmd) const = 0;
     virtual std::string wayland_socket() const = 0;
     virtual std::string x11_display() const = 0;
     virtual platf::runtime_state_t runtime_state() const = 0;
   };
+
+  /// Fallback refusal when the private compositor fails before the primary command starts.
+  inline int refuse_start_failure(std::string_view backend_id) {
+    const char *message = "The private stream compositor did not start on the host.";
+    const char *action = "Check the host journal for the compositor startup error.";
+    if (backend_id == stream_display_policy::k_runtime_gamescope) {
+      message = "Gamescope did not start on the host.";
+      action = "Check the host journal for the Gamescope startup error.";
+    } else if (backend_id == stream_display_policy::k_runtime_labwc) {
+      action = "Check that labwc is installed on the host; the host journal has the compositor error, and the Doctor names the private runtime.";
+    }
+    return launch_failure::refuse_if_unexplained(503, "private_runtime_start_failed", message, action);
+  }
 
   /// Process-lifetime singleton pointer (or nullptr). Not shared ownership.
   stream_runtime_t *acquire(stream_path::runtime_kind_e runtime);
@@ -62,9 +88,17 @@ namespace stream_runtime {
   );
 
   bool drain_gamescope_private_group_for_tests(pid_t pgid);
+  /** The owned runtime stop's drain: the leader alone first, given `grace`, then its group. */
+  bool drain_gamescope_leader_first_for_tests(pid_t pgid, std::chrono::milliseconds grace);
   bool rollback_gamescope_spawn_for_tests(pid_t pgid, int leader_pidfd);
   bool gamescope_runtime_acquisition_allowed_for_tests();
   bool gamescope_runtime_closes_inherited_descriptors_for_tests();
+  /** The argv an owned headless gamescope runtime starts with for `params` (issue #800). */
+  std::vector<std::string> gamescope_runtime_argv_for_tests(
+    const std::string &executable,
+    const start_params_t &params,
+    bool hdr_enabled
+  );
 
   /**
    * Labwc-only free functions — only stream_runtime_labwc.cpp may include

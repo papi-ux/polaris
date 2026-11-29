@@ -139,11 +139,11 @@ describe('Linux Streaming Setup checklist', () => {
 
     expect(checklist.exists()).toBe(true)
     expect(checklist.text()).toContain('Linux Streaming Setup')
-    expect(checklist.text()).toContain('Pick a stream path')
-    expect(checklist.text()).toContain('Encoder and quality')
+    expect(checklist.text()).toContain('Pick a Stream Path')
+    expect(checklist.text()).toContain('Encoder and Quality')
     expect(checklist.text()).toContain('Live Tuning: Unknown')
-    expect(checklist.text()).toContain('labwc GPU-native capture')
-    expect(checklist.text()).toContain('Safe default')
+    expect(checklist.text()).toContain('labwc GPU-Native Capture')
+    expect(checklist.text()).toContain('Safe Default')
   })
 
   it('stops promising an added display when kscreen-doctor is the only backend (#633)', async () => {
@@ -187,14 +187,14 @@ describe('Linux Streaming Setup checklist', () => {
     const privateMode = picker.findAll('article').find((card) => card.text().includes('Private Stream'))
     const dongleMode = picker.findAll('article').find((card) => card.text().includes('Headless Dongle'))
 
-    expect(wrapper.text()).toContain('Where games run')
+    expect(wrapper.text()).toContain('Where Games Run')
     expect(wrapper.text()).toContain('Polaris chooses the capture method automatically')
     expect(privateMode).toBeDefined()
     expect(privateMode.find('button').text()).toContain('without touching the host monitors')
     expect(privateMode.find('button').text()).not.toContain('labwc')
     expect(privateMode.find('details').exists()).toBe(false)
-    expect(wrapper.find('[data-selected-stream-path]').text()).toContain('Current path')
-    expect(wrapper.find('[data-selected-stream-path]').text()).toContain('Runtime: labwc')
+    expect(wrapper.find('[data-selected-stream-path]').text()).toContain('When a device connects')
+    expect(wrapper.find('[data-linux-path-details]').text()).toContain('Runtime: labwc')
     expect(wrapper.findAll('[data-selected-stream-path]')).toHaveLength(1)
     expect(dongleMode.find('button').text()).toContain('Privacy mode blanks the real panel after the one-time portal approval is saved')
     expect(dongleMode.find('button').text()).toContain('the panel stays on during that approval')
@@ -209,10 +209,10 @@ describe('Linux Streaming Setup checklist', () => {
 
     expect(pickerButtons).toHaveLength(7)
     expect(pickerButtons.some((button) => button.text().includes('Desktop Takeover'))).toBe(true)
-    expect(planned.text()).toContain('Family Mode (isolated)')
+    expect(planned.text()).toContain('Family Mode (Isolated)')
     expect(planned.text()).toContain('Headless EVDI')
     expect(pickerButtons.some((button) => button.text().includes('Family Mode'))).toBe(false)
-    expect(pickerButtons.some((button) => button.text().includes('Headless EVDI'))).toBe(false)
+    expect(pickerButtons.some((button) => button.text().includes('Headless evdi'))).toBe(false)
   })
 
   it('greys out modes the host reports unavailable and preserves the host reason', async () => {
@@ -251,7 +251,7 @@ describe('Linux Streaming Setup checklist', () => {
     }))
     const text = wrapper.find('[data-linux-streaming-setup]').text()
 
-    expect(text).toContain('Private Stream (GPU-native)')
+    expect(text).toContain('Private Stream (GPU-Native)')
     expect(text).toContain('GPU-native requested')
     expect(text).toContain('Live Tuning: Unknown')
     expect(text).toContain('DMA-BUF capture GPU-resident')
@@ -268,7 +268,7 @@ describe('Linux Streaming Setup checklist', () => {
       const wrapper = mountAudioVideo(linuxConfig({ adaptive_bitrate_min: 4000, adaptive_bitrate_max: 100000 }))
       await flushPromises()
       const range = wrapper.findAll('.settings-subtle-surface')
-        .find((panel) => panel.text().includes('Adaptive bitrate range'))
+        .find((panel) => panel.text().includes('Adaptive Bitrate Range'))
 
       expect(range).toBeTruthy()
       // adaptive_bitrate_max no longer limits anything, so there is no field for it.
@@ -290,7 +290,7 @@ describe('Linux Streaming Setup checklist', () => {
     }))
     const text = wrapper.find('[data-linux-streaming-setup]').text()
 
-    expect(text).toContain('NVIDIA true-headless guard')
+    expect(text).toContain('NVIDIA True-Headless Guard')
     expect(text).toContain('Needs GPU-native preference')
     expect(text).toContain('cold-cache 503')
     expect(text).toContain('enable the preference')
@@ -308,7 +308,7 @@ describe('Linux Streaming Setup checklist', () => {
     const wrapper = mountAudioVideo(config)
     const privateStream = wrapper.findAll('button').find((button) => {
       const text = button.text()
-      return text.includes('Private Stream') && !text.includes('GPU-native')
+      return text.includes('Private Stream') && !text.includes('GPU-Native')
     })
 
     expect(privateStream).toBeDefined()
@@ -324,7 +324,7 @@ describe('Linux Streaming Setup checklist', () => {
   it('keeps display planner presets idempotent across repeated clicks', async () => {
     const config = reactive(linuxConfig({ fallback_mode: '1920x1080x60' }))
     const wrapper = mountAudioVideo(config)
-    const buttons = wrapper.findAll('button')
+    const buttons = wrapper.get('[data-display-resolution-planner]').findAll('button')
     const balanced = buttons.find((button) => button.text().includes('Balanced'))
     const native = buttons.find((button) => button.text().includes('Native'))
 

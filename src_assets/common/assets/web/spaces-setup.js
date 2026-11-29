@@ -5,6 +5,12 @@ export const hostChecks = ['docker', 'docker_access', 'identity', 'input', 'gpu'
 // loaded. Neither one decides host_prerequisites_ready.
 const optionalCheckIds = ['runtime', 'nvidia_libraries']
 const checkIds = [...hostChecks, ...optionalCheckIds, 'spaces']
+export function setupCheckTitle(check, t) {
+  if (check.id === 'runtime') return t('spaces.runtime')
+  if (checkIds.includes(check.id)) return t('spaces.check_title_' + check.id)
+  return check.title
+}
+
 const runtimeStatuses = ['not_published', 'unsupported', 'available', 'ready', 'failed']
 
 // The gaming runtime check, since Polaris 1.4.9. Its status picks the row; its
@@ -56,22 +62,22 @@ export const installGuides = {
     name: 'Fedora',
     url: 'https://docs.docker.com/engine/install/fedora/',
     steps: [
-      { title: 'Add the Docker package repository', command: 'sudo dnf config-manager addrepo --from-repofile https://download.docker.com/linux/fedora/docker-ce.repo' },
+      { title: 'Add the Docker Package Repository', command: 'sudo dnf config-manager addrepo --from-repofile https://download.docker.com/linux/fedora/docker-ce.repo' },
       { title: 'Install Docker Engine', command: 'sudo dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin' },
     ],
   },
   arch: {
     name: 'Arch Linux',
     url: 'https://wiki.archlinux.org/title/Docker',
-    steps: [{ title: 'Update Arch and install Docker', command: 'sudo pacman -Syu docker' }],
+    steps: [{ title: 'Update Arch and Install Docker', command: 'sudo pacman -Syu docker' }],
   },
   ubuntu: {
     name: 'Ubuntu',
     url: 'https://docs.docker.com/engine/install/ubuntu/',
     steps: [
-      { title: 'Install the repository prerequisites', command: 'sudo apt update\nsudo apt install ca-certificates curl' },
-      { title: 'Add the Docker signing key', command: 'sudo install -m 0755 -d /etc/apt/keyrings\nsudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nsudo chmod a+r /etc/apt/keyrings/docker.asc' },
-      { title: 'Add the Docker package repository', command: 'sudo tee /etc/apt/sources.list.d/docker.sources <<EOF\nTypes: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")\nComponents: stable\nArchitectures: $(dpkg --print-architecture)\nSigned-By: /etc/apt/keyrings/docker.asc\nEOF\nsudo apt update' },
+      { title: 'Install the Repository Prerequisites', command: 'sudo apt update\nsudo apt install ca-certificates curl' },
+      { title: 'Add the Docker Signing Key', command: 'sudo install -m 0755 -d /etc/apt/keyrings\nsudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nsudo chmod a+r /etc/apt/keyrings/docker.asc' },
+      { title: 'Add the Docker Package Repository', command: 'sudo tee /etc/apt/sources.list.d/docker.sources <<EOF\nTypes: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")\nComponents: stable\nArchitectures: $(dpkg --print-architecture)\nSigned-By: /etc/apt/keyrings/docker.asc\nEOF\nsudo apt update' },
       { title: 'Install Docker Engine', command: 'sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin' },
     ],
   },
@@ -115,11 +121,11 @@ export function setupSteps(setup, check) {
   if (check.id === 'docker_access') {
     const access = dockerAccessCommand(setup.service_uid)
     return [{ title: 'Start Docker', command: startDocker },
-      ...(access ? [{ title: 'Let the Polaris service account use Docker', command: access }] : [])]
+      ...(access ? [{ title: 'Let the Polaris Service Account Use Docker', command: access }] : [])]
   }
   if (check.id === 'security') {
     if (setup.immutable_host || check.action !== 'install_selinux') return []
-    return [...(setup.distribution === 'fedora' ? [{ title: 'Install the policy tools', command: fedoraSecurityPackages }] : []),
+    return [...(setup.distribution === 'fedora' ? [{ title: 'Install the Policy Tools', command: fedoraSecurityPackages }] : []),
       { title: 'Run the helper from the native package, with Polaris stopped', command: installSpacesSecurity }]
   }
   return []

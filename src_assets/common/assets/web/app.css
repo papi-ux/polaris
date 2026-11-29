@@ -4,6 +4,32 @@
   color-scheme: dark;
 }
 
+/* Paint the original brand silhouettes with the active palette. */
+.polaris-wordmark {
+  display: block;
+  aspect-ratio: 860.8 / 111.7;
+  background-color: var(--color-ice);
+  -webkit-mask: url("/images/polaris-wordmark.svg") center / contain no-repeat;
+  mask: url("/images/polaris-wordmark.svg") center / contain no-repeat;
+}
+
+.polaris-mascot {
+  display: block;
+  aspect-ratio: 713.3 / 649.6;
+  background-color: var(--color-ice);
+  background-color: color-mix(in srgb, var(--color-ice) 52%, var(--color-accent));
+  -webkit-mask: url("/images/logo-polaris.svg") center / contain no-repeat;
+  mask: url("/images/logo-polaris.svg") center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  .polaris-wordmark,
+  .polaris-mascot {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
 /* ── Surface Tokens ──
    Surfaces derive from each theme's card base (Nova's card color for that
    theme) via color-mix, so a theme normally overrides only
@@ -286,9 +312,24 @@ textarea {
   box-shadow: 0 0 8px color-mix(in srgb, var(--color-success) 40%, transparent);
 }
 
-/* ── Page Enter Animation ── */
-.page-enter {
-  animation: slide-up 0.2s ease-out both;
+/* ── Page Entrance ──
+   One short entrance for a new page (route-motion.js), in the shell and on the standalone pages.
+   It starts partly visible, so a page is never blank, and it is live and clickable from its first
+   frame. Back enters from slightly above, so the direction reads. It ends without a transform,
+   so a fixed dialog inside a page is placed against the viewport, not the page. */
+.route-stage {
+  animation: route-enter-forward 200ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.route-stage[data-route-direction="back"] {
+  animation-name: route-enter-back;
+}
+@keyframes route-enter-forward {
+  from { opacity: 0.4; transform: translate3d(0, 0.5rem, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes route-enter-back {
+  from { opacity: 0.4; transform: translate3d(0, -0.375rem, 0); }
+  to { opacity: 1; transform: none; }
 }
 
 /* ── Shared Layout Vocabulary ── */
@@ -425,7 +466,7 @@ textarea {
   align-items: center;
   justify-content: center;
   border: 1px solid var(--system-edge);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-lg);
   padding: 0.5rem 0.875rem;
   color: var(--color-silver);
   font-size: 0.8125rem;
@@ -435,7 +476,7 @@ textarea {
   transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.system-button:hover {
+.system-button:not(:disabled):not([aria-disabled="true"]):hover {
   border-color: color-mix(in srgb, var(--color-ice) 45%, transparent);
   color: var(--color-ice);
 }
@@ -446,7 +487,7 @@ textarea {
   color: var(--color-void);
 }
 
-.system-button-primary:hover {
+.system-button-primary:not(:disabled):not([aria-disabled="true"]):hover {
   background: color-mix(in srgb, var(--color-ice) 90%, white);
   color: var(--color-void);
   box-shadow: 0 0 18px color-mix(in srgb, var(--color-ice) 16%, transparent);
@@ -454,6 +495,13 @@ textarea {
 
 .system-button-secondary {
   background: color-mix(in srgb, var(--color-deep) 58%, transparent);
+}
+
+.system-button:disabled,
+.system-button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.55;
+  box-shadow: none;
 }
 
 .system-button-disabled {
@@ -540,13 +588,19 @@ textarea {
 }
 
 .system-inline-action {
-  min-height: 1.625rem;
+  min-height: 2rem;
   border: 1px solid var(--system-edge);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-lg);
   padding: 0.25rem 0.5rem;
   color: var(--color-silver);
   font-size: 0.6875rem;
   font-weight: 600;
+}
+
+@media (max-width: 39.999rem) {
+  .system-inline-action {
+    min-height: 2.75rem;
+  }
 }
 
 .system-ops-grid {
@@ -1448,6 +1502,14 @@ textarea {
   @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ice/50 focus-visible:ring-offset-2 focus-visible:ring-offset-deep;
 }
 
+/* Forced colours drop the box-shadow ring, so keyboard focus keeps a visible system-colour outline. */
+@media (forced-colors: active) {
+  .focus-ring:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .skip-link {
   @apply fixed left-3 top-3 z-[200] -translate-y-16 rounded-lg border border-ice/30 bg-void px-3 py-2 text-sm font-semibold text-ice no-underline shadow-[0_12px_32px_rgba(0,0,0,0.35)] transition-transform duration-150 focus-visible:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ice/50 focus-visible:ring-offset-2 focus-visible:ring-offset-deep;
 }
@@ -1577,10 +1639,6 @@ textarea {
   border-radius: 0.5rem;
 }
 
-.operator-console .dashboard-action-button {
-  @apply rounded-lg;
-}
-
 .operator-console .ready-check-summary {
   @apply flex flex-col gap-3 rounded-lg border border-success/20 bg-success/8 px-3 py-3 sm:flex-row sm:items-center sm:justify-between;
 }
@@ -1602,7 +1660,17 @@ textarea {
 }
 
 .operator-console .library-search-input {
-  @apply min-w-0 flex-1 bg-transparent text-sm text-silver placeholder:text-storm/75 focus:outline-none;
+  @apply min-w-0 flex-1 bg-transparent text-sm text-silver placeholder:text-silver placeholder:opacity-100 focus:outline-none;
+}
+
+.operator-console .library-search:focus-within {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .operator-console .library-search:focus-within { outline-color: Highlight; }
+  .operator-console .library-search-input::placeholder { color: GrayText; }
 }
 
 .operator-console .library-page-actions {
@@ -1956,8 +2024,22 @@ textarea {
   @apply col-span-full flex flex-wrap items-center gap-2 sm:justify-end;
 }
 
+.compact-action {
+  @apply inline-flex min-h-11 max-w-full items-center justify-center gap-2 rounded-lg border px-3 py-1 text-center text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8;
+  flex: 0 0 auto;
+  overflow-wrap: break-word;
+}
+
+.compact-action[aria-pressed="true"],
+.settings-nav-button[aria-current],
+.settings-mobile-tab[aria-current],
+.settings-subnav-button[aria-current],
+.troubleshooting-filter-button[aria-pressed="true"] {
+  @apply font-semibold underline decoration-2 underline-offset-4;
+}
+
 .settings-action-button {
-  @apply inline-flex max-w-full min-h-11 sm:min-h-10 items-center justify-center whitespace-normal rounded-xl px-4 py-2 text-center text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex max-w-full min-h-11 sm:min-h-10 items-center justify-center whitespace-normal rounded-lg px-4 py-2 text-center text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .settings-action-button-secondary {
@@ -1996,32 +2078,12 @@ textarea {
   @apply space-y-2;
 }
 
-.settings-nav-button {
-  @apply flex w-full items-center rounded-2xl border border-storm/15 bg-deep/20 px-4 py-3 text-left transition-[border-color,background-color,color,transform,box-shadow] duration-200 hover:border-storm/35 hover:bg-deep/35;
-}
-
-.settings-nav-button.is-active {
-  @apply border-ice/40 bg-twilight/35 shadow-[0_10px_30px_rgba(0,0,0,0.18)];
-}
-
 .settings-nav-name {
   @apply text-sm font-semibold text-silver;
 }
 
 .settings-main {
   @apply min-w-0 space-y-4;
-}
-
-.settings-mobile-tabs {
-  @apply flex gap-2 overflow-x-auto pb-1 xl:hidden;
-}
-
-.settings-mobile-tab {
-  @apply whitespace-nowrap rounded-full border border-storm/25 bg-deep/35 px-3 py-1.5 text-sm text-storm transition-[border-color,background-color,color] duration-200 hover:border-storm/45 hover:text-silver;
-}
-
-.settings-mobile-tab.is-active {
-  @apply border-ice/40 bg-twilight/35 text-ice;
 }
 
 .settings-tab-hero {
@@ -2077,14 +2139,6 @@ textarea {
   @apply mt-3 flex flex-wrap gap-2;
 }
 
-.settings-subnav-button {
-  @apply rounded-full border border-storm/20 bg-deep/35 px-3 py-1.5 text-sm text-storm transition-[border-color,background-color,color] duration-200 hover:border-storm/40 hover:text-silver;
-}
-
-.settings-subnav-button.is-active {
-  @apply border-ice/40 bg-twilight/35 text-ice;
-}
-
 .config-page {
   @apply space-y-5;
 }
@@ -2132,7 +2186,7 @@ textarea {
 }
 
 .dashboard-action-button {
-  @apply inline-flex h-9 items-center justify-center rounded-xl px-3.5 text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex h-9 items-center justify-center rounded-lg px-3.5 text-sm font-medium transition-[background-color,border-color,color,box-shadow] duration-200 disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .dashboard-action-button-primary {
@@ -2813,18 +2867,22 @@ textarea {
     cursor: pointer;
   }
 
-  .mc-film-pick[aria-pressed="true"] {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 3px;
-  }
-
   .mc-film-name {
+    display: block;
     margin-top: 0.6rem;
     font-size: 0.9375rem;
     font-weight: 700;
     line-height: 1.25;
     color: var(--color-silver);
     overflow-wrap: anywhere;
+  }
+
+  /* The name opens the same game page as its poster, and says so on hover. */
+  .mc-film-name:hover,
+  .dashboard-play-tile:has(.mc-film-pick:hover) .mc-film-name {
+    color: var(--color-ice);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
 
   /* Diagnostics: one disclosure, its summary readable while closed. */
@@ -3232,6 +3290,12 @@ textarea {
   .mission-control-view .mc-deck-side a[href] {
     min-width: 2.75rem;
   }
+
+  /* The name under a poster opens the same page, so it gets a whole target too. */
+  .mission-control-view .mc-film-name {
+    min-height: 2.75rem;
+    touch-action: manipulation;
+  }
 }
 
 /* The global reduced-motion rule already stills transitions; the live marker stops pulsing too. */
@@ -3432,7 +3496,7 @@ textarea {
 }
 
 .troubleshooting-filter-button {
-  @apply h-7 rounded-md border border-storm/30 px-2.5 text-xs font-medium text-storm transition-[border-color,color,background-color] duration-150 hover:border-storm hover:text-silver;
+  @apply min-h-11 sm:min-h-8 rounded-lg border border-storm/30 px-2.5 text-xs font-medium text-storm transition-[border-color,color,background-color] duration-150 hover:border-storm hover:text-silver;
 }
 
 .troubleshooting-filter-button.is-active {
@@ -3449,7 +3513,7 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 
-  .page-enter {
+  .route-stage {
     animation: none;
   }
 

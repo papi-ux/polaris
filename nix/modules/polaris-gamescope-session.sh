@@ -3,6 +3,11 @@
 # shared body directly. Nix and the manual installer prepend their own wrapper;
 # this shebang is then an inert comment.
 export PATH="${POLARIS_SESSION_PATH:-$PATH}"
+# The Nix/manual wrapper can rebuild PATH on the keeper's second invocation.
+if [ "${1:-}" = nested-primary-child ] && [ -n "${POLARIS_SESSION_GAMESCOPE_REAPER:-}" ]; then
+  private_bin="${POLARIS_SESSION_GAMESCOPE_REAPER%/*}"
+  if [[ "$PATH:" != "$private_bin:"* ]]; then export PATH="$private_bin:$PATH"; fi
+fi
 
 set -euo pipefail
 umask 077
@@ -638,6 +643,11 @@ run_nested_primary_child() {
     primary_group_id="$POLARIS_PROCESS_PGID"
     primary_session_id="$POLARIS_PROCESS_SESSION_ID"
     primary_reaper_executable="$POLARIS_GAMESCOPE_REAPER_EXECUTABLE"
+    if [ -n "${POLARIS_SESSION_GAMESCOPE_REAPER:-}" ] && [ "$primary_reaper_executable" != "$POLARIS_SESSION_GAMESCOPE_REAPER" ]; then
+      trap - TERM INT HUP
+      echo "polaris-gamescope-session: refusing reaper $primary_reaper_executable; selected build requires $POLARIS_SESSION_GAMESCOPE_REAPER" >&2
+      return 1
+    fi
     primary_gamescope_pid="$primary_reaper_parent_pid"
     if ! polaris_headless_gamescope_pid "$primary_gamescope_pid" \
         || ! polaris_process_fields "$primary_gamescope_pid"; then
@@ -943,6 +953,14 @@ case "${1:-}" in
         true|TRUE|1|yes|YES) want_hdr=1 ;;
       esac
     fi
+    polaris_session_build polaris-gamescope-session "$want_hdr" || exit 1
+    # Only a +polhdr gamescope starts with --hdr-enabled, so with any other build this
+    # session is SDR whatever the client asked (#799). Polaris settles the same before it
+    # runs this; the force file, attach checks and Steam's HDR variables follow the producer.
+    if [ "$want_hdr" = 1 ] && [ "$gs_hdr" != 1 ]; then
+      echo "polaris-gamescope-session: HDR requested, but $gs (stamp $gs_stamp) is not a Polaris HDR build; this session is SDR" >&2
+      want_hdr=0
+    fi
     # Nested WSI by default: Steam is gamescope primary child.
     # Polaris prep-cmd strips leading "env FOO=1 …", so WSI cannot be
     # toggled via apps.json env — default on; set POLARIS_GAMESCOPE_WSI=0
@@ -992,15 +1010,10 @@ case "${1:-}" in
 
     prev_force="$(tr -d '[:space:]' <"$rt/polaris-gamescope-force" 2>/dev/null || true)"
     printf '%s\n' "$want_hdr" >"$rt/polaris-gamescope-force"
-    if [ "$want_hdr" = 1 ]; then
-      echo "polaris-gamescope-session: HDR session (force=1, ${POLARIS_GAMESCOPE_BIN:-gamescope} --hdr-enabled when started)" >&2
-    else
-      echo "polaris-gamescope-session: true SDR (force=0, no --hdr-enabled; not hybrid PQ+SDR)" >&2
-    fi
 
     if [ "$want_wsi" = 1 ]; then
       # --- Nested WSI path (games as gamescope child) ---
-      echo "polaris-gamescope-session: WSI nested mode — exact-session keeper owns ${POLARIS_GAMESCOPE_BIN:-gamescope} primary-child lifetime" >&2
+      echo "polaris-gamescope-session: WSI nested mode — exact-session keeper owns $gs primary-child lifetime" >&2
       # Publish a fenced transition before masking/stopping idle ownership so no
       # readiness actor can interpret the destructive handoff as an unowned gap.
       publish_nested_claim transition absent || {
@@ -1038,7 +1051,7 @@ case "${1:-}" in
         sleep 0.1
       done
       if [ -S "$rt/gamescope-0" ] || [ -S "$rt/gamescope-1" ]; then
-        echo "polaris-gamescope-session: headless ${POLARIS_GAMESCOPE_BIN:-gamescope} socket still held after stop" >&2
+        echo "polaris-gamescope-session: headless $gs socket still held after stop" >&2
         exit 1
       fi
 
@@ -1056,12 +1069,12 @@ case "${1:-}" in
       # POLARIS_GAMESCOPE_COMPOSITE_CURSOR=0 turns it off for a consumer that draws
       # its own; =1 forces it on for a patched build whose --help does not list it.
       cursor_flags=()
-      if polaris_gamescope_composite_cursor_enabled "${POLARIS_GAMESCOPE_BIN:-gamescope}" polaris-gamescope-session; then
+      if polaris_gamescope_composite_cursor_enabled "$gs" polaris-gamescope-session; then
         cursor_flags=(--pipewire-composite-cursor)
       fi
 
       hdr_flags=()
-      if [ "$want_hdr" = 1 ]; then
+      if [ "$gs_hdr" = 1 ]; then
         # Nested: --hdr-enabled only (no --hdr-debug-force-*).
         # WSI can still create HDR10 swapchains; PW spa 81 may need force later.
         # The idle instance reads these from the environment; the nested one
@@ -1094,7 +1107,7 @@ case "${1:-}" in
         QT_QPA_PLATFORM=xcb
         DISABLE_HDR_WSI=1
       )
-      if [ "$want_hdr" = 1 ]; then
+      if [ "$gs_hdr" = 1 ]; then
         child_env+=(STEAM_GAMESCOPE_HDR_SUPPORTED=1 DXVK_HDR=1)
       fi
 
@@ -1118,9 +1131,9 @@ case "${1:-}" in
         # capability from changing procfs ownership/readability: exact marker
         # publication and socket ownership checks must remain possible for the
         # same unprivileged user that launched this private compositor.
-        run_without_session_operation_lock setsid env -u WAYLAND_DISPLAY -u DISPLAY -u ENABLE_HDR_WSI \
-          "${child_env[@]}" setpriv --no-new-privs -- \
-          "${POLARIS_GAMESCOPE_BIN:-gamescope}" \
+        run_without_session_operation_lock setsid env -u WAYLAND_DISPLAY -u DISPLAY -u ENABLE_HDR_WSI -u ENABLE_GAMESCOPE_WSI \
+          "${gs_child_unset[@]}" "${gs_child_env[@]}" "${child_env[@]}" setpriv --no-new-privs -- \
+          "$gs" \
           --backend headless \
           "${steam_flags[@]}" \
           --xwayland-count 2 \
@@ -1219,17 +1232,18 @@ case "${1:-}" in
       # Brief settle so Steam's first controller udev events land after portal is up.
       sleep 1
       require_live_nested_primary_for_start || exit 1
-      echo "polaris-gamescope-session: nested ${POLARIS_GAMESCOPE_BIN:-gamescope} ready; WSI logs → $steam_log and ~/.local/share/Steam/logs/console-linux.txt" >&2
+      echo "polaris-gamescope-session: nested $nested_gamescope_executable ready; WSI logs → $steam_log and ~/.local/share/Steam/logs/console-linux.txt" >&2
       echo "polaris-gamescope-session: pass = 'Creating Gamescope surface' + 'hdr formats exposed: true'" >&2
     else
-      # --- Attach path (known-good stream, no WSI) ---
+      # Attach Steam only after the idle build and flags match this session.
       if [ -f "$rt/polaris-gamescope-wsi-nested" ]; then
         echo "polaris-gamescope-session: nested recovery claim changed during attach setup" >&2
         exit 1
       elif ! systemctl --user is-active --quiet polaris-gamescope-idle.service 2>/dev/null; then
         systemctl --user start polaris-gamescope-idle.service || true
-      elif [ "${prev_force:-}" != "$want_hdr" ]; then
-        echo "polaris-gamescope-session: attach force=$want_hdr (was ${prev_force:-unset}); restart idle" >&2
+      elif [ "${prev_force:-}" != "$want_hdr" ] && [ "$want_hdr" = "$gs_hdr" ] &&
+          polaris_validate_marker "$marker" idle && polaris_marker_owns_socket "$marker" "$rt/gamescope-0" idle; then
+        echo "polaris-gamescope-session: restarting selected idle gamescope for requested HDR=$want_hdr" >&2
         systemctl --user restart polaris-gamescope-idle.service || true
       fi
 
@@ -1237,9 +1251,12 @@ case "${1:-}" in
       ready_timeout="$(polaris_runtime_ready_timeout_seconds)"
       ready_deadline=$((SECONDS + ready_timeout))
       while [ "$SECONDS" -lt "$ready_deadline" ]; do
-        if polaris_write_runtime_env "$marker" gamescope-0 idle "$rt"; then
+        if polaris_write_runtime_env "$marker" gamescope-0 idle "$rt" "$gs" "$want_hdr" "$gs_hdr"; then
           attach_ready=1
           break
+        elif [ "$?" = 2 ]; then
+          echo "polaris-gamescope-session: refusing idle gamescope-0: build or HDR flags cannot serve this session" >&2
+          exit 1
         fi
         sleep 0.1
       done
@@ -1251,9 +1268,10 @@ case "${1:-}" in
       # shellcheck disable=SC1091
       . "$rt/polaris-gamescope.env"
       hdr_steam_env=()
-      if [ "$want_hdr" = 1 ]; then
-        hdr_steam_env=(STEAM_GAMESCOPE_HDR_SUPPORTED=1 DXVK_HDR=1)
-        echo "polaris-gamescope-session: attach Steam HDR env on (no WSI)" >&2
+      if [ -n "$gs_manifest" ]; then hdr_steam_env+=(ENABLE_GAMESCOPE_WSI=1); fi
+      if [ "$gs_hdr" = 1 ]; then
+        hdr_steam_env+=(STEAM_GAMESCOPE_HDR_SUPPORTED=1 DXVK_HDR=1)
+        echo "polaris-gamescope-session: attach Steam HDR env on" >&2
       else
         echo "polaris-gamescope-session: attach Steam HDR env off" >&2
       fi
@@ -1262,7 +1280,7 @@ case "${1:-}" in
       # host KDE session (WAYLAND_DISPLAY=wayland-0, GDK_BACKEND=wayland);
       # native titles (e.g. bg3) then paint on KWin while the portal
       # captures empty gamescope → black stream (measured 2026-07-14).
-      # Do not pass host WAYLAND_DISPLAY; do not enable FROG WSI here.
+      # The private WSI, when selected, is enabled only in this attached child.
       echo "polaris-gamescope-session: attach Steam on DISPLAY=${DISPLAY:-:1} (X11 only, host Wayland stripped)" >&2
       (
         run_without_session_operation_lock setsid -f env \
@@ -1271,7 +1289,7 @@ case "${1:-}" in
           -u ELECTRON_OZONE_PLATFORM_HINT \
           -u MOZ_ENABLE_WAYLAND \
           -u ENABLE_GAMESCOPE_WSI \
-          -u ENABLE_HDR_WSI \
+          -u ENABLE_HDR_WSI "${gs_child_unset[@]}" \
           DISPLAY="${DISPLAY:-:1}" \
           GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 \
           PULSE_SINK="$audio_sink" \
@@ -1282,7 +1300,7 @@ case "${1:-}" in
           GDK_BACKEND=x11 \
           SDL_VIDEODRIVER=x11 \
           XDG_SESSION_TYPE=x11 \
-          "${hdr_steam_env[@]}" \
+          "${gs_child_env[@]}" "${hdr_steam_env[@]}" \
           setpriv --inh-caps=-all --ambient-caps=-all -- \
           "${steam_launch[@]}"
       ) >"$steam_log" 2>&1

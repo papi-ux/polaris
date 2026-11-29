@@ -11,12 +11,12 @@ export const STATUS_TONES = {
   pass: {
     card: 'border-success/20',
     badge: 'border border-success/30 bg-success/10 text-success',
-    label: 'Looks good',
+    label: 'Looks Good',
   },
   fail: {
     card: 'border-danger/25',
     badge: 'border border-danger/30 bg-danger/10 text-danger-bright',
-    label: 'Fix first',
+    label: 'Fix First',
   },
   warning: {
     card: 'border-warning/25',

@@ -193,7 +193,7 @@ for (const width of [390, 1280]) {
         await expect(header).toBeVisible()
         expect((await header.boundingBox()).height).toBeLessThanOrEqual(72)
         expect(await bar.evaluate(node => getComputedStyle(node).position)).toBe('static')
-        const menu = header.getByRole('button', { name: 'Toggle navigation' })
+        const menu = header.getByRole('button', { name: 'Toggle Navigation' })
         const size = await menu.boundingBox(); expect(size.width).toBeGreaterThanOrEqual(44); expect(size.height).toBeGreaterThanOrEqual(44)
       }
       await bar.screenshot({ path: `test-results/look-feel-settings-${theme}-${width}.png` })
@@ -204,11 +204,18 @@ for (const width of [390, 1280]) {
     })
   }
 
-  test(`keyboard reorder stays local, preserves focus and refuses filtered moves at ${width}px`, async ({ page }) => {
+  test(`keyboard reorder in Arrange for Devices stays local, preserves focus and saves once at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 960 })
     const writes = await mockHost(page)
     await page.goto('/#/apps')
-    const rows = page.locator('[data-library-app]'), up = page.locator('[data-move-up="broken"]'), down = page.locator('[data-move-down="broken"]')
+    const search = page.getByRole('searchbox', { name: 'Search Library Apps' })
+    // Browsing, filtered or not, has no reorder controls: the published order changes only in Arrange.
+    await search.fill('Missing')
+    await expect(page.locator('[data-move-up], [data-move-down]')).toHaveCount(0)
+    await search.fill('')
+    await page.locator('[data-library-arrange-open]').focus(); await page.keyboard.press('Enter')
+    await expect(page.locator('#library-arrange-heading')).toBeFocused()
+    const rows = page.locator('[data-library-arrange] li[data-library-app]'), up = page.locator('[data-move-up="broken"]'), down = page.locator('[data-move-down="broken"]')
     await up.focus(); await page.keyboard.press('Enter')
     await expect(rows.first()).toHaveAttribute('data-library-app', 'broken')
     await expect(up).toBeDisabled(); await expect(down).toBeFocused()
@@ -220,14 +227,9 @@ for (const width of [390, 1280]) {
     await up.focus(); await page.keyboard.press('Enter')
     await expect(rows.first()).toHaveAttribute('data-library-app', 'broken')
     await expect(down).toBeFocused()
-    const search = page.getByRole('searchbox', { name: 'Search library apps' })
-    await search.fill('Missing')
-    await expect(rows).toHaveCount(1)
-    await expect(up).toBeDisabled(); await expect(down).toBeDisabled()
-    await search.fill('')
     await page.getByRole('button', { name: /Save order/i }).click()
     await expect.poll(() => writes).toEqual([{ path: '/api/apps/reorder', body: { order: ['broken', 'control', 'long'] } }])
-    await expect(rows.first()).toHaveAttribute('data-library-app', 'broken')
+    await expect(page.locator('[data-library-body] [data-library-app]').first()).toHaveAttribute('data-library-app', 'broken')
     await expect(page.getByRole('button', { name: /Save order/i })).toHaveCount(0)
     const more = page.locator('[data-library-more="broken"]')
     await more.locator('summary').focus(); await page.keyboard.press('Enter')
@@ -254,7 +256,7 @@ for (const width of [390, 1280]) {
     const writes = await mockHost(page)
     await page.goto('/#/config')
     await page.locator('#sunshine_name').fill('Edited Fixture Host')
-    const bar = page.locator('.settings-command-bar'), restart = bar.getByRole('button', { name: 'Save and restart Polaris', exact: true })
+    const bar = page.locator('.settings-command-bar'), restart = bar.getByRole('button', { name: 'Save and Restart Polaris', exact: true })
     const mentions = () => bar.locator('*').evaluateAll(nodes => nodes.filter(n => !n.children.length && /disconnects any active streams/.test(n.textContent)).length)
     expect(await mentions()).toBe(1)
     await expect(restart).toHaveAccessibleDescription(/disconnects any active streams/)
@@ -283,7 +285,7 @@ for (const width of [390, 1280]) {
     const bar = page.locator('.settings-command-bar')
     await fits(bar, width)
     for (const button of await bar.getByRole('button').all()) await fits(button, width)
-    const search = page.getByRole('searchbox', { name: 'Search settings', exact: true })
+    const search = page.getByRole('searchbox', { name: 'Search Settings', exact: true })
     await search.fill('Server Name'); await search.press('Enter')
     await expect(page.locator('#sunshine_name')).toBeFocused()
     await search.fill(''); await search.press('Escape')
@@ -385,9 +387,9 @@ async function openDirectorSidebar(page, width, font) {
   expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe('director')
   // The phone shell (a drawer behind the menu button) is chosen by the shell's width in rem, so
   // doubled text can use it at desktop widths too.
-  const menu = page.locator('[data-mobile-header]').getByRole('button', { name: 'Toggle navigation' })
+  const menu = page.locator('[data-mobile-header]').getByRole('button', { name: 'Toggle Navigation' })
   if (await menu.isVisible()) await menu.click()
-  const toggle = page.getByRole('button', { name: 'Choose theme' })
+  const toggle = page.getByRole('button', { name: 'Choose Theme' })
   await expect(toggle).toBeVisible()
   return { writes, toggle }
 }
@@ -570,7 +572,7 @@ test.describe('phone and tablet orientations', () => {
         await page.evaluate(() => { window.__mockStats = { streaming: false } })
         await expect(page.locator('[data-dashboard-play-rail]')).toBeVisible()
 
-        const menu = page.locator('[data-mobile-header]').getByRole('button', { name: 'Toggle navigation' })
+        const menu = page.locator('[data-mobile-header]').getByRole('button', { name: 'Toggle Navigation' })
         const drawer = page.locator('#polaris-sidebar')
         const drawerMode = await menu.isVisible()
         measured.drawerMode = drawerMode
@@ -586,15 +588,15 @@ test.describe('phone and tablet orientations', () => {
         }
         await openDrawer()
         measured.drawer = (await withinViewport(drawer, `${label} drawer`)).box
-        const controls = [...await drawer.getByRole('link').all(), drawer.getByRole('button', { name: 'Choose theme' }),
-          drawer.locator('[data-sidebar-sign-out]'), drawer.getByRole('button', { name: /^Open command palette/ }),
-          drawer.getByRole('button', { name: /^(Collapse|Expand) sidebar$/ })]
+        const controls = [...await drawer.getByRole('link').all(), drawer.getByRole('button', { name: 'Choose Theme' }),
+          drawer.locator('[data-sidebar-sign-out]'), drawer.getByRole('button', { name: /^Open Command Palette/ }),
+          drawer.getByRole('button', { name: /^(Collapse|Expand) Sidebar$/ })]
         for (const control of controls) {
           await reachable(control, `${label} drawer control ${await control.getAttribute('aria-label') || (await control.textContent()).trim()}`)
         }
 
         // Touch opens the picker; it sits wholly on screen and every full name can be scrolled to.
-        const appearance = drawer.getByRole('button', { name: 'Choose theme' })
+        const appearance = drawer.getByRole('button', { name: 'Choose Theme' })
         await appearance.scrollIntoViewIfNeeded()
         await appearance.tap()
         const listbox = page.getByRole('listbox', { name: 'Theme' })
@@ -697,9 +699,9 @@ test.describe('phone and tablet orientations', () => {
 
         // Navigate through the shell to Library, Settings and Devices, then an unavailable host.
         const essentials = {
-          Library: [page.getByRole('button', { name: 'Import Games', exact: true }), page.getByRole('button', { name: 'Add New', exact: true })],
-          Settings: [page.getByRole('button', { name: 'Save', exact: true }), page.getByRole('button', { name: 'Save and restart Polaris', exact: true })],
-          Devices: [page.getByRole('radiogroup', { name: 'Access for this device' }).getByRole('radio').first()],
+          Library: [page.getByRole('button', { name: 'Add games', exact: true }), page.getByRole('button', { name: 'Select Games', exact: true })],
+          Settings: [page.getByRole('button', { name: 'Save', exact: true }), page.getByRole('button', { name: 'Save and Restart Polaris', exact: true })],
+          Devices: [page.getByRole('radiogroup', { name: 'Access for This Device', exact: true }).getByRole('radio').first()],
         }
         for (const [name, marker] of [['Library', '[data-library-app]'], ['Settings', '.settings-command-bar'], ['Devices', '.page-title']]) {
           await openDrawer()
@@ -747,7 +749,8 @@ for (const width of [390, 1280]) {
       await page.addInitScript(size => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${size}px` }), font)
       await page.goto('/#/apps')
       await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible()
-      await page.getByRole('button', { name: 'Import Games', exact: true }).click()
+      await page.locator('[data-library-add]').click()
+      await page.locator('[data-library-add-review]').click()
       const rows = page.locator('[data-rom-readiness] .grid > div')
       await expect(rows).toHaveCount(2)
       await expect(page.locator('[data-rom-folder]')).toHaveCount(2)
@@ -796,7 +799,7 @@ for (const [width, height] of [[1289, 864], [1920, 1080]]) {
         await (page.url() === 'about:blank' ? page.goto('/#/') : page.reload())
         await expect(page.locator('[data-dashboard-play-rail]')).toBeVisible()
         await page.evaluate(() => document.fonts.ready)
-        const row = page.getByRole('button', { name: /^Open command palette/ })
+        const row = page.getByRole('button', { name: /^Open Command Palette/ })
         await expect(row.locator('kbd')).toHaveText(chip)
         measured[platform] = await row.evaluate(button => {
           const box = node => node.getBoundingClientRect().toJSON()

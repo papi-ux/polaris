@@ -195,7 +195,7 @@ describe('device joined notices from existing feeds', () => {
     expect(notice.textContent).toContain('<b>Steam Deck</b> (Nova) joined')
     expect(notice.querySelector('b')).toBeNull()
     expect(notice.getAttribute('aria-live')).toBe('polite')
-    expect(notice.querySelector('button').getAttribute('aria-label')).toBe('Dismiss notification')
+    expect(notice.querySelector('button').getAttribute('aria-label')).toBe('Dismiss Notification')
     notice.querySelector('button').click()
     await nextTick()
     expect(toasts.value).toHaveLength(0)

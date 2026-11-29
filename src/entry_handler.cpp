@@ -464,15 +464,33 @@ namespace {
       });
       return capture;
     };
-    // The account database on an ostree image reads /usr/lib/group too, so getgrnam finds a group that
-    // usermod, which writes /etc/group only, cannot add anyone to.
-    host.group_only_in_image = [](std::string_view group) {
-      return platf::input_access::host_is_ostree_booted() &&
-             platf::kms_enable::group_defined_only_in_image(
-               platf::kms_enable::read_small_file("/etc/group"),
-               platf::kms_enable::read_small_file("/usr/lib/group"),
-               group
-             );
+    // On an ostree image /usr/lib/group holds a layered package's groups. There an account joins
+    // polaris-kms through systemd's userdb, because a line in /etc/group stops rpm-ostree from
+    // applying any change, so host setup reads what NSS asks and writes the membership file as root.
+    host.ostree_booted = [] {
+      return platf::input_access::host_is_ostree_booted();
+    };
+    host.nsswitch = [] {
+      return platf::kms_enable::read_small_file("/etc/nsswitch.conf");
+    };
+    host.own_by_root = [](const fs::path &path) {
+      return ::chown(path.c_str(), 0, 0) == 0;
+    };
+    // The same walk groupdel makes before it refuses to remove an account's primary group.
+    host.primary_group_of = [](std::uint32_t gid) -> std::optional<std::string> {
+      std::optional<std::string> holder;
+      setpwent();
+      while (const auto *pw = getpwent()) {
+        if (pw->pw_gid == gid && pw->pw_name) {
+          holder = pw->pw_name;
+          break;
+        }
+      }
+      endpwent();
+      return holder;
+    };
+    host.account_exists = [](const std::string &name) {
+      return getpwnam(name.c_str()) != nullptr;
     };
     return host;
   }
@@ -516,7 +534,8 @@ namespace {
       << "  Options:"sv << std::endl
       << "    --enable-kms            Point the user service at the DRM/KMS capture helper from the"sv << std::endl
       << "                            polaris-kms package, and add this account to the polaris-kms"sv << std::endl
-      << "                            group. The package carries the capability, so an update cannot"sv << std::endl
+      << "                            group (on rpm-ostree hosts through systemd's userdb, never"sv << std::endl
+      << "                            /etc/group). The package carries the capability, so an update cannot"sv << std::endl
       << "                            take it away. A session picks up its groups at login, so until"sv << std::endl
       << "                            the account logs in again with that group, this parks the"sv << std::endl
       << "                            change where systemd ignores it and capture stays as it was."sv << std::endl
@@ -525,7 +544,8 @@ namespace {
       << "    --disable-kms           Stop running the helper, and undo what older releases did by"sv << std::endl
       << "                            hand: take the capability off the binary, remove the copy of it"sv << std::endl
       << "                            at "sv << platf::user_unit::guide_runtime_copy << " if the old recipe made one,"sv << std::endl
-      << "                            and remove the service drop-in that pointed at either"sv << std::endl
+      << "                            and remove the service drop-in that pointed at either, and the"sv << std::endl
+      << "                            userdb membership file --enable-kms wrote on an rpm-ostree host"sv << std::endl
       << "    --enable-headless-boot  Enable lingering for the invoking account and hook the"sv << std::endl
       << "                            Polaris user service into default.target, so it starts at"sv << std::endl
       << "                            boot before anyone logs in"sv << std::endl

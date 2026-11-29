@@ -19,6 +19,9 @@
 #include "process_environment.h"
 
 #include "session_manager.h"
+#ifdef POLARIS_BUILD_GIO
+  #include "steamos_bus.h"
+#endif
 #include "../../config.h"
 #include "../../logging.h"
 
@@ -49,9 +52,6 @@
 using namespace std::literals;
 
 namespace session_manager {
-
-  // D-Bus inhibitor cookie (0 = not inhibited)
-  static uint32_t screensaver_cookie = 0;
 
   // Edit mode watchdog
   static std::atomic<bool> g_watchdog_running{false};
@@ -109,9 +109,6 @@ namespace session_manager {
   // on SIGKILL and on a segfault — no supervision required.
   // ---------------------------------------------------------------------
 
-  static pid_t g_inhibitor_pid = -1;
-  static int g_inhibitor_anchor_fd = -1;
-
   static void reap_inhibitor(pid_t pid) {
     // `cat` exits as soon as it sees EOF, so a short poll normally suffices.
     for (int i = 0; i < 20; ++i) {
@@ -127,12 +124,7 @@ namespace session_manager {
     waitpid(pid, nullptr, 0);
   }
 
-  static bool start_systemd_inhibitor() {
-    if (g_inhibitor_anchor_fd >= 0) {
-      BOOST_LOG(debug) << "session_manager: idle inhibitor already held"sv;
-      return true;
-    }
-
+  bool lock_inhibitor_t::start_systemd_inhibitor() {
     int fds[2] = {-1, -1};
     if (pipe2(fds, O_CLOEXEC) != 0) {
       BOOST_LOG(warning) << "session_manager: could not create idle inhibitor pipe: "sv << strerror(errno);
@@ -204,29 +196,23 @@ namespace session_manager {
       return false;
     }
 
-    g_inhibitor_anchor_fd = fds[1];
-    g_inhibitor_pid = pid;
+    anchor_fd = fds[1];
+    child_pid = pid;
 
     BOOST_LOG(info) << "session_manager: idle inhibitor held by pid ["sv << pid
                     << "]; it is released automatically if Polaris exits"sv;
     return true;
   }
 
-  static void stop_systemd_inhibitor() {
-    if (g_inhibitor_anchor_fd < 0) {
-      return;
+  lock_inhibitor_t::~lock_inhibitor_t() {
+    // A private ScreenSaver connection closes with this object. Disconnecting
+    // releases only this sender's requests, even if the service has restarted
+    // and is now issuing the same cookie numbers to different applications.
+    if (anchor_fd >= 0) {
+      close(anchor_fd);
+      reap_inhibitor(child_pid);
+      BOOST_LOG(info) << "session_manager: idle inhibitor released"sv;
     }
-
-    const auto pid = g_inhibitor_pid;
-    close(g_inhibitor_anchor_fd);
-    g_inhibitor_anchor_fd = -1;
-    g_inhibitor_pid = -1;
-
-    if (pid > 0) {
-      reap_inhibitor(pid);
-    }
-
-    BOOST_LOG(info) << "session_manager: idle inhibitor released"sv;
   }
 
   static std::string shell_quote(std::string_view value) {
@@ -526,6 +512,7 @@ namespace session_manager {
       BOOST_LOG(warning) << "session_manager: Environment validation failed, session may not work correctly"sv;
     }
 
+    state.inhibitor = inhibit_lock();
     state.valid = true;
     BOOST_LOG(info) << "session_manager: Session state saved (cage-as-window mode, no display config to save)"sv;
     return state;
@@ -577,16 +564,13 @@ namespace session_manager {
     }
   }
 
-  void restore_state(const desktop_state_t &state) {
+  void restore_state(desktop_state_t &state) {
     if (!state.valid) {
       BOOST_LOG(warning) << "session_manager: No valid state to restore"sv;
       return;
     }
 
-    // Release lock inhibitor if we held one
-    if (state.lock_inhibited) {
-      release_lock();
-    }
+    state.inhibitor.reset();
 
     // Stop the edit mode watchdog (it will do post-session cleanup on its own)
     stop_edit_mode_watchdog();
@@ -594,45 +578,35 @@ namespace session_manager {
     BOOST_LOG(info) << "session_manager: Session state restored"sv;
   }
 
-  bool inhibit_lock() {
-    // Use dbus-send to call org.freedesktop.ScreenSaver.Inhibit
-    // This prevents the screen saver and lock screen from activating
-    auto result = exec(
-      "dbus-send --session --print-reply --dest=org.freedesktop.ScreenSaver "
-      "/org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver.Inhibit "
-      "string:'polaris' string:'Game streaming active' 2>/dev/null "
-      "| grep uint32 | awk '{print $2}'"
-    );
-
-    if (!result.empty()) {
-      try {
-        screensaver_cookie = static_cast<uint32_t>(std::stoul(result));
-        BOOST_LOG(info) << "session_manager: Lock screen inhibited (cookie="sv
-                        << screensaver_cookie << ")"sv;
-        return true;
-      } catch (...) {}
+  std::unique_ptr<lock_inhibitor_t> inhibit_lock() {
+    std::unique_ptr<lock_inhibitor_t> inhibitor {new lock_inhibitor_t};
+#ifdef POLARIS_BUILD_GIO
+    namespace bus = prelaunch::steamos::bus;
+    // Use the streaming desktop's session bus. A short-lived dbus-send used to
+    // get a valid cookie and disconnect before KDE could enforce the request.
+    g_autofree gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    if (address) {
+      const bus::budget_t budget {bus::clock_t::now() + 2s, {}};
+      std::string error;
+      auto connection = bus::client_t::connect({address}, budget, error);
+      if (connection) {
+        auto reply = connection->call("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                                      "org.freedesktop.ScreenSaver", "Inhibit",
+                                      g_variant_new("(ss)", "polaris", "Game streaming active"),
+                                      G_VARIANT_TYPE("(u)"), budget);
+        if (reply.ok()) {
+          guint32 cookie;
+          g_variant_get(reply.value.get(), "(u)", &cookie);
+          inhibitor->screensaver = std::move(connection);
+          BOOST_LOG(info) << "session_manager: Lock screen inhibited (cookie="sv << cookie << ")"sv;
+          return inhibitor;
+        }
+      }
     }
-
-    // D-Bus ScreenSaver is often missing under pure gamescope/headless user units;
-    // systemd-inhibit is the normal path there — do not warn as if streaming is broken.
+#endif
     BOOST_LOG(info) << "session_manager: ScreenSaver.Inhibit unavailable; using systemd-inhibit fallback"sv;
-
-    return start_systemd_inhibitor();
-  }
-
-  void release_lock() {
-    if (screensaver_cookie > 0) {
-      std::string cmd =
-        "dbus-send --session --print-reply --dest=org.freedesktop.ScreenSaver "
-        "/org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver.UnInhibit "
-        "uint32:" + std::to_string(screensaver_cookie) + " 2>/dev/null";
-      run(cmd);
-      BOOST_LOG(info) << "session_manager: Lock screen inhibitor released (cookie="sv
-                      << screensaver_cookie << ")"sv;
-      screensaver_cookie = 0;
-    }
-
-    stop_systemd_inhibitor();
+    if (!inhibitor->start_systemd_inhibitor()) return nullptr;
+    return inhibitor;
   }
 
   bool is_screen_locked() {
@@ -921,13 +895,6 @@ namespace session_manager {
     g_run_hook = nullptr;
   }
 
-  bool inhibitor_held_for_tests() {
-    return g_inhibitor_anchor_fd >= 0;
-  }
-
-  pid_t inhibitor_pid_for_tests() {
-    return g_inhibitor_pid;
-  }
 #endif
 
 }  // namespace session_manager

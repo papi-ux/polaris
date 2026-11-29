@@ -1,0 +1,58 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "publisher": "Test fixture",
+  "id": "launcher-icons",
+  "name": "Synthetic launcher artwork",
+  "kind": "artwork",
+  "records": [
+    {
+      "id": "heroic",
+      "title": "Heroic",
+      "credit": "Generated solid-color test images",
+      "images": {
+        "icon": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQkEsBIgYIBQARtgKpe3y42QAAAABJRU5ErkJggg==",
+        "poster": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQ8E4BIgYIBQAWogNdB0pMwgAAAABJRU5ErkJggg==",
+        "hero": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQqEgBIgYIBQAbjgQRJp5WVgAAAABJRU5ErkJggg==",
+        "logo": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQWJoCRAwQCgAgegTF0ZBkwAAAAABJRU5ErkJggg=="
+      },
+      "metadata": {
+        "tags": [
+          "Launcher"
+        ]
+      }
+    },
+    {
+      "id": "lutris",
+      "title": "Lutris",
+      "credit": "Generated solid-color test images",
+      "images": {
+        "icon": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOIkksBIgYIBQAX9gNxACx74QAAAABJRU5ErkJggg==",
+        "poster": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOI8k4BIgYIBQAc4gQltkA0LAAAAABJRU5ErkJggg==",
+        "hero": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOIqkgBIgYIBQAhzgTZ45/zUgAAAABJRU5ErkJggg==",
+        "logo": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOIWpoCRAwQCgAmugWNu/ovPAAAAABJRU5ErkJggg=="
+      },
+      "metadata": {
+        "tags": [
+          "Launcher"
+        ]
+      }
+    },
+    {
+      "id": "steam",
+      "title": "Steam Big Picture",
+      "credit": "Generated solid-color test images",
+      "images": {
+        "icon": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPokUsBIgYIBQAeNgQ5oqD14AAAAABJRU5ErkJggg==",
+        "poster": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPo8U4BIgYIBQAjIgTtY3UItwAAAABJRU5ErkJggg==",
+        "hero": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPoqUgBIgYIBQAoDgWhMZDqeQAAAABJRU5ErkJggg==",
+        "logo": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPoWZoCRAwQCgAs+gZVfpVDEwAAAABJRU5ErkJggg=="
+      },
+      "metadata": {
+        "tags": [
+          "Launcher"
+        ]
+      }
+    }
+  ]
+}

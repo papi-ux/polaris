@@ -604,3 +604,110 @@ TEST(ConfigLiveApplyTests, SteamGridDbKeyIsReadThroughTheLockedAccessor) {
     EXPECT_NE(source.find("config::steamgriddb_api_key()"), std::string::npos) << file;
   }
 }
+
+namespace {
+  using nlohmann::json;
+
+  json saved_catalog_game() {
+    return {
+      {"name", "Namesake"}, {"uuid", "1fa2b004-64a0-4ffb-a988-000000000042"},
+      {"source", "catalog"}, {"game-category", "game"}, {"catalog-source-id", "sample-shelf"},
+      {"catalog-record-id", "sample-edition"}, {"catalog-launch", {{"action", "desktop-id"}, {"target", "org.example.Sample.desktop"}}},
+      {"cmd", ""}, {"detached", {"gtk-launch org.example.Sample.desktop"}},
+      {"image-path", "fixture-cover.png"}, {"catalog-region", "original"}
+    };
+  }
+}  // namespace
+
+TEST(AppEditorCatalog, RegionEditRoundTripsTheHostCreatedClassificationAndRoute) {
+  const auto imported = saved_catalog_game();
+  const json namesake = {{"name", imported.at("name")}, {"source", "manual"},
+    {"uuid", "1fa2b004-64a0-4ffb-a988-000000000043"}, {"image-path", "manual.png"}};
+  const auto saved = json::array({namesake, imported});
+  auto edit = imported;
+  edit["catalog-region"] = "updated";
+  auto expected = edit;
+  std::string error;
+  ASSERT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error)) << error;
+  EXPECT_EQ(edit, expected);
+  EXPECT_EQ(saved, json::array({namesake, imported}));
+
+  for (const char *key : {"source", "cmd", "detached", "catalog-source-id", "catalog-record-id", "catalog-launch"}) {
+    edit.erase(key);  // Older editors may omit fields owned by the host.
+  }
+  ASSERT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error)) << error;
+  EXPECT_EQ(edit, expected);
+}
+
+TEST(AppEditorCatalog, EmptyEditorControlsPreserveTheImportedLaunchFieldsOnRename) {
+  for (const std::string key : {"cmd", "detached"}) {
+    SCOPED_TRACE(key);
+    auto imported = saved_catalog_game();
+    if (key == "detached") imported["cmd"] = "polaris --catalog-local-game fixture";
+    imported.erase(key);
+    const auto saved = json::array({imported});
+    auto renamed = imported;
+    renamed["name"] = "My Lantern Sprint";
+    auto edit = renamed;
+    edit[key] = key == "cmd" ? json("") : json::array();
+
+    std::string error;
+    ASSERT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error)) << error;
+    EXPECT_EQ(edit, renamed);
+    edit[key] = key == "cmd" ? json("another-entry") : json::array({"another-entry"});
+    EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error));
+  }
+}
+
+TEST(AppEditorCatalog, CatalogSourceCannotBeClaimedOrRetargetedByEditingMetadata) {
+  const auto imported = saved_catalog_game();
+  const json namesake = {{"name", imported.at("name")}, {"source", "manual"},
+    {"uuid", "1fa2b004-64a0-4ffb-a988-000000000043"}};
+  const auto saved = json::array({namesake, imported});
+  std::string error;
+  for (const auto &uuid : {std::string{}, namesake.at("uuid").get<std::string>(), std::string{"1fa2b004-64a0-4ffb-a988-000000000044"}}) {
+    auto edit = imported;
+    edit["uuid"] = uuid;
+    edit["game-category"] = "cinematic";
+    EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error));
+  }
+  const auto changes = json::object({
+      {"source", "manual"}, {"cmd", "another-entry"}, {"detached", {"another-entry"}},
+      {"catalog-launch", {{"action", "desktop-id"}, {"target", "org.example.Other.desktop"}}},
+      {"catalog-source-id", "other-source"}, {"catalog-record-id", "other-record"}
+    });
+  for (const auto &[field, value] : changes.items()) {
+    SCOPED_TRACE(field);
+    auto edit = imported;
+    edit[field] = value;
+    EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error));
+  }
+  auto ambiguous = imported;
+  EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(ambiguous, json::array({imported, imported}), error));
+}
+
+TEST(AppEditorCatalog, PreservesTheExistingValidationOfOrdinaryFields) {
+  auto imported = saved_catalog_game();
+  std::string error;
+  auto saved = json::array({imported});
+  auto edit = imported;
+  edit["game-category"] = "invented";
+  EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error));
+  edit = imported;
+  edit["exit-timeout"] = -1;
+  EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error));
+  edit = imported;
+  edit["game-category"] = "cinematic";
+  EXPECT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error)) << error;
+  edit["source"] = "manual";
+  edit["game-category"] = "game";
+  EXPECT_FALSE(confighttp::validation::prepare_app_payload_for_save(edit, json::array(), error));
+  edit["game-category"] = "vr";
+  EXPECT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, json::array(), error)) << error;
+
+  imported["source"] = "steam";  // Other confirmed imports can also carry the generic game category.
+  imported.erase("catalog-launch");
+  saved = json::array({imported});
+  edit = imported;
+  EXPECT_TRUE(confighttp::validation::prepare_app_payload_for_save(edit, saved, error)) << error;
+}

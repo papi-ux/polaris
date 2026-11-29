@@ -32,9 +32,11 @@ async function render() {
 const order = () => view.findAll('[data-library-app]').map(n => n.attributes('data-library-app'))
 afterEach(() => { view?.unmount(); view = null; vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-describe('Library button reorder', () => {
+describe('Library button reorder in Arrange for Devices', () => {
   it('moves a canonical neighbor locally and persists only with explicit Save order', async () => {
     await render()
+    expect(view.find('[data-move-up]').exists()).toBe(false)
+    await view.vm.startArrange()
     expect(view.get('[data-move-up="a"]').attributes('disabled')).toBeDefined()
     expect(view.get('[data-move-down="c"]').attributes('disabled')).toBeDefined()
     await view.get('[data-move-down="a"]').trigger('click')
@@ -48,14 +50,15 @@ describe('Library button reorder', () => {
     expect(posted).toHaveLength(1)
     expect(JSON.parse(posted[0][1].body)).toEqual({ order: ['b', 'a', 'c'] })
   })
-  it('refuses hidden-neighbor reorder while searched, busy or dragging', async () => {
+  it('refuses reorder outside Arrange for Devices, and while busy or dragging', async () => {
     await render()
     view.vm.librarySearch = 'Control'; await nextTick()
     expect(order()).toEqual(['a'])
-    expect(view.get('[data-move-down="a"]').attributes('disabled')).toBeDefined()
+    // Browsing never writes the published order, filtered or not.
     await view.vm.moveLibraryApp(catalog[0], 1)
     view.vm.librarySearch = ''; await nextTick()
     expect(order()).toEqual(['a', 'b', 'c'])
+    await view.vm.startArrange()
     view.vm.actionDisabled = true; await nextTick()
     await view.vm.moveLibraryApp(catalog[0], 1)
     view.vm.actionDisabled = false
@@ -68,6 +71,7 @@ describe('Library button reorder', () => {
   })
   it('rejects boundary, unknown entry and invalid direction moves', async () => {
     await render()
+    await view.vm.startArrange()
     for (const [app, direction] of [[catalog[0],-1],[catalog[2],1],[{uuid:'unknown'},1],[catalog[1],0],[{},1]]) {
       await view.vm.moveLibraryApp(app, direction)
     }

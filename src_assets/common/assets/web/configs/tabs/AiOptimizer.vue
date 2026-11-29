@@ -683,17 +683,17 @@ onBeforeUnmount(() => {
     <div class="grid gap-6 xl:grid-cols-[1.4fr_0.9fr]">
       <div class="space-y-6">
         <section class="settings-section space-y-5">
-          <div class="flex items-start justify-between gap-4">
-            <div>
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 basis-52">
               <div class="section-kicker">{{ $t('config.ai_setup_kicker') }}</div>
               <h3 class="settings-section-title mt-2">{{ $t('config.ai_setup_title', { provider: currentProvider.name }) }}</h3>
               <p class="settings-section-copy mt-2">{{ $t('config.ai_setup_copy', { provider: currentProvider.name }) }}</p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex max-w-full flex-wrap items-center gap-2">
               <button
                 type="button"
                 @click="resetProviderDefaults"
-                class="focus-ring inline-flex items-center rounded-full border border-storm/40 px-2.5 py-1 text-[11px] font-medium text-storm transition-colors hover:border-ice/30 hover:text-silver">
+                class="focus-ring compact-action border-storm/40 text-storm hover:border-ice/30 hover:text-silver">
                 {{ $t('config.ai_reset_defaults') }}
               </button>
               <span class="inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium" :class="providerPill(currentProvider.id)">
@@ -746,7 +746,7 @@ onBeforeUnmount(() => {
                   type="button"
                   @click="refreshModelCatalog()"
                   :disabled="modelsLoading || !canRefreshModels"
-                  class="inline-flex items-center gap-2 rounded-full border border-storm/40 px-2.5 py-1 text-[11px] font-medium text-storm transition-colors hover:border-ice/30 hover:text-silver disabled:cursor-not-allowed disabled:opacity-50">
+                  class="focus-ring compact-action border-storm/40 text-storm hover:border-ice/30 hover:text-silver">
                   <svg v-if="modelsLoading" class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
                   <span>{{ modelsLoading ? $t('config.ai_refreshing') : $t('config.ai_refresh_list') }}</span>
                 </button>
@@ -769,8 +769,9 @@ onBeforeUnmount(() => {
                   v-for="model in featuredModelSuggestions"
                   :key="model.id"
                   type="button"
+                  :aria-pressed="config.ai_model === model.id"
                   @click="config.ai_model = model.id"
-                  class="inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors"
+                  class="focus-ring compact-action"
                   :class="config.ai_model === model.id ? 'border-ice/40 bg-ice/10 text-ice' : model.origin === 'live' ? 'border-success/20 bg-success/8 text-success-bright hover:border-success/35' : 'border-storm/40 bg-void/30 text-storm hover:border-ice/30 hover:text-silver'">
                   {{ model.id }}
                 </button>
@@ -829,16 +830,16 @@ onBeforeUnmount(() => {
               <span>{{ $t('config.ai_key_stored_copy') }}</span>
               <button
                 type="button"
-                class="rounded-full border border-success/25 px-2.5 py-1 text-[11px] font-medium text-success-bright transition-colors hover:border-danger/40 hover:text-danger-bright"
+                class="focus-ring compact-action border-success/25 text-success-bright hover:border-danger/40 hover:text-danger-bright"
                 @click="config.clear_ai_api_key = true; config.ai_api_key = ''">
                 {{ $t('config.ai_key_clear') }}
               </button>
             </div>
-            <div v-else-if="config.clear_ai_api_key" class="mb-2 flex items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger/8 px-3 py-2 text-xs text-danger-bright">
-              <span>{{ $t('config.ai_key_will_remove') }}</span>
+            <div v-else-if="config.clear_ai_api_key" class="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger/8 px-3 py-2 text-xs text-danger-bright">
+              <span class="min-w-0 flex-1 basis-44">{{ $t('config.ai_key_will_remove') }}</span>
               <button
                 type="button"
-                class="rounded-full border border-danger/30 px-2.5 py-1 text-[11px] font-medium text-danger-bright transition-colors hover:border-ice/40 hover:text-ice"
+                class="focus-ring compact-action border-danger/30 text-danger-bright hover:border-ice/40 hover:text-ice"
                 @click="config.clear_ai_api_key = false">
                 {{ $t('config.ai_key_keep') }}
               </button>
@@ -1002,15 +1003,15 @@ onBeforeUnmount(() => {
 
       <div class="space-y-6">
         <details class="settings-section settings-section-compact settings-disclosure" :open="false">
-          <summary class="settings-disclosure-summary">
-            <div>
+          <summary class="settings-disclosure-summary flex-wrap">
+            <div class="min-w-0 flex-1 basis-48">
               <div class="section-kicker">{{ $t('config.ai_runtime_kicker') }}</div>
               <div class="settings-section-title mt-2 text-base">{{ $t('config.ai_runtime_title') }}</div>
               <div class="settings-summary-copy">{{ $t('config.ai_runtime_copy') }}</div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <span
-                class="inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium"
+                class="inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium"
                 :class="draftMatchesRuntime ? 'border-success/20 bg-success/8 text-success' : 'border-warning/20 bg-warning/8 text-warning-bright'">
                 {{ draftMatchesRuntime ? $t('config.ai_in_sync') : $t('config.ai_unsaved_draft') }}
               </span>
@@ -1103,16 +1104,17 @@ onBeforeUnmount(() => {
               <span class="px-1.5 py-0.5 rounded text-xs font-mono bg-twilight text-silver">{{ Array.isArray(aiCache) ? aiCache.length : 0 }}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button
-                type="button"
-                @click.stop="handleClearCache"
-                class="focus-ring text-xs text-storm hover:text-danger transition-colors"
-                :class="{ 'opacity-50 pointer-events-none': !Array.isArray(aiCache) || aiCache.length === 0 }">
-                {{ $t('config.ai_cache_clear_all') }}
-              </button>
               <svg class="settings-disclosure-chevron h-4 w-4 text-storm" :class="{ 'rotate-180': cacheExpanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
             </div>
           </summary>
+          <button
+            type="button"
+            class="focus-ring compact-action self-start border-danger/40 text-danger-bright hover:bg-danger/10"
+            :disabled="!Array.isArray(aiCache) || aiCache.length === 0"
+            @click="handleClearCache">
+            {{ $t('config.ai_cache_clear_all') }}
+          </button>
+
           <div class="settings-disclosure-body text-sm text-storm">{{ $t('config.ai_cache_copy') }}</div>
 
           <div v-if="cacheExpanded && Array.isArray(aiCache) && aiCache.length > 0" class="space-y-2 max-h-96 overflow-y-auto scrollbar-hidden">

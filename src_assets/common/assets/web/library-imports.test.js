@@ -6,7 +6,9 @@ describe('Library source names', () => {
   it('names every source properly and leaves an unknown one as it came', () => {
     expect(['steam', 'lutris', 'heroic', 'emulator', 'epic_launcher'].map((source) => sourceLabel(source)))
       .toEqual(['Steam', 'Lutris', 'Heroic', 'Emulator', 'Epic'])
-    expect(sourceLabel('manual')).toBe('manual')
+    expect(sourceLabel('manual')).toBe('Manual')
+    expect(sourceLabel('catalog')).toBe('Marketplace')
+    expect(sourceLabel('mIxEd source')).toBe('mIxEd source')
     expect(sourceLabel()).toBe('Unknown')
   })
 

@@ -63,7 +63,8 @@ else()
 endif()
 
 file(GLOB_RECURSE WEB_UI_SOURCE_FILES CONFIGURE_DEPENDS
-        "${CMAKE_SOURCE_DIR}/src_assets/common/assets/web/*")
+        "${CMAKE_SOURCE_DIR}/src_assets/common/assets/web/*"
+        "${CMAKE_SOURCE_DIR}/docs/examples/community-repository/*.json")
 
 # Keep the npm stamp under node_modules so removing node_modules invalidates incremental builds.
 set(WEB_UI_NPM_STAMP "${CMAKE_SOURCE_DIR}/node_modules/.polaris-web-ui-npm.stamp")
@@ -90,6 +91,7 @@ add_custom_command(
         DEPENDS
             "${WEB_UI_NPM_STAMP}"
             "${CMAKE_SOURCE_DIR}/vite.config.js"
+            "${CMAKE_SOURCE_DIR}/docs/plugin-repositories.md"
             "${CMAKE_SOURCE_DIR}/eslint.config.js"
             ${WEB_UI_SOURCE_FILES}
         COMMAND_EXPAND_LISTS

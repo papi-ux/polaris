@@ -35,7 +35,7 @@
             <button
               type="button"
               class="focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-storm transition-[background-color,color] duration-200 hover:bg-deep/50 hover:text-silver"
-              aria-label="Dismiss notification"
+              aria-label="Dismiss Notification"
               @click="dismiss(t.id)"
             >
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18 18 6M6 6l12 12"/></svg>

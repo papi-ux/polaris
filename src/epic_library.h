@@ -33,14 +33,17 @@ namespace epic_library {
   std::optional<control_request_t> parse_control_request(std::string_view bytes);
   snapshot_t parse_installations(std::string_view bytes, const std::filesystem::path &data_root);
   snapshot_t read_installations(const std::filesystem::path &data_root);
-  snapshot_t scan(const std::vector<std::filesystem::path> &homes);
+  struct heroic_access_t { bool native = true, flatpak = true; };
+  // Resolve one previously saved official launch identity without consulting another launcher.
+  std::optional<installation_t> resolve_saved(const std::vector<std::filesystem::path> &homes, const identity_t &identity);
+  snapshot_t scan(const std::vector<std::filesystem::path> &homes, heroic_access_t access = {});
   // Exact available metadata content, independent of discovery order. Not a wire identifier.
   bool same_snapshot(const snapshot_t &, const snapshot_t &);
   std::optional<installation_t> find(const snapshot_t &, const identity_t &);
   // A catalog is only a title/identity hint. It never authorizes launch or termination.
   bool matches_heroic_catalog(const identity_t &, std::string_view bytes, std::string *name = nullptr);
   std::optional<identity_t> heroic_identity(const std::string &artifact_id,
-    const std::vector<std::filesystem::path> &homes, std::string *name = nullptr);
+    const std::vector<std::filesystem::path> &homes, std::string *name = nullptr, heroic_access_t access = {});
   std::string launch_uri(const identity_t &);
   std::string launch_command(const std::filesystem::path &launcher, const identity_t &);
   /**

@@ -60,7 +60,7 @@ describe('Mission Control Last session recap', () => {
       client_name: 'Pixel', avg_fps: 118, avg_bitrate_kbps: 21000, quality_grade: 'A' }]))
     vi.setSystemTime(START + 91000)
     await render({ streaming: false, last_session: ended(90) })
-    expect(lastCell().text()).toContain('Last session')
+    expect(lastCell().text()).toContain('Last Session')
     expect(lastCell().classes()).not.toContain('is-recap')
     expect(lastCell().find('a').exists()).toBe(false)
   })
@@ -86,7 +86,7 @@ describe('Mission Control Last session recap', () => {
     link.element.blur()
     await vi.advanceTimersByTimeAsync(RECAP_HOLD_MS); await flushPromises()
     expect(lastCell().classes()).not.toContain('is-recap')
-    expect(lastCell().text()).toContain('Last session')
+    expect(lastCell().text()).toContain('Last Session')
     expect(lastCell().find('a').exists()).toBe(false)
   })
 
@@ -97,7 +97,7 @@ describe('Mission Control Last session recap', () => {
     await receive(live(), { at: 31, connected: false })
     await receive({ streaming: false, last_session: ended(61) }, { at: 61 })
     // This browser still records the session; nothing calls it a stream that just finished.
-    expect(lastCell().text()).toContain('Last session')
+    expect(lastCell().text()).toContain('Last Session')
     expect(lastCell().classes()).not.toContain('is-recap')
     expect(lastCell().find('a').exists()).toBe(false)
   })
@@ -108,7 +108,7 @@ describe('Mission Control Last session recap', () => {
     await receive(live(), { at: 30 })
     // The host says the stream ran 15 minutes; this page saw one minute of it.
     await receive({ streaming: false, last_session: { ...ended(61), started_at: '2026-10-26T19:46:00Z' } }, { at: 61 })
-    expect(lastCell().text()).toContain('Last session')
+    expect(lastCell().text()).toContain('Last Session')
     expect(lastCell().classes()).not.toContain('is-recap')
   })
 })

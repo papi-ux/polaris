@@ -16,18 +16,23 @@ set(CPACK_PACKAGE_ICON ${PROJECT_SOURCE_DIR}/polaris.png)
 set(CPACK_PACKAGE_FILE_NAME "${CMAKE_PROJECT_NAME}")
 set(CPACK_STRIP_FILES YES)
 
-# install common assets
+# The optional Polaris catalog currently targets the Linux host.
+set(common_asset_exclusions PATTERN "web" EXCLUDE)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND common_asset_exclusions PATTERN "marketplace" EXCLUDE)
+endif()
 install(DIRECTORY "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/"
         DESTINATION "${POLARIS_ASSETS_DIR}"
-        PATTERN "web" EXCLUDE)
-# copy assets to build directory, for running without install
-file(GLOB_RECURSE ALL_ASSETS
-        RELATIVE "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/" "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/*")
-list(FILTER ALL_ASSETS EXCLUDE REGEX "^web/.*$")  # Filter out the web directory
-foreach(asset ${ALL_ASSETS})  # Copy assets to build directory, excluding the web directory
-    file(COPY "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/${asset}"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets")
-endforeach()
+        ${common_asset_exclusions})
+# Keep the offline Marketplace bytes current in an existing development build as well.
+file(GLOB marketplace_packages "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/marketplace/packages/*.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/marketplace/index.json"
+        ${marketplace_packages}
+        "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/catalog-library-summary.json")
+# Preserve the export's content-addressed subdirectories when running without install.
+file(COPY "${POLARIS_SOURCE_ASSETS_DIR}/common/assets/"
+        DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets" ${common_asset_exclusions})
 
 # install built vite assets
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/assets/web"

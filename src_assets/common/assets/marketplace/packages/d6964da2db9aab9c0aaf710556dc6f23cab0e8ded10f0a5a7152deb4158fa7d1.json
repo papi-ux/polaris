@@ -1,0 +1,17 @@
+{
+  "api": 13,
+  "id": "libretro-artwork",
+  "kind": "artwork",
+  "name": "Libretro Artwork & Metadata",
+  "publisher": "Polaris",
+  "version": "1.1.0",
+  "provider": "libretro",
+  "permissions": [
+    "read-selected-system-database",
+    "read-selected-box-art",
+    "fill-missing-artwork"
+  ],
+  "roles": [
+    "poster"
+  ]
+}

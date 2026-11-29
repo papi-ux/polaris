@@ -96,7 +96,7 @@ export function describePyroWave(t, support) {
   const result = {
     available,
     hdr: available && pyrowave.hdr === true,
-    lines: [t('config.codec_support_pyrowave_nova_only')],
+    lines: [t('config.codec_support_pyrowave_moonlight')],
     reason: '',
     message: '',
     refusal: null,

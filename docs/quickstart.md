@@ -72,21 +72,32 @@ CachyOS and most pacman-compatible Arch derivatives should start with the Arch p
 
 ## 2. Open the right web console path
 
-**Fresh install:** if this host has never had a Polaris web account, open
-**https://localhost:47990/#/welcome** and create the account. The wizard then walks the rest of
-the setup. GPU and Encoder shows each GPU, the encoder Polaris will use and why, and anything
-hardware encoding still needs, such as the RPM Fusion driver an AMD card needs on Fedora. Launch
-Mode picks where games run, with Private Stream recommended. Network lists the ports and can
-trust your home network with one click, so Nova pairs without a PIN. Two optional steps add a
-SteamGridDB key for covers on non-Steam games and an AI provider for Doctor explanations; both
-can be skipped and set later under Settings. Pair Client comes next, and First App finishes on
-the Applications page. The SteamGridDB key, the AI provider and a trusted network take effect
-right away; an encoder or launch mode change waits for a restart, which the last step offers.
+### Fresh install
 
-**Upgrade or reinstall:** open **https://localhost:47990/#/login** and sign in with the existing
-account. Package upgrades and removals intentionally preserve credentials, pairing keys, settings,
-and the library under `~/.config/polaris`; reinstalling the package does not make the host a new
-first-run installation. If the credentials are no longer known, use the bounded reset in
+If this host has no Polaris console account yet, open **https://localhost:47990/#/welcome**.
+
+1. In **Secure This PC**, create your console account.
+2. In **Check This PC**, review the encoder, display mode and network. Open the details if
+   something needs attention. Changes to the encoder or launch mode can require a restart.
+3. In **Choose How to Play**, select **Trusted Pair with Nova** to trust a network you control.
+   From that network, select this PC in Nova and choose **Trusted Pair**. You can also pair
+   Nova on Android by QR or Moonlight by PIN, or use Browser Stream in a compatible local browser.
+4. In **Choose What to Play** on Linux, a launcher found on this PC can appear under
+   **Suggested for This PC**. Read which files its plugin can access, then connect the
+   source. For example, **Connect Lutris games** lets Polaris read the listed Lutris files.
+   Choose **Review Lutris Games**, then **Review Games** to pick the individual games to add.
+   You can also browse all sources, add a game manually, or use a published **Desktop**.
+   The first-party catalog comes with the Linux host and works offline.
+
+Use **Finish Later** to leave setup and **Continue Setup** in Mission Control to pick up
+where you left off in the same browser. Artwork is available from the Library. AI
+explanations are available under **Settings → AI**.
+
+### Upgrade or reinstall
+
+Open **https://localhost:47990/#/login** and sign in with the existing account. Package upgrades
+and removals preserve credentials, pairing keys, settings, and the library under `~/.config/polaris`.
+If you have lost the credentials, use the bounded reset in
 [Troubleshooting](troubleshooting.md#web-ui-credentials).
 
 > [!TIP]
@@ -97,8 +108,8 @@ first-run installation. If the credentials are no longer known, use the bounded 
 
 ## 3. Confirm the recommended Linux path
 
-Put games in a private runtime instead of on your desktop: in the first-run wizard's Launch Mode
-step, or later under **Settings → Audio/Video → Where games run**, pick **Private Stream**. On an
+To run games in a private environment, review the launch mode in **Check This PC**. You can
+also pick **Private Stream** under **Settings → Audio/Video → Where Games Run**. On an
 NVIDIA card, pick **Private Stream (GPU-native)** instead; it is the best-tested path and keeps
 capture on the GPU. In the config file, those two cards correspond to:
 

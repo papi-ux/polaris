@@ -61,6 +61,8 @@ namespace platf::gamescope_session_helper {
   /// Resolve using POLARIS_GAMESCOPE_SESSION, /proc/self/exe, PATH, and the bundled assets of this build.
   resolution_t resolve_default();
 
+  std::filesystem::path bundled_runtime_library();
+
   bundle_match_t compare_with_bundle(std::string_view installed, std::string_view bundled);
 
   std::string_view describe(bundle_match_t match);

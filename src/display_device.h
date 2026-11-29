@@ -56,6 +56,9 @@ namespace display_device {
   [[nodiscard]] std::string
   map_display_name(const std::string &display_name);
 
+  /// Convert a reported fractional or decimal display refresh rate to hertz.
+  [[nodiscard]] std::optional<double> refresh_rate_hz(const FloatingPoint &value);
+
   /**
    * @brief Configure the display device based on the user configuration and the session information.
    * @note This is a convenience method for calling similar method of a different signature.

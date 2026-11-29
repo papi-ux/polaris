@@ -158,4 +158,53 @@ namespace file_handler {
     out.close();
     return out.fail() ? -1 : 0;
   }
+
+  std::string unwritable_file_reason(const std::filesystem::path &path, const write_obstacle_t &obstacle) {
+    if (obstacle.is_link) {
+      if (obstacle.owner_writable) {
+        return {};
+      }
+      const auto target = obstacle.link_target.string();
+      const bool store = target.starts_with("/nix/store/") || target.starts_with("/gnu/store/");
+      return path.string() + (store ? " is a link into the read-only store at " : " is a link to the read-only file ") + target +
+             ", so Polaris cannot change it. Replace the link with a regular copy of the file.";
+    }
+    if (obstacle.owner_writable) {
+      return {};
+    }
+    return path.string() + " is a read-only file, so Polaris cannot change it. Make it writable, for example with chmod u+w " +
+           path.string() + ".";
+  }
+
+  std::string unwritable_file_reason(const std::filesystem::path &path) {
+    std::error_code error;
+    const auto link = std::filesystem::symlink_status(path, error);
+    if (error) {
+      return {};
+    }
+    write_obstacle_t obstacle;
+    if (std::filesystem::is_symlink(link)) {
+      obstacle.is_link = true;
+      auto target = std::filesystem::read_symlink(path, error);
+      if (error) {
+        return {};
+      }
+      if (target.is_relative()) {
+        target = path.parent_path() / target;
+      }
+      const auto resolved = std::filesystem::weakly_canonical(target, error);
+      obstacle.link_target = error ? target.lexically_normal() : resolved;
+      const auto status = std::filesystem::status(path, error);
+      // A dangling link has nothing to make read-only; a store path is read-only whatever its bits say.
+      obstacle.owner_writable = error || !std::filesystem::exists(status) ?
+                                  true :
+                                  (status.permissions() & std::filesystem::perms::owner_write) != std::filesystem::perms::none &&
+                                    !obstacle.link_target.string().starts_with("/nix/store/");
+    } else if (std::filesystem::is_regular_file(link)) {
+      obstacle.owner_writable = (link.permissions() & std::filesystem::perms::owner_write) != std::filesystem::perms::none;
+    } else {
+      return {};
+    }
+    return unwritable_file_reason(path, obstacle);
+  }
 }  // namespace file_handler

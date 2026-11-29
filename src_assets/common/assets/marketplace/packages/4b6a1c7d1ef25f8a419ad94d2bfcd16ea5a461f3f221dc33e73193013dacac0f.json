@@ -1,0 +1,18 @@
+{
+  "api": 7,
+  "id": "es-de-library",
+  "kind": "artwork",
+  "name": "ES-DE / EmulationStation",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "provider": "selected-gamelist",
+  "permissions": [
+    "read-selected-gamelist",
+    "read-selected-media"
+  ],
+  "roles": [
+    "poster",
+    "hero",
+    "logo"
+  ]
+}

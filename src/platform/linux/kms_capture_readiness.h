@@ -65,7 +65,7 @@ namespace platf::kms_readiness {
     bool in_service = false;  ///< this process belongs to the polaris user service, the one the drop-in points
     bool service_points_at_helper = false;  ///< the user service's drop-ins run the helper
     bool parked = false;  ///< host setup parked that drop-in until the account logs in again
-    bool group_member = false;  ///< the account database puts the account in the polaris-kms group
+    bool group_member = false;  ///< the account's group list puts it in the polaris-kms group, a userdb membership included
     /// Whether the account's service manager holds that group. Read only while a drop-in waits on it.
     kms_enable::session_group_e session_group = kms_enable::session_group_e::no_manager;
   };

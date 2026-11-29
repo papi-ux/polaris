@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "process_app_identity.h"
+
 #ifndef __kernel_entry
   #define __kernel_entry
 #endif
@@ -51,6 +53,7 @@
 #include "steam_lifetime.h"
 #ifdef __linux__
 #include "platform/linux/steam_title_process.h"
+#include "platform/linux/session_manager.h"
 #endif
 #include "platform/linux/epic_process.h"
 #include "epic_library.h"
@@ -71,6 +74,8 @@
 #define TERMINATE_APP_UUID "E16CBE1B-295D-4632-9A76-EC4180C857D3"
 
 namespace input { class retained_gamepad_t; }
+
+namespace library_catalog { struct state; }
 
 namespace proc {
   using file_t = util::safe_ptr_v2<FILE, int, fclose>;
@@ -442,6 +447,8 @@ namespace proc {
     bool gamescope_stream_session,
     const struct ctx_t &app
   );
+  /// Whether this launch's private runtime gets Steam integration (gamescope --steam, #800).
+  bool private_runtime_steam_integration_for_tests(const struct ctx_t &app);
 
   bool cage_mangohud_allowed_for_session_for_tests(const struct ctx_t &app,
                                                    bool use_cage_compositor,
@@ -845,6 +852,7 @@ namespace proc {
     /// How many of prep_cmds came from the global list, which parsing puts ahead of the app's own.
     std::size_t global_prep_cmd_count = 0;
     std::vector<cmd_t> state_cmds;
+    std::size_t global_state_cmd_count = 0;
 
     /**
      * Some applications, such as Steam, either exit quickly, or keep running indefinitely.
@@ -874,6 +882,9 @@ namespace proc {
     std::string game_category;  // "fast_action", "cinematic", "desktop", "vr", or ""
     std::string source;         // "steam", "lutris", "heroic", or "manual"
     std::string lutris_runner;  // Lutris runner id persisted at import ("wine", "linux", ...), or ""
+#ifdef __linux__
+    std::string catalog_file_binding;  ///< Reviewed private game binding for the selected catalog launcher.
+#endif
     std::string emulator;       // ROM folder imports: the emulator preset id ("eden") or "custom", or ""
     std::string rom_path;       // ROM folder imports: the game file the entry launches, or ""
     std::string rom_folder;     // ROM folder imports: the library_sources.json id of the folder it came from, or ""
@@ -881,9 +892,13 @@ namespace proc {
     std::string heroic_store;
     std::string heroic_runner;
     std::string heroic_install;
+    std::string heroic_platform;  // Saved from the reviewed installation, independent of the player's catalog fields.
     epic_library::identity_t epic_identity;
+    std::string lutris_install;   // Installation selected by the reviewed source.
     std::string lutris_slug;      // Lutris imports: the game's slug, or "" on the entry that opens Lutris
     std::vector<std::string> genres;
+    std::string catalog_record_id, artwork_rom_system, artwork_rom_edition;
+    nlohmann::json catalog_metadata; // Saved descriptive fields for the published library.
     std::map<std::string, std::string> env_vars;  // per-app environment variables
     int64_t last_launched = 0;  // unix timestamp (seconds since epoch)
     bool elevated = false;
@@ -984,6 +999,24 @@ namespace proc {
    */
   bool uses_bundled_utility_artwork(const ctx_t &app);
 
+  /// Anchor a relative presentation path at its working directory without following links or removing parent traversals.
+  std::filesystem::path artwork_read_path(const std::filesystem::path &path);
+
+  /// The configured image for display. Numeric app identity always uses ctx_t::image_path.
+  std::string presentation_image_path(const ctx_t &app);
+
+  std::string artwork_launcher_record(const ctx_t &app);
+
+  struct library_artwork_entry_t {
+    std::string name;
+    std::string image_path;
+    std::string steam_appid;
+    bool utility;
+    bool game = false;
+    std::string launcher, identity, rom_system, rom_edition;
+  };
+  using library_artwork_index_t = std::unordered_map<std::string, library_artwork_entry_t>;
+
   /**
    * @brief Whether an entry is one particular game rather than a launcher, an emulator or the desktop.
    *
@@ -993,7 +1026,10 @@ namespace proc {
    * Anything that looks a game up by its title needs this: a launcher's name is an ordinary word, and
    * a catalogue finds some game that shares it (Heroic was given Heroic Dungeon's completion time).
    */
-  bool is_one_game(const ctx_t &app);
+  bool is_one_game(const ctx_t &app, bool include_desktop_display = false);
+  /// A saved game may use Desktop Display without being the Desktop utility itself.
+  bool records_play_history(const ctx_t &app);
+  bool can_use_mangohud_tool(const ctx_t &app);
 
   /**
    * @brief What an entry imported from a ROM folder runs with its emulator as installed now.
@@ -1209,10 +1245,7 @@ namespace proc {
     proc_t(
       boost::process::v1::environment &&env,
       std::vector<ctx_t> &&apps
-    ):
-        _env(std::move(env)),
-        _apps(std::move(apps)) {
-    }
+    );
 
     void launch_input_only(std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
     bool launch_input_only_and_raise(std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
@@ -1249,7 +1282,10 @@ namespace proc {
     ~proc_t();
 
     std::vector<ctx_t> get_apps() const;
-    std::string get_app_image(int app_id);
+    std::vector<ctx_t> get_apps(const library_catalog::state &catalog) const;
+    /// Published artwork inputs. Readers can resolve local posters during session teardown.
+    std::shared_ptr<const library_artwork_index_t> library_artwork_index() const;
+    std::optional<ctx_t> published_app_for_asset(std::string_view id, const library_catalog::state &catalog) const;
     std::string get_last_run_app_name();
     std::string get_running_app_uuid();
     /// The running generation's frozen app entry, unaffected by catalogue reloads.
@@ -1268,7 +1304,7 @@ namespace proc {
     bool client_session_report_recorded() const;
     bool session_display_mode_is_explicit() const;
     bool current_app_has_mangohud() const;
-    void set_app_mangohud_configured(const std::string &uuid, bool enabled);
+    void set_app_mangohud_configured(const std::string &uuid, const std::optional<std::string> &value);
     void set_app_steam_launch_mode_configured(const std::string &uuid, const std::string &mode);
     bool session_shutdown_requested() const;
     session_status_view_t get_session_status_view(const std::string &unique_id, bool can_launch);
@@ -1368,6 +1404,7 @@ namespace proc {
     const void *capture_preparation_owner_for_tests() const;
     void with_session_lifecycle_lock_for_tests(const std::function<void()> &callback);
 #ifdef __linux__
+    void set_session_inhibitor_for_tests(std::unique_ptr<session_manager::lock_inhibitor_t> inhibitor);
     void set_epic_setup_metadata_for_tests(
       std::function<epic_library::snapshot_t(const std::vector<std::filesystem::path> &)> reader,
       std::function<void()> observer);
@@ -1383,6 +1420,8 @@ namespace proc {
     void set_retained_gamepad_for_tests(std::shared_ptr<input::retained_gamepad_t> retained);
     /// Adopt a real, already-exited child for running() cleanup tests; never spawns a process.
     void set_exited_app_child_for_tests(boost::process::v1::child child);
+    /// When the app's program was launched, for running() to tell how soon after launch it ended.
+    void set_app_launch_time_for_tests(std::chrono::steady_clock::time_point launched);
     void clear_running_app_for_tests();
     /// Stop admission is held; the observer runs without the metadata mutex, before media claim.
     void set_stop_before_media_observer_for_tests(std::function<void()> observer);
@@ -1474,8 +1513,11 @@ namespace proc {
     audio::audio_ctx_ref_t _audio_context;
 
     std::vector<ctx_t> _apps;
+    std::shared_ptr<const library_artwork_index_t> _library_artwork_index;
     ctx_t _app;
     std::chrono::steady_clock::time_point _app_launch_time;
+    /// Why the host is ending the session, for the stopping event, when its app's program ended soon after launch.
+    std::string _host_end_reason;
 
     // If no command associated with _app_id, yet it's still running
     bool placebo {};
@@ -1487,6 +1529,7 @@ namespace proc {
     std::unordered_set<std::string> _session_env_keys;
 #ifdef __linux__
     std::shared_ptr<steam_big_picture_guard_runtime_t> _steam_big_picture_guard;
+    std::unique_ptr<session_manager::lock_inhibitor_t> _session_inhibitor;
     std::string _session_instance_id;
     std::optional<epic_library::installation_t> _epic_title;
     std::unique_ptr<platf::epic::adopted_game_t> _epic_grant;
@@ -1542,13 +1585,38 @@ namespace proc {
   boost::filesystem::path
   find_working_directory(const std::string &cmd, const boost::process::v1::environment &env);
 
-  /**
-   * @brief Calculate a stable id based on name and image data
-   * @return Tuple of id calculated without index (for use if no collision) and one with.
-   */
-  std::tuple<std::string, std::string> calculate_app_id(const std::string &app_name, std::string app_image_path, int index);
+  /// How soon after its launch an app's program can end and still be named as the reason the session ends.
+  inline constexpr std::chrono::seconds k_early_exit_window {10};
 
-  std::string validate_app_image_path(std::string app_image_path);
+  /**
+   * @brief Say how an app's program ended soon after its launch, for the log and the stopping event.
+   * @param wait_status What waiting for the program returned: a POSIX wait status, or the exit code on Windows.
+   * @param after_launch How long after the launch it ended.
+   * @return A clause such as "the app's program exited 0.2 s after it started, with code 127, ...".
+   */
+  std::string early_exit_reason(int wait_status, std::chrono::milliseconds after_launch);
+
+  /// A path an app entry names that is not on disk, found before its launch starts anything.
+  struct missing_launch_path_t {
+    bool working_folder = false;  ///< the entry's working folder, rather than its program
+    std::string path;
+  };
+
+  /**
+   * @brief Find the program or the working folder an app entry names when it is missing on disk.
+   * @details Checks only what the entry names outright: the program its command starts, when the
+   *          command gives it as an absolute path (after a leading `env` and its NAME=value words),
+   *          and the working folder, when one is set. A program looked up on PATH, a URL, an `env`
+   *          with options or a command that cannot be split is left to the launch, as before.
+   * @param exists Whether a path is on disk; true when that cannot be told.
+   * @return The program when it is missing, else the working folder when that is, else empty.
+   */
+  std::optional<missing_launch_path_t> missing_launch_path(
+    const std::string &cmd,
+    const std::string &working_dir,
+    const std::function<bool(const std::string &)> &exists
+  );
+
   void refresh(const std::string &file_name, bool needs_terminate = true);
   void migrate_apps(nlohmann::json* fileTree_p, nlohmann::json* inputTree_p);
   std::optional<proc::proc_t> parse(const std::string &file_name);

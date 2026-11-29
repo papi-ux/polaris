@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 
 import AppsView from './views/AppsView.vue'
+import { artworkKeyRoute } from './artwork-key-route.js'
 
 const scannerState = {
   scanning: ref(false),
@@ -107,6 +108,7 @@ function mountAppsView({ apps = [], search, choices, select } = {}) {
         Button: { props: ['disabled'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
         InfoHint: { template: '<span><slot /></span>' },
         Checkbox: { template: '<label />' },
+        RouterLink: { props: ['to'], template: '<a data-router-link :data-to="JSON.stringify(to)"><slot /></a>' },
       },
     },
   })
@@ -284,26 +286,46 @@ describe('AppsView Find Cover', () => {
     wrapper.unmount()
   })
 
-  it('says when SteamGridDB has no key and links to the setting that takes one', async () => {
-    const wrapper = mountAppsView({
-      apps: [hollowKnight],
-      search: () => reply(503, {
-        status: false,
-        code: 'steamgriddb_key_missing',
-        error: 'SteamGridDB is not configured on the host. Add a SteamGridDB API key in Polaris settings.',
-        candidates: [],
-      }),
-    })
+  const keyMissing = () => reply(503, {
+    status: false,
+    code: 'steamgriddb_key_missing',
+    error: 'SteamGridDB is not configured on the host. Set up the artwork key on the SteamGridDB card in the Polaris Marketplace.',
+    candidates: [],
+  })
+
+  it('says when SteamGridDB has no key and opens the Marketplace key form in this tab for a saved game', async () => {
+    const wrapper = mountAppsView({ apps: [hollowKnight], search: keyMissing })
     await flushPromises()
     wrapper.vm.editApp(hollowKnight)
     await nextTick()
     await openFinder(wrapper)
 
     const error = wrapper.find('[data-cover-state="error"]')
-    expect(error.text()).toContain('Add a SteamGridDB API key in Polaris settings.')
-    expect(wrapper.find('[data-cover-key-link]').attributes('href')).toBe('#/config#steamgriddb_api_key')
+    expect(error.text()).toContain('Set up the artwork key on the SteamGridDB card in the Polaris Marketplace.')
+    const link = wrapper.get('[data-cover-key-link]')
+    // Same tab, and back to this game's poster once the key is saved.
+    expect(link.attributes('target')).toBeUndefined()
+    expect(JSON.parse(link.attributes('data-to'))).toEqual(artworkKeyRoute({ return: 'media', game: HOLLOW_UUID, role: 'poster' }))
+    expect(link.text()).toBe(i18n.t('apps.find_cover_key_link'))
     expect(wrapper.find('[data-cover-state="empty"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-cover-candidate]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('keeps an unsaved draft on this page and opens the key in a new tab', async () => {
+    const wrapper = mountAppsView({ apps: [hollowKnight], search: keyMissing })
+    await flushPromises()
+    wrapper.vm.newApp()
+    wrapper.vm.editForm.name = 'Draft Game'
+    await nextTick()
+    await openFinder(wrapper)
+
+    const link = wrapper.get('[data-cover-key-link]')
+    expect(link.element.tagName).toBe('A')
+    expect(link.attributes('data-router-link')).toBeUndefined()
+    expect(link.attributes('href')).toBe('#/config#steamgriddb_api_key')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(wrapper.vm.editForm.name).toBe('Draft Game')
     wrapper.unmount()
   })
 

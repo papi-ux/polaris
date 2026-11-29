@@ -43,7 +43,7 @@ done
 # The launcher is the shared module with the non-NixOS header on top: it must
 # still source its runtime library from its own directory.
 grep -q 'polaris-gamescope-runtime-lib.sh' "$bin/polaris-gamescope-session" || fail "launcher lost its runtime library reference"
-grep -q 'export POLARIS_GAMESCOPE_BIN=' "$bin/polaris-gamescope-session" || fail "launcher lost the non-NixOS header"
+grep -q 'polaris-gamescope-session (non-NixOS)' "$bin/polaris-gamescope-session" || fail "launcher lost the non-NixOS header"
 grep -q "printf 'host-portal" "$bin/polaris-gamescope-session" || fail "launcher module is not the current shared body"
 module="$source_dir/nix/modules/polaris-gamescope-session.sh"
 tail -c "$(wc -c < "$module" | tr -d ' ')" "$bin/polaris-gamescope-session" | cmp -s - "$module" \

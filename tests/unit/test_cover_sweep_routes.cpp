@@ -26,6 +26,7 @@
 #include "src/private_state_file.h"
 #include "src/process.h"
 #include "../tests_common.h"
+#include "library_source_routes_fixture.h"
 
 #include <Simple-Web-Server/client_https.hpp>
 #include <Simple-Web-Server/server_https.hpp>
@@ -301,8 +302,6 @@ TEST(CoverSweepRoutes, NothingToLookUpForgetsTheRunBeforeIt) {
 
 namespace confighttp {
   void apply_missing_cover_http_for_tests(resp_https_t, req_https_t);
-  void importGames(resp_https_t, req_https_t);
-  void addLibrarySource(resp_https_t, req_https_t);
   void set_cover_apply_for_tests(game_artwork::providers::transport_t, std::optional<fs::path>);
 }
 
@@ -357,8 +356,6 @@ TEST(CoverSweepRoutes, ImportCoversRespectFreshEntriesCancellationAndPersistence
     server.resource["^/api/covers/sweep$"]["POST"] = confighttp::startCoverSweep;
     server.resource["^/api/covers/sweep$"]["DELETE"] = confighttp::clearCoverSweep;
     server.resource["^/api/covers/apply-missing$"]["POST"] = confighttp::apply_missing_cover_http_for_tests;
-    server.resource["^/api/games/import$"]["POST"] = confighttp::importGames;
-    server.resource["^/api/library/sources$"]["POST"] = confighttp::addLibrarySource;
     std::atomic<unsigned short> port {0};
     std::jthread worker([&] { server.start([&](unsigned short assigned) { port = assigned; }); });
     auto stop = util::fail_guard([&] { server.stop(); worker.join(); });
@@ -504,37 +501,35 @@ TEST(CoverSweepRoutes, ImportCoversRespectFreshEntriesCancellationAndPersistence
     EXPECT_EQ(uncertain.first, 500);
     EXPECT_TRUE(fs::is_regular_file(read_apps()["apps"][0]["image-path"].get<std::string>()));
 
-    // A custom ROM folder keeps this receipt check independent of installed emulator packages.
+    // Check the receipt against two real reviewed imports; the preceding cover and recovery
+    // checks continue to use this same Library and the fixture transport.
     reset();
-    fs::create_directories(directory / "roms");
-    const auto rom = directory / "roms" / "Fixture.sfc";
-    { std::ofstream out(rom); out << "fixture"; }
-    const auto added = request("/api/library/sources", {
-      {"path", (directory / "roms").string()}, {"emulator", "custom"},
-      {"command", "/usr/bin/true {rom}"}, {"extensions", "sfc"}
+    library_route_test::with_source_routes(directory, cookie, "test-csrf", [&](const library_route_test::session_t &source) {
+      nlohmann::json chosen;
+      ASSERT_NO_FATAL_FAILURE(library_route_test::review_steam(directory, source, chosen));
+      const auto receipt = source.request("POST", "/api/games/import", {{"games", chosen}});
+      ASSERT_EQ(receipt.code, 200) << receipt.body;
+      ASSERT_TRUE(receipt.body.at("status").get<bool>());
+      EXPECT_EQ(receipt.body.at("imported"), 2);
+      const auto &reported = receipt.body.at("imported_games");
+      ASSERT_EQ(reported.size(), 2u);
+      EXPECT_NE(reported.at(0).at("uuid"), reported.at(1).at("uuid"));
+      const auto after_import = file_handler::read_file(config::stream.file_apps.c_str());
+      const auto published = nlohmann::json::parse(after_import).at("apps");
+      ASSERT_EQ(published.size(), 4u);
+      for (std::size_t i = 0; i < chosen.size(); ++i) {
+        const auto &game = reported.at(i);
+        EXPECT_EQ(game.at("name"), chosen.at(i).at("name"));
+        EXPECT_EQ(std::count_if(published.begin(), published.end(), [&](const auto &app) {
+          return app.at("uuid") == game.at("uuid") && app.at("name") == game.at("name") &&
+            app.value("steam-appid", "") == chosen.at(i).at("appid").get<std::string>();
+        }), 1);
+      }
+      const auto repeated = source.request("POST", "/api/games/import", {{"games", chosen}});
+      ASSERT_EQ(repeated.code, 200);
+      EXPECT_EQ(repeated.body.at("imported"), 0);
+      EXPECT_EQ(repeated.body.at("imported_games"), nlohmann::json::array());
+      EXPECT_EQ(file_handler::read_file(config::stream.file_apps.c_str()), after_import);
     });
-    ASSERT_EQ(added.first, 200) << added.second;
-    const auto source_id = added.second["sources"][0]["id"];
-    const nlohmann::json rom_game {{"name", "Fixture"}, {"source", "emulator"},
-      {"source_id", source_id}, {"rom_path", rom.string()}};
-    const auto receipt = request("/api/games/import", {{"games", nlohmann::json::array({rom_game,
-      {{"name", "Lutris Fixture"}, {"source", "lutris"}, {"slug", "polaris-auto-cover-receipt-fixture"}}
-    })}});
-    ASSERT_EQ(receipt.first, 200);
-    ASSERT_TRUE(receipt.second.value("status", false)) << receipt.second;
-    EXPECT_EQ(receipt.second["imported"], 2);
-    ASSERT_EQ(receipt.second["imported_games"].size(), 2u);
-    const auto imported_apps = read_apps()["apps"];
-    EXPECT_GT(imported_apps.size(), 4u);  // original two, two imports and a generated launcher
-    for (const auto &game : receipt.second["imported_games"]) {
-      EXPECT_TRUE(game["name"] == "Fixture" || game["name"] == "Lutris Fixture");
-      EXPECT_EQ(std::count_if(imported_apps.begin(), imported_apps.end(), [&](const auto &app) {
-        return app["uuid"] == game["uuid"] && app["name"] == game["name"];
-      }), 1);
-    }
-    const auto repeated = request("/api/games/import", {{"games", nlohmann::json::array({rom_game})}});
-    EXPECT_EQ(repeated.second["imported"], 0);
-    EXPECT_EQ(repeated.second["imported_games"], nlohmann::json::array());
-
   });
 }

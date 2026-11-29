@@ -1,0 +1,14 @@
+{
+  "api": 11,
+  "version": "1.0.0",
+  "publisher": "Polaris",
+  "id": "game-save-backups",
+  "name": "Game Save Backups",
+  "kind": "tool",
+  "tool": "ludusavi-save-backups",
+  "permissions": [
+    "preview-selected-game-saves",
+    "back-up-to-chosen-folder",
+    "restore-confirmed-backup"
+  ]
+}

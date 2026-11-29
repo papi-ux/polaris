@@ -114,7 +114,7 @@ watch(() => props.hostGeneration, refresh)
   <div v-if="platform === 'linux'" class="mb-4">
     <div class="settings-subtle-surface space-y-3">
       <div>
-        <div class="section-kicker">Linux backend status</div>
+        <div class="section-kicker">Linux Backend Status</div>
         <h3 class="mt-2 text-sm font-medium text-silver">Virtual Display</h3>
         <div class="mt-1 text-sm text-storm">Review which backend Polaris detected for virtual display creation and whether the current host can satisfy headless or managed display workflows.</div>
       </div>
@@ -147,10 +147,10 @@ watch(() => props.hostGeneration, refresh)
         </div>
 
         <div v-if="vdStatus.backend_detected" class="text-sm text-storm">
-          Detected backend: <span class="text-silver font-medium">{{ vdStatus.backend }}</span>
+          Detected Backend: <span class="text-silver font-medium">{{ vdStatus.backend }}</span>
         </div>
         <div v-if="vdStatus.kwin_reason" class="text-sm text-storm" data-kwin-unavailable-reason>
-          Why not a KWin screen: <span class="text-silver">{{ vdStatus.kwin_reason }}</span>
+          Why Not a KWin Screen: <span class="text-silver">{{ vdStatus.kwin_reason }}</span>
         </div>
 
         <label class="block text-xs font-medium text-storm" data-vdisplay-backend-choice>
@@ -181,7 +181,7 @@ watch(() => props.hostGeneration, refresh)
         </div>
 
         <div v-if="backends.length > 0" class="mt-2 space-y-1">
-          <div class="text-xs font-medium text-storm uppercase tracking-wide">Detected backends</div>
+          <div class="text-xs font-medium text-storm uppercase tracking-wide">Detected Backends</div>
           <div
             v-for="b in backends"
             :key="b.id"
@@ -202,7 +202,7 @@ watch(() => props.hostGeneration, refresh)
           data-kscreen-configuration
         >
           <div class="text-silver font-medium text-xs uppercase tracking-wide">
-            kscreen-doctor Configuration<span v-if="presentation.kind === 'unused'" class="normal-case"> (optional)</span>
+            kscreen-doctor Configuration<span v-if="presentation.kind === 'unused'" class="normal-case"> (Optional)</span>
           </div>
           <p v-if="presentation.kind === 'unused'" data-kscreen-optional>
             Private Stream does not use this. Set it only if you want to switch to Host Virtual Display.
@@ -211,14 +211,14 @@ watch(() => props.hostGeneration, refresh)
             kscreen-doctor cannot add a new display. During a stream, Polaris turns on the connector you choose, makes it the primary screen, switches it to the client's resolution when the connector offers that mode, and puts the layout back afterward. Pick a spare connector with a dummy plug, not a monitor you use. For a real extra display, load EVDI with initial_device_count=1 or use a Hyprland session.
           </p>
           <label class="block text-xs font-medium text-storm">
-            Streaming connector
+            Streaming Connector
             <select
               v-if="connectorOptions.length > 0"
               v-model="config.linux_streaming_output"
               data-kscreen-connector-select
               class="mt-1 w-full rounded-lg border border-storm/40 bg-void/40 px-3 py-2 font-mono text-sm text-silver focus:border-ice focus:outline-none"
             >
-              <option value="">Choose a connector</option>
+              <option value="">Choose a Connector</option>
               <option v-for="option in connectorOptions" :key="option.name" :value="option.name">
                 {{ option.label }}
               </option>

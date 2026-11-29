@@ -120,7 +120,7 @@ function moveFocus(delta) {
       type="button"
       @click="togglePicker"
       @keydown.escape="close()"
-      aria-label="Choose theme"
+      aria-label="Choose Theme"
       aria-haspopup="listbox"
       :aria-expanded="open"
       class="focus-ring flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-3 py-2 text-sm transition-[background-color,color,border-color] duration-200"

@@ -49,8 +49,10 @@ namespace game_library {
     int64_t last_played = 0;  // unix seconds; 0 when the launcher does not say
   };
 
+  std::map<std::string, std::string> read_steam_manifest(const std::filesystem::path &path);
   bool is_lutris_slug_safe(const std::string &slug);
-  std::vector<std::filesystem::path> library_home_roots(std::string_view runtime_home, std::string_view account_home);
+  std::vector<std::filesystem::path> library_home_roots(std::string_view runtime_home, std::string_view account_home,
+                                                        const std::filesystem::path &home_link_target = {});
   std::vector<std::filesystem::path> library_home_roots();
   std::string find_lutris_image_path(const std::string &slug, const std::vector<std::filesystem::path> &lutris_roots);
   std::string lutris_launch_command(const std::string &slug);
@@ -233,11 +235,17 @@ namespace game_library {
   using heroic_runtime_snapshot_t = std::map<
     std::tuple<launcher_install_t, std::string, std::string>, heroic_runtime_t>;
 
+  using heroic_sources_t = std::set<std::pair<std::string, launcher_install_t>>;
+  const heroic_sources_t &all_heroic_sources();
+  std::vector<heroic_game_t> scan_heroic_games(const std::vector<std::filesystem::path> &homes,
+                                               const heroic_sources_t &sources);
+
   /** @brief Read installed games and their current runtime settings from explicit home roots. */
-  heroic_runtime_snapshot_t read_heroic_runtime_snapshot(const std::vector<std::filesystem::path> &home_roots);
+  heroic_runtime_snapshot_t read_heroic_runtime_snapshot(const std::vector<std::filesystem::path> &home_roots,
+                                                       const heroic_sources_t &sources = all_heroic_sources());
 
   /** @brief Current Heroic runtime metadata, cached for 30 seconds like Steam playtime. */
-  heroic_runtime_snapshot_t heroic_runtime_snapshot();
+  heroic_runtime_snapshot_t heroic_runtime_snapshot(const heroic_sources_t &sources = all_heroic_sources());
 
   /**
    * @brief Steam app id to playtime, read from one localconfig.vdf payload.
@@ -268,6 +276,8 @@ namespace game_library {
    * Read only: Steam's own files and settings are never written.
    */
   std::map<std::string, int> steam_launch_option_counts(const std::set<std::string> &appids);
+  std::map<std::string, int> steam_launch_option_counts(const std::set<std::string> &appids,
+                                                     const std::vector<std::filesystem::path> &homes);
 
   /**
    * @brief What to tell a player about a title with this many launch options.

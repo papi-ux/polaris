@@ -33,9 +33,9 @@ has the conditions, and [Runtime and streaming model](runtime.md#hdr-and-main10)
 
 ### Does Polaris work with Moonlight on iOS, macOS, and PC?
 
-Yes. Polaris speaks the Moonlight protocol, so any Moonlight client can pair and stream. A launch
-mode per launch, Play Setup, Spaces, PyroWave, watching another player's stream and host sleep need
-Nova, for Android or Linux. [What each client gets](compatibility.md#clients) compares Nova,
+Yes. Stock Moonlight can stream from Polaris using H.264, HEVC or AV1, depending on the device.
+It cannot decode PyroWave. A launch mode per launch, Play Setup, Spaces, watching another player's
+stream and host sleep need Nova, for Android or Linux. [What each client gets](compatibility.md#clients) compares Nova,
 Moonlight, Artemis and Browser Stream, and says what the host can set for a Moonlight player
 instead.
 

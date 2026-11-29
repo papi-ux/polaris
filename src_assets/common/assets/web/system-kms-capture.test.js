@@ -101,9 +101,9 @@ describe('System page Capture row', () => {
     expect(row.command).toBeNull()
     expect(row.link).toBe('/config#capture')
     expect(row.readout).toEqual([
-      'Capture setting: Portal',
-      'Stream mode: Mirror Desktop, through Portal',
-      'Last stream: Portal (KWin output), for Pixel 10 Pro',
+      'Capture Setting: Portal',
+      'Stream Mode: Mirror Desktop, through Portal',
+      'Last Stream: Portal (KWin Output), for Pixel 10 Pro',
     ])
   })
 
@@ -123,7 +123,7 @@ describe('System page Capture row', () => {
     expect(row.status).toBe('Ready')
     expect(row.text).toContain('KMS ready')
     expect(row.text).toContain('CAP_SYS_ADMIN permitted')
-    expect(row.readout).toContain('Last stream: None since Polaris started')
+    expect(row.readout).toContain('Last Stream: None since Polaris started')
     expect(row.command).toBeNull()
   })
 
@@ -142,7 +142,7 @@ describe('System page Capture row', () => {
     expect(row.status).toBe('Action needed')
     expect(row.text).toContain('KMS installed, not turned on')
     expect(row.command).toBe('sudo -H polaris --setup-host --enable-kms')
-    expect(row.text).toContain('Copy command')
+    expect(row.text).toContain('Copy Command')
     expect(row.text).toContain('/usr/bin/polaris-1.4.13 · No CAP_SYS_ADMIN')
   })
 

@@ -1,6 +1,6 @@
 <template>
   <div class="page-shell">
-    <section class="page-header">
+    <section v-if="!setupMethod" class="page-header">
       <div class="page-heading">
         <div class="section-kicker">{{ $t('navbar.pairing') }}</div>
         <h1 class="page-title">{{ $t('pin.page_title') }}</h1>
@@ -15,7 +15,7 @@
       </div>
     </section>
 
-    <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-storm">
+    <div v-if="!setupMethod" class="flex flex-wrap items-center justify-between gap-2 text-sm text-storm">
       <span>Separate sign-ins and saves are managed in Spaces.</span>
       <router-link to="/spaces" class="focus-ring rounded px-1 py-2 text-ice hover:underline">Open Spaces</router-link>
     </div>
@@ -28,7 +28,7 @@
         </div>
       </div>
 
-      <div class="pairing-methods mt-5 grid gap-3 lg:grid-cols-3">
+      <div v-if="!setupMethod" class="pairing-methods mt-5 grid gap-3 lg:grid-cols-3">
         <SelectableCard
           v-for="method in pairingMethods"
           :key="method.key"
@@ -236,8 +236,8 @@
             <div class="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,0.95fr)_minmax(220px,0.85fr)]">
               <div class="space-y-4">
                 <div class="min-w-0">
-                  <h3 class="section-title">{{ otp ? $t('pin.qr_ready_title') : $t('pin.qr_title') }}</h3>
-                  <p class="mt-2 text-sm text-storm">{{ otp ? $t('pin.qr_ready_desc') : $t('pin.qr_desc') }}</p>
+                  <h3 class="section-title">{{ $t(otp && !hostAddr ? 'pin.qr_needs_host' : otp ? 'pin.qr_ready_title' : 'pin.qr_title') }}</h3>
+                  <p v-if="!otp || hostAddr" class="mt-2 text-sm text-storm">{{ $t(otp ? 'pin.qr_ready_desc' : 'pin.qr_desc') }}</p>
                 </div>
 
                 <div v-if="editingHost" class="grid gap-3">
@@ -245,7 +245,7 @@
                     <label for="otp-host" class="mb-1 block text-sm font-medium text-storm">{{ $t('pin.host_address') }}</label>
                     <input
                       id="otp-host"
-                      v-model="hostAddr"
+                      v-model="draftHostAddr"
                       name="otp_host"
                       autocomplete="off"
                       spellcheck="false"
@@ -257,7 +257,7 @@
                     <label for="otp-port" class="mb-1 block text-sm font-medium text-storm">{{ $t('pin.host_port') }}</label>
                     <input
                       id="otp-port"
-                      v-model="hostPort"
+                      v-model="draftHostPort"
                       name="otp_port"
                       autocomplete="off"
                       inputmode="numeric"
@@ -348,6 +348,10 @@
                   <div class="mt-4 text-xs text-storm">{{ $t('pin.or_enter_pin') }}</div>
                   <h4 class="mt-2 text-3xl font-bold tracking-[0.3em] text-ice">{{ otp }}</h4>
                 </div>
+                <div v-else-if="otp" class="space-y-3" data-qr-needs-host>
+                  <p role="status" class="text-sm text-support">{{ $t('pin.qr_needs_host_help') }}</p>
+                  <button v-if="!editingHost" type="button" class="focus-ring dashboard-action-button dashboard-action-button-secondary" @click="editHost">{{ $t('pin.edit_host') }}</button>
+                </div>
                 <div v-else class="space-y-3">
                   <div class="text-sm font-medium text-silver">{{ $t('pin.qr_preview_title') }}</div>
                   <p class="text-sm text-storm">{{ $t('pin.qr_preview_desc') }}</p>
@@ -374,6 +378,8 @@
       </div>
     </section>
 
+    <p v-if="setupMethod && clientsLoaded" class="text-sm text-support" role="status">{{ $t('guided.paired', { count: clients.length }) }}</p>
+    <template v-if="!setupMethod">
     <div v-if="!clientsLoaded" class="space-y-3">
       <Skeleton type="card" />
       <Skeleton type="card" />
@@ -870,7 +876,7 @@
                   <router-link v-if="spacesSummary?.enabled" to="/spaces"
                                class="focus-ring mt-2 inline-block max-w-full break-words rounded py-1 text-xs text-ice hover:underline">
                     {{ spacesSummary.available && !spacesSummary.changing && !spacesSummary.failed
-                      ? 'Opens: ' + spaceForClient(client.uuid) : 'Check space assignment' }}
+                      ? 'Opens: ' + spaceForClient(client.uuid) : 'Check Space Assignment' }}
                   </router-link>
                   <div class="mt-3 font-mono text-xs text-storm">[ {{ permToStr(client.perm) }} ]</div>
                 </div>
@@ -988,6 +994,7 @@
         </div>
       </div>
     </section>
+    </template>
   </div>
 </template>
 
@@ -1016,6 +1023,8 @@ import {
   permToStr, checkPermission, isSuppressed
 } from '../composables/useClients'
 
+const props = defineProps({ setupMethod: { type: String, default: '' } })
+let disposed = false
 const { toast: showToast } = useToast()
 const { getSuggestion: getAiSuggestion, optimize: aiOptimize, loading: aiLoading } = useAiOptimizer()
 const i18n = inject('i18n')
@@ -1286,7 +1295,7 @@ function dismissSuggestion() {
 }
 
 const editingHost = ref(false)
-const currentTab = ref('OTP')
+const currentTab = ref(props.setupMethod === 'PIN' ? 'PIN' : 'OTP')
 const otp = ref('')
 const passphrase = ref('')
 const otpMessage = ref('')
@@ -1295,6 +1304,8 @@ const deviceName = ref('')
 const hostAddr = ref('')
 const hostPort = ref('')
 const hostName = ref('')
+const draftHostAddr = ref('')
+const draftHostPort = ref('')
 const showApplyMessage = ref(false)
 const unpairAllPressed = ref(false)
 const unpairAllStatus = ref(null)
@@ -1334,7 +1345,8 @@ const deepLink = computed(() => {
 })
 
 const canSaveHost = computed(() => {
-  return !!(hostAddr.value && hostPort.value)
+  const port = Number(draftHostPort.value)
+  return Boolean(draftHostAddr.value.trim()) && Number.isInteger(port) && port > 0 && port <= 65535
 })
 
 const pairedCount = computed(() => clients.value.length)
@@ -1394,17 +1406,19 @@ function switchTab(tab) {
 
 function editHost() {
   editingHost.value = !editingHost.value
-  if (hostInfoCache) {
-    hostAddr.value = hostInfoCache.hostAddr
-    hostPort.value = hostInfoCache.hostPort
+  if (editingHost.value) {
+    draftHostAddr.value = hostAddr.value || ''
+    draftHostPort.value = String(hostPort.value || '')
   }
 }
 
 async function saveHost() {
-  if (!canSaveHost.value) return
+  if (!canSaveHost.value || !otp.value) return
+  hostAddr.value = draftHostAddr.value.trim()
+  hostPort.value = Number(draftHostPort.value)
+  editingHost.value = false
   await nextTick()
   await updateQR(deepLink.value)
-  editingHost.value = false
   saveHostCacheFn(hostAddr.value, hostPort.value, true)
 }
 
@@ -1489,6 +1503,7 @@ async function requestOTP() {
   })
     .then(resp => resp.json())
     .then(async resp => {
+      if (disposed) return
       if (!resp.status) {
         otpMessage.value = resp.message
         otpStatus.value = 'danger'
@@ -1513,17 +1528,16 @@ async function requestOTP() {
         saveHostCacheFn(hostAddr.value, hostPort.value)
       }
 
+      if (resetOTPTimeout !== null) clearTimeout(resetOTPTimeout)
+      resetOTPTimeout = setTimeout(() => {
+        resetState()
+        otpMessage.value = i18n.t('pin.otp_expired_msg')
+        resetOTPTimeout = null
+      }, 3 * 60 * 1000)
       if (hostAddr.value) {
         await nextTick()
         await updateQR(deepLink.value)
-        if (resetOTPTimeout !== null) clearTimeout(resetOTPTimeout)
-        resetOTPTimeout = setTimeout(() => {
-          resetState()
-          otp.value = i18n.t('pin.otp_expired')
-          otpMessage.value = i18n.t('pin.otp_expired_msg')
-          resetOTPTimeout = null
-        }, 3 * 60 * 1000)
-        if (!isLocalHost) {
+        if (!isLocalHost && !props.setupMethod) {
           setTimeout(() => {
             if (window.confirm(i18n.t('pin.otp_pair_now'))) {
               window.open(deepLink.value)
@@ -1771,7 +1785,7 @@ hostManuallySet = false
 if (hostInfoCache) hostManuallySet = true
 
 watch(
-  () => route.query.method,
+  () => props.setupMethod || route.query.method,
   (method) => {
     const nextTab = resolveTabFromQuery(method)
     if (nextTab !== currentTab.value) {
@@ -1786,13 +1800,13 @@ watch(
 
 watch(
   () => clients.value.map((client) => `${client.uuid}:${client.name}`).join('|'),
-  () => { refreshRecommendationSuggestions() },
+  () => { if (!props.setupMethod) refreshRecommendationSuggestions() },
   { immediate: true },
 )
 
 const spacesSummary = ref(null)
 function spaceForClient(id) {
-  return spacesSummary.value?.profiles.find(space => space.clients.includes(id))?.name || 'This PC’s desktop and apps'
+  return spacesSummary.value?.profiles.find(space => space.clients.includes(id))?.name || 'This PC’s Desktop and Apps'
 }
 async function refreshSpaceSummary() {
   try {
@@ -1834,11 +1848,13 @@ function startLivenessPoll() {
   }, LIVENESS_POLL_MS)
 }
 
-onUnmounted(stopLivenessPoll)
+onUnmounted(() => { disposed = true; clearTimeout(resetOTPTimeout); stopLivenessPoll() })
 
-refreshSpaceSummary()
+if (!props.setupMethod) {
+  refreshSpaceSummary()
+  refreshProfiles()
+}
 refreshClients()
-refreshProfiles()
 startLivenessPoll()
 
 fetch('./api/config', { credentials: 'include' })

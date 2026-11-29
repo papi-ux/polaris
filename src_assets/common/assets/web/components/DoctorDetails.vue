@@ -51,7 +51,7 @@ async function explain() {
 
 <template>
   <div class="mt-2 max-w-3xl space-y-3 text-sm leading-relaxed text-support">
-    <div class="flex flex-wrap items-center gap-2" data-dashboard-doctor-meta role="list" aria-label="Doctor confidence and Live Tuning status">
+    <div class="flex flex-wrap items-center gap-2" data-dashboard-doctor-meta role="list" aria-label="Doctor Confidence and Live Tuning Status">
       <div v-if="view.confidence" class="control-chip" role="listitem">{{ t('dashboard.doctor_confidence', { level: view.confidence }) }}</div>
       <div class="meta-pill" :class="autoQuality.toneClass" role="listitem">{{ autoQuality.compactLabel }}</div>
     </div>

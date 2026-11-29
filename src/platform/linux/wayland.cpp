@@ -352,6 +352,7 @@ namespace wl {
     viewport.height = height;
     layout.mode_width = width;
     layout.mode_height = height;
+    current_refresh_millihz = refresh;
 
     BOOST_LOG(enumeration_log()) << "Resolution: "sv << width << 'x' << height;
   }

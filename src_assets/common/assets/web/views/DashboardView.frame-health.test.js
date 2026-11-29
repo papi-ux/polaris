@@ -43,25 +43,41 @@ async function render(stats) {
 }
 const pill = () => wrapper.get('[data-dashboard-frame-health] [data-frame-interval-basis]')
 
+describe('Mission Control stream mode names', () => {
+  it('preserves the idle wire sentinel and changes only the displayed fallback for a live stream', async () => {
+    await render({ streaming: false, stream_display_mode: 'Private Stream (windowed)' })
+    expect(wrapper.vm.runtimeEffectiveMode).toBe('--')
+    for (const [stats, label] of [
+      [{ streaming: true }, 'Private Stream (Windowed)'],
+      [{ streaming: true, stream_display_mode: 'my custom Mode' }, 'my custom Mode'],
+      [{ streaming: false, stream_display_mode_id: 'family_isolated' }, 'Family Mode (Isolated)'],
+    ]) {
+      shared.stats.value = stats
+      await flushPromises()
+      expect(wrapper.vm.runtimeEffectiveMode).toBe(label)
+    }
+  })
+})
+
 describe('Mission Control frame-health basis', () => {
   it('names a fixed-rate target interval', async () => {
     await render(live())
     expect(pill().attributes('data-frame-interval-basis')).toBe('fixed_grid')
-    expect(pill().text()).toBe('Fixed-rate · 0.6 ms target interval error')
-    expect(pill().attributes('title')).toMatch(/^Fixed-rate: .*requested frame interval/)
+    expect(pill().text()).toBe('Fixed-Rate · 0.6 ms target interval error')
+    expect(pill().attributes('title')).toMatch(/^Fixed-Rate: .*requested frame interval/)
   })
 
   it('names the source-relative encode handoff, and shows no figure without current timing', async () => {
     const measurement = { basis: 'source_relative_encode_handoff', available: true, receiver_presentation_verified: false }
     await render(live({ frame_pacing_measurement: measurement }))
     expect(pill().attributes('data-frame-interval-basis')).toBe('source_time')
-    expect(pill().text()).toBe('Source-paced · 0.6 ms handoff error')
-    expect(pill().attributes('title')).toMatch(/^Source-paced: .*encoder handoff intervals.*not verified/)
+    expect(pill().text()).toBe('Source-Paced · 0.6 ms handoff error')
+    expect(pill().attributes('title')).toMatch(/^Source-Paced: .*encoder handoff intervals.*not verified/)
     expect(wrapper.get('[data-dashboard-frame-health]').text()).not.toMatch(/target interval|VRR/)
 
     shared.stats.value = live({ frame_interval_error_ms: 7, frame_pacing_measurement: { ...measurement, available: false } })
     await flushPromises()
-    expect(pill().text()).toBe('Source-paced · Waiting for timing evidence')
+    expect(pill().text()).toBe('Source-Paced · Waiting for timing evidence')
     expect(pill().classes()).not.toContain('text-warning')
   })
 })

@@ -1,0 +1,17 @@
+{
+  "api": 9,
+  "id": "linux-game-shortcuts",
+  "kind": "source",
+  "name": "Linux Game Shortcuts",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "store": "linux-game-shortcuts",
+  "installations": [
+    "native",
+    "flatpak"
+  ],
+  "recipe": {
+    "files": "xdg-game-menu",
+    "format": "desktop-entry-game-v1"
+  }
+}

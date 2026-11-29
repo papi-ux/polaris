@@ -16,10 +16,10 @@ afterEach(() => {
 })
 
 describe('PosterImage', () => {
-  it('uses title initials and a labelled fallback without artwork', () => {
-    const view = mount(PosterImage, { props: { name: 'Control Ultimate Edition' } })
-    expect(view.get('[data-poster-fallback]').text()).toBe('CU')
-    expect(view.get('[data-poster-fallback]').attributes('aria-label')).toBe('Control Ultimate Edition artwork unavailable')
+  it.each(['Longshot', 'Control Ultimate Edition', '影の伝説', '🌙 Moon'])('identifies %s on the cover before focus', name => {
+    const view = mount(PosterImage, { props: { name } })
+    expect(view.get('[data-poster-fallback]').text()).toBe(name)
+    expect(view.get('[data-poster-fallback]').attributes('aria-label')).toBe(`${name} artwork unavailable`)
     expect(view.find('img').exists()).toBe(false)
     view.unmount()
   })
@@ -40,18 +40,15 @@ describe('PosterImage', () => {
     expect(view.find('.poster-loading').exists()).toBe(false)
     view.unmount()
   })
-  it('handles empty and unicode titles without a broken placeholder', () => {
+  it('labels an unnamed entry', () => {
     const view = mount(PosterImage)
-    expect(view.get('[data-poster-fallback]').text()).toBe('?')
+    expect(view.get('[data-poster-fallback]').text()).toBe('Untitled App')
     view.unmount()
-    const unicode = mount(PosterImage, { props: { name: '🌙 Moon' } })
-    expect(unicode.get('[data-poster-fallback]').text()).toBe('🌙M')
-    unicode.unmount()
   })
   it('fades a poster in once it has decoded, never for artwork it has since replaced', async () => {
     const decodes = stubDecode()
     const view = mount(PosterImage, { props: { name: 'Control', src: '/old.jpg' } })
-    // The image waits, transparent, over the loading shimmer; the initials stay hidden beneath.
+    // The image waits, transparent, over the loading shimmer; the title stays hidden beneath.
     expect(view.get('img').classes()).not.toContain('is-loaded')
     expect(view.get('[data-poster-fallback]').classes()).toContain('is-covered')
     await view.get('img').trigger('load')
@@ -70,7 +67,7 @@ describe('PosterImage', () => {
     expect(view.find('.poster-loading').exists()).toBe(false)
     view.unmount()
   })
-  it('still shows a loaded poster whose decode fails, and brings the initials back for a failed one', async () => {
+  it('still shows a loaded poster whose decode fails, and brings the title back for a failed one', async () => {
     const decodes = stubDecode()
     const view = mount(PosterImage, { props: { name: 'Control', src: '/cover.jpg' } })
     await view.get('img').trigger('load')

@@ -68,7 +68,7 @@ describe('SecretCodePanel', () => {
   it('is a labelled dialog with a labelled field, and takes keyboard focus', async () => {
     await open()
     const label = panel().querySelector('label')
-    expect(label.textContent.trim()).toBe('Enter a code')
+    expect(label.textContent.trim()).toBe('Enter a Code')
     expect(label.getAttribute('for')).toBe(input().id)
     expect(panel().getAttribute('role')).toBe('dialog')
     expect(panel().getAttribute('aria-modal')).toBe('true')
@@ -99,7 +99,7 @@ describe('SecretCodePanel', () => {
     expect(trail.getAttribute('data-star-trail-motion')).toBe('animated')
     expect(trail.getAttribute('role')).toBe('img')
     expect(trail.getAttribute('aria-label')).toBe('Star trails circling the Polaris logo')
-    expect(trail.querySelector('img').getAttribute('src')).toBe('/images/logo-polaris.svg')
+    expect(trail.querySelector('.polaris-mascot').getAttribute('aria-hidden')).toBe('true')
     expect(panel().querySelector('[role=status]').textContent).toBe('Star trails circling the Polaris logo')
   })
 

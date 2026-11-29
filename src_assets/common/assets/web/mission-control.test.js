@@ -26,7 +26,8 @@ describe('Mission Control stage helpers', () => {
   })
 
   it('uses library artwork only when the host has a cover for the title', () => {
-    expect(appCoverSrc({ name: 'Control Ultimate Edition', 'image-path': 'control.png' })).toBe('./api/covers/image?name=Control%20Ultimate%20Edition')
+    expect(appCoverSrc({ uuid: 'first', name: 'Control Ultimate Edition' }, 'r2')).toBe('./api/apps/first/artwork/poster?media=current&v=r2')
+    expect(appCoverSrc({ uuid: 'second', name: 'Control Ultimate Edition' })).toBe('./api/apps/second/artwork/poster?media=current')
     expect(appCoverSrc({ name: 'No Cover' })).toBe('')
     expect(appCoverSrc(null)).toBe('')
   })

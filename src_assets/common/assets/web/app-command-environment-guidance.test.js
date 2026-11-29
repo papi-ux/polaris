@@ -61,6 +61,15 @@ function mountAppsView() {
   })
 }
 
+// A game added by hand starts from Add games → Add a Game Manually. An empty Library opens Add games by itself.
+async function addManually(wrapper) {
+  if (!wrapper.find('[data-library-add-one]').exists()) {
+    await wrapper.get('[data-library-add]').trigger('click')
+    await flushAppsViewLoad()
+  }
+  await wrapper.get('[data-library-add-one]').trigger('click')
+}
+
 describe('AppsView command environment guidance', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -68,13 +77,35 @@ describe('AppsView command environment guidance', () => {
     document.body.innerHTML = ''
   })
 
+  it('names Prep and State buttons while changing only the chosen command list', async () => {
+    const wrapper = mountAppsView()
+    await flushAppsViewLoad()
+    await addManually(wrapper)
+    const form = wrapper.vm.editForm
+    form['prep-cmd'] = [{ do: 'first', undo: '' }]
+    form['state-cmd'] = [{ do: 'second', undo: '' }]
+    await nextTick()
+    try {
+      for (const [kind, key] of [['Prep', 'prep-cmd'], ['State', 'state-cmd']]) {
+        const other = key === 'prep-cmd' ? 'state-cmd' : 'prep-cmd'
+        const before = [...form[other]]
+        await wrapper.get(`[aria-label="Insert ${kind} Command before 1"]`).trigger('click')
+        expect(form[key]).toHaveLength(2)
+        expect(form[other]).toEqual(before)
+        await wrapper.get(`[aria-label="Remove ${kind} Command 1"]`).trigger('click')
+        expect(form[key]).toHaveLength(1)
+        expect(form[other]).toEqual(before)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps environment-variable guidance visible and opens the related editor', async () => {
     const wrapper = mountAppsView()
     await flushAppsViewLoad()
 
-    const addButton = wrapper.findAll('button').find((button) => button.text().includes('apps.add_new'))
-    expect(addButton).toBeTruthy()
-    await addButton.trigger('click')
+    await addManually(wrapper)
     await nextTick()
 
     const guidance = wrapper.find('[data-command-environment-help]')
@@ -84,12 +115,12 @@ describe('AppsView command environment guidance', () => {
 
     const shortcut = guidance.find('button[aria-controls="appStreamingTweaks"]')
     expect(shortcut.exists()).toBe(true)
-    expect(shortcut.text()).toContain('Environment & streaming tweaks')
+    expect(shortcut.text()).toContain('Environment & Streaming Tweaks')
     expect(shortcut.attributes('aria-expanded')).toBe('false')
 
     const tweaks = wrapper.find('#appStreamingTweaks')
     expect(tweaks.exists()).toBe(true)
-    expect(tweaks.find('summary').text()).toContain('Environment & streaming tweaks')
+    expect(tweaks.find('summary').text()).toContain('Environment & Streaming Tweaks')
     expect(tweaks.attributes('open')).toBeUndefined()
 
     await shortcut.trigger('click')

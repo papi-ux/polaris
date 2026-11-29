@@ -57,7 +57,7 @@
               <div class="mb-1 flex items-center gap-2">
                 <label for="currentPassword" class="block text-sm font-medium text-storm">{{ $t('_common.password') }}</label>
               </div>
-              <div class="relative">
+              <div class="relative password-field">
                 <input
                   id="currentPassword"
                   v-model="passwordData.currentPassword"
@@ -68,7 +68,8 @@
                 />
                 <button
                   type="button"
-                  class="absolute inset-y-0 right-2 my-auto h-7 rounded-md px-2 text-xs font-medium text-storm transition-colors hover:text-ice"
+                  class="focus-ring absolute inset-y-0 right-1 my-auto min-h-11 min-w-11 rounded-lg px-2 text-xs font-medium text-support transition-colors hover:text-ice sm:min-h-8"
+                  aria-controls="currentPassword"
                   @click="showCurrentPassword = !showCurrentPassword"
                 >
                   {{ showCurrentPassword ? $t('password.hide') : $t('password.show') }}
@@ -104,7 +105,7 @@
               <div class="mb-1 flex items-center gap-2">
                 <label for="newPassword" class="block text-sm font-medium text-storm">{{ $t('_common.password') }}</label>
               </div>
-              <div class="relative">
+              <div class="relative password-field">
                 <input
                   id="newPassword"
                   v-model="passwordData.newPassword"
@@ -115,7 +116,8 @@
                 />
                 <button
                   type="button"
-                  class="absolute inset-y-0 right-2 my-auto h-7 rounded-md px-2 text-xs font-medium text-storm transition-colors hover:text-ice"
+                  class="focus-ring absolute inset-y-0 right-1 my-auto min-h-11 min-w-11 rounded-lg px-2 text-xs font-medium text-support transition-colors hover:text-ice sm:min-h-8"
+                  aria-controls="newPassword"
                   @click="showNewPassword = !showNewPassword"
                 >
                   {{ showNewPassword ? $t('password.hide') : $t('password.show') }}
@@ -125,7 +127,7 @@
 
             <div>
               <label for="confirmNewPassword" class="mb-1 block text-sm font-medium text-storm">{{ $t('password.confirm_password') }}</label>
-              <div class="relative">
+              <div class="relative password-field">
                 <input
                   id="confirmNewPassword"
                   v-model="passwordData.confirmNewPassword"
@@ -137,7 +139,8 @@
                 />
                 <button
                   type="button"
-                  class="absolute inset-y-0 right-2 my-auto h-7 rounded-md px-2 text-xs font-medium text-storm transition-colors hover:text-ice"
+                  class="focus-ring absolute inset-y-0 right-1 my-auto min-h-11 min-w-11 rounded-lg px-2 text-xs font-medium text-support transition-colors hover:text-ice sm:min-h-8"
+                  aria-controls="confirmNewPassword"
                   @click="showConfirmPassword = !showConfirmPassword"
                 >
                   {{ showConfirmPassword ? $t('password.hide') : $t('password.show') }}
@@ -267,3 +270,9 @@ async function save() {
   }
 }
 </script>
+
+<style scoped>
+.password-field input {
+  min-height: 2.75rem;
+}
+</style>

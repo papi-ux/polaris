@@ -147,18 +147,293 @@ namespace platf::kms_enable {
     return false;
   }
 
+  /// Every line of a group file that defines exactly this group, in the order the file has them.
+  inline std::vector<std::string> group_file_lines(std::string_view text, std::string_view group) {
+    std::vector<std::string> lines;
+    while (!text.empty()) {
+      const auto end = text.find('\n');
+      const auto line = text.substr(0, end);
+      if (line.size() > group.size() && line.starts_with(group) && line[group.size()] == ':') {
+        lines.emplace_back(line);
+      }
+      if (end == std::string_view::npos) {
+        break;
+      }
+      text.remove_prefix(end + 1);
+    }
+    return lines;
+  }
+
+  /// The accounts a group line names as members: its fourth field, split at commas.
+  inline std::vector<std::string> group_line_members(std::string_view line) {
+    for (int field = 0; field < 3; ++field) {
+      const auto colon = line.find(':');
+      if (colon == std::string_view::npos) {
+        return {};
+      }
+      line.remove_prefix(colon + 1);
+    }
+    std::vector<std::string> members;
+    while (!line.empty()) {
+      const auto comma = line.find(',');
+      const auto name = user_unit::trim_view(line.substr(0, comma));
+      if (!name.empty()) {
+        members.emplace_back(name);
+      }
+      if (comma == std::string_view::npos) {
+        break;
+      }
+      line.remove_prefix(comma + 1);
+    }
+    return members;
+  }
+
   /**
-   * @brief Whether an ostree image defines the group only in /usr/lib/group, out of usermod's reach.
+   * @brief Whether a name can be the account half of a userdb membership file name.
    *
-   * The account database reads both files there, so the group looks present while usermod, which
-   * writes /etc/group only, refuses to add anyone to it. A file that could not be read answers no,
-   * so nothing is copied on a guess and usermod reports what it finds.
-   *
-   * @param etc_group /etc/group as read; nothing when it could not be read.
-   * @param image_group /usr/lib/group as read; nothing when it could not be read.
+   * The name becomes part of a path written as root, so a slash, a colon (which separates the two
+   * halves), whitespace or a control character, "." and "..", and a name of digits alone, which
+   * systemd reads as an id, are refused rather than written.
    */
-  inline bool group_defined_only_in_image(const std::optional<std::string> &etc_group, const std::optional<std::string> &image_group, std::string_view group) {
-    return etc_group && image_group && !group_file_defines(*etc_group, group) && group_file_defines(*image_group, group);
+  inline bool membership_name_ok(std::string_view name) {
+    if (name.empty() || name.size() > 256 || name == "." || name == ".." || name.front() == '-') {
+      return false;
+    }
+    if (std::all_of(name.begin(), name.end(), [](char c) {
+          return c >= '0' && c <= '9';
+        })) {
+      return false;
+    }
+    return std::none_of(name.begin(), name.end(), [](char c) {
+      const auto byte = static_cast<unsigned char>(c);
+      return c == '/' || c == ':' || byte <= ' ' || byte == 0x7f;
+    });
+  }
+
+  /// One service of an nsswitch.conf line and what glibc does after each answer from it.
+  struct nss_service_t {
+    std::string name;
+    bool return_on[4] = {true, false, false, false};  ///< SUCCESS, NOTFOUND, UNAVAIL, TRYAGAIN: glibc's defaults
+  };
+
+  /// One database's line of nsswitch.conf as glibc reads it.
+  struct nss_line_t {
+    std::string text;  ///< the line as written, to name it in a message
+    std::vector<nss_service_t> services;
+    bool parsed = true;  ///< glibc refused its [STATUS=action] syntax
+  };
+
+  /**
+   * @brief Read one database's line of nsswitch.conf the way glibc 2.44 does (nss/nss_database.c, nss/nss_action_parse.c).
+   *
+   * The database name runs to whitespace or a colon, so a line that starts with # names no database.
+   * A later line for the same database replaces an earlier one. Services run to whitespace or "[",
+   * and a bracket sets actions for the service before it: "STATUS=action", spaces allowed around the
+   * "=", or "!STATUS=action" for every status but that one. glibc 2.32 cut every line at its first
+   * #; 2.33 and later, Fedora 45's 2.44 included, do not, so a # later in a line reads as a service.
+   */
+  inline std::optional<nss_line_t> nss_database_line(std::string_view text, std::string_view database) {
+    std::optional<nss_line_t> found;
+    const auto is_space = [](char c) {
+      return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
+    };
+    while (!text.empty()) {
+      const auto end = text.find('\n');
+      std::string_view line = text.substr(0, end);
+      text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+      std::size_t at = 0;
+      while (at < line.size() && is_space(line[at])) {
+        ++at;
+      }
+      const auto name_start = at;
+      while (at < line.size() && !is_space(line[at]) && line[at] != ':') {
+        ++at;
+      }
+      if (line.substr(name_start, at - name_start) != database || at == name_start) {
+        continue;
+      }
+      while (at < line.size() && (is_space(line[at]) || line[at] == ':')) {
+        ++at;
+      }
+      nss_line_t parsed;
+      parsed.text = std::string {user_unit::trim_view(line)};
+      while (true) {
+        while (at < line.size() && is_space(line[at])) {
+          ++at;
+        }
+        if (at >= line.size()) {
+          break;
+        }
+        const auto service_start = at;
+        while (at < line.size() && !is_space(line[at]) && line[at] != '[') {
+          ++at;
+        }
+        if (at == service_start) {
+          parsed.parsed = false;  // a bracket with no service before it
+          break;
+        }
+        nss_service_t service;
+        service.name = std::string {line.substr(service_start, at - service_start)};
+        while (at < line.size() && is_space(line[at])) {
+          ++at;
+        }
+        if (at < line.size() && line[at] == '[') {
+          ++at;
+          bool closed = false;
+          while (parsed.parsed) {
+            while (at < line.size() && is_space(line[at])) {
+              ++at;
+            }
+            if (at >= line.size()) {
+              parsed.parsed = false;
+              break;
+            }
+            if (line[at] == ']') {
+              ++at;
+              closed = true;
+              break;
+            }
+            const bool negate = line[at] == '!';
+            at += negate ? 1 : 0;
+            const auto word_start = at;
+            while (at < line.size() && !is_space(line[at]) && line[at] != '=' && line[at] != ']') {
+              ++at;
+            }
+            const auto status_word = line.substr(word_start, at - word_start);
+            while (at < line.size() && is_space(line[at])) {
+              ++at;
+            }
+            if (at >= line.size() || line[at] != '=') {
+              parsed.parsed = false;
+              break;
+            }
+            ++at;
+            while (at < line.size() && is_space(line[at])) {
+              ++at;
+            }
+            const auto action_start = at;
+            while (at < line.size() && !is_space(line[at]) && line[at] != '=' && line[at] != ']') {
+              ++at;
+            }
+            const auto action_word = line.substr(action_start, at - action_start);
+            const auto same = [](std::string_view a, std::string_view b) {
+              return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                       return (x >= 'a' && x <= 'z' ? x - 32 : x) == (y >= 'a' && y <= 'z' ? y - 32 : y);
+                     });
+            };
+            int status = -1;
+            for (int s = 0; s < 4; ++s) {
+              static constexpr std::string_view names[] = {"SUCCESS", "NOTFOUND", "UNAVAIL", "TRYAGAIN"};
+              if (same(status_word, names[s])) {
+                status = s;
+              }
+            }
+            const bool is_return = same(action_word, "RETURN");
+            if (status < 0 || (!is_return && !same(action_word, "CONTINUE") && !same(action_word, "MERGE"))) {
+              parsed.parsed = false;
+              break;
+            }
+            if (negate) {
+              const bool kept = service.return_on[status];
+              for (auto &each : service.return_on) {
+                each = is_return;
+              }
+              service.return_on[status] = kept;
+            } else {
+              service.return_on[status] = is_return;
+            }
+          }
+          if (!closed) {
+            parsed.parsed = false;
+          }
+        }
+        parsed.services.push_back(std::move(service));
+        if (!parsed.parsed) {
+          break;
+        }
+      }
+      found = std::move(parsed);
+    }
+    return found;
+  }
+
+  /**
+   * @brief Why login would not give an account a layered package's group through systemd's userdb; empty when it would.
+   *
+   * Login builds the group list with initgroups (glibc 2.44, nss/initgroups.c). It walks the
+   * initgroups line when nsswitch.conf has one and the group line otherwise, files alone when there
+   * is neither. On the group line glibc goes on after a service that found groups, for
+   * compatibility; on an initgroups line it stops there, and files finds groups for every account
+   * that /etc/group puts in any group, wheel included. Any line can also stop before systemd on an
+   * explicit [STATUS=return]. And the group itself, which an rpm-ostree host keeps in
+   * /usr/lib/group, only resolves through altfiles on the group line, which nss-systemd needs too.
+   * The message names the line that decided.
+   *
+   * @param nsswitch /etc/nsswitch.conf as read; nothing when it could not be read.
+   */
+  inline std::string userdb_nss_problem(const std::optional<std::string> &nsswitch) {
+    if (!nsswitch) {
+      return "/etc/nsswitch.conf could not be read, and without it login reads groups from files alone and\n"
+             "never asks systemd.";
+    }
+    static constexpr std::string_view status_names[] = {"SUCCESS", "NOTFOUND", "UNAVAIL", "TRYAGAIN"};
+    const auto group = nss_database_line(*nsswitch, "group");
+    const auto initgroups = nss_database_line(*nsswitch, "initgroups");
+    for (const auto *line : {&group, &initgroups}) {
+      if (*line && !(*line)->parsed) {
+        return "glibc cannot read this line of /etc/nsswitch.conf:\n  " + (*line)->text;
+      }
+    }
+    const auto &decides = initgroups ? initgroups : group;
+    if (!decides) {
+      return "/etc/nsswitch.conf has no group line, so login reads groups from files alone and never asks\n"
+             "systemd.";
+    }
+    const auto &services = decides->services;
+    const auto systemd = std::find_if(services.begin(), services.end(), [](const nss_service_t &s) {
+      return s.name == "systemd";
+    });
+    if (systemd == services.end()) {
+      return "This line of /etc/nsswitch.conf decides an account's groups at login, and it does not name systemd:\n"
+             "  " +
+             decides->text;
+    }
+    for (auto it = services.begin(); it != systemd; ++it) {
+      if (initgroups && it->return_on[0]) {
+        return "This line of /etc/nsswitch.conf decides an account's groups at login, and it stops at " + it->name + " for any\n"
+               "account " +
+               it->name + " already puts in a group, before systemd is asked:\n"
+                          "  " +
+               decides->text;
+      }
+      for (int s = 1; s < 4; ++s) {
+        if (it->return_on[s]) {
+          return "This line of /etc/nsswitch.conf decides an account's groups at login, and it can stop at " + it->name + " (" +
+                 std::string {status_names[s]} + "=return) before systemd is asked:\n"
+                                                   "  " +
+                 decides->text;
+        }
+      }
+    }
+    const auto altfiles = group ? std::find_if(group->services.begin(), group->services.end(), [](const nss_service_t &s) {
+                                    return s.name == "altfiles";
+                                  }) :
+                                  std::vector<nss_service_t>::const_iterator {};
+    if (!group || altfiles == group->services.end()) {
+      return "The group line of /etc/nsswitch.conf does not name altfiles, which is what reads /usr/lib/group, so the\n"
+             "polaris-kms group the package keeps there does not resolve without a line in /etc/group:\n"
+             "  " +
+             (group ? group->text : std::string {"(no group line)"});
+    }
+    for (auto it = group->services.begin(); it != altfiles; ++it) {
+      if (it->return_on[1] || it->return_on[2]) {
+        return "The group line of /etc/nsswitch.conf can stop at " + it->name + " before altfiles, which is what reads\n"
+               "/usr/lib/group, so the polaris-kms group does not resolve without a line in /etc/group:\n"
+               "  " +
+               group->text;
+      }
+    }
+    return {};
   }
 
   /**
@@ -173,19 +448,36 @@ namespace platf::kms_enable {
     return getxattr(path.c_str(), "security.capability", nullptr, 0) >= 0;
   }
 
-  /// Whether the account database puts an account in a group, which is what its next login gets.
+  /**
+   * @brief Whether the account database puts an account in a group, which is what its next login gets.
+   *
+   * Asked the way login asks it: the account's whole group list from getgrouplist, which consults
+   * every source nsswitch.conf names. A group's own member list misses a membership systemd's userdb
+   * gives, which is the only way to join a layered package's group on an rpm-ostree host.
+   */
   inline bool user_in_group(const std::string &user, const char *group_name) {
     const auto *gr = getgrnam(group_name);
     if (!gr) {
       return false;
     }
-    if (const auto *pw = getpwnam(user.c_str()); pw && pw->pw_gid == gr->gr_gid) {
+    const gid_t wanted = gr->gr_gid;  // copied at once: the next lookup reuses the same buffer
+    const auto *pw = getpwnam(user.c_str());
+    if (!pw) {
+      return false;
+    }
+    const gid_t primary = pw->pw_gid;
+    if (primary == wanted) {
       return true;
     }
-    for (char **member = gr->gr_mem; member && *member; ++member) {
-      if (user == *member) {
-        return true;
+    std::vector<gid_t> groups(64);
+    // glibc says how many it needs when the list is too short; the bound only stops a list that keeps growing.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      int count = static_cast<int>(groups.size());
+      if (getgrouplist(user.c_str(), primary, groups.data(), &count) >= 0) {
+        groups.resize(static_cast<std::size_t>(count));
+        return std::find(groups.begin(), groups.end(), wanted) != groups.end();
       }
+      groups.resize(std::max<std::size_t>(static_cast<std::size_t>(count), groups.size() * 2));
     }
     return false;
   }
@@ -391,9 +683,64 @@ namespace platf::kms_enable {
     std::function<service_run_e(const account_t &, const std::filesystem::path &)> service_running;
     /// The capture the account's polaris.conf sets, as written; nothing when it cannot be read.
     std::function<std::optional<std::string>(const account_t &)> configured_capture;
-    /// Whether this ostree host defines the group only in /usr/lib/group; unset means it never does.
-    std::function<bool(std::string_view group)> group_only_in_image;
+    /// Whether the host booted an ostree image, whose /usr/lib/group holds the groups of layered packages; unset means no.
+    std::function<bool()> ostree_booted;
+    std::filesystem::path group_file {"/etc/group"};
+    std::filesystem::path gshadow_file {"/etc/gshadow"};
+    std::filesystem::path image_group_file {"/usr/lib/group"};
+    /// systemd's userdb drop-in directory, where a <user>:<group>.membership file puts an account in a group.
+    std::filesystem::path userdb_dir {"/etc/userdb"};
+    /// /etc/nsswitch.conf as read; nothing when it cannot be read, and unset reads as nothing.
+    std::function<std::optional<std::string>()> nsswitch;
+    /// chown root:root, for a file host setup writes outside any home.
+    std::function<bool(const std::filesystem::path &)> own_by_root;
+    /// An account whose primary group has this id, which groupdel refuses to remove; unset means none.
+    std::function<std::optional<std::string>(std::uint32_t gid)> primary_group_of;
+    /// Whether an account of this name exists; unset means every name does.
+    std::function<bool(const std::string &name)> account_exists;
   };
+
+  /**
+   * @brief How the polaris-kms group stands on an rpm-ostree host, where it belongs to a layered package.
+   *
+   * There the package's sysusers file puts the group in /usr/lib/group, and rpm-ostree builds it
+   * again on every change it applies. It copies the live /etc/group into the new tree's
+   * /usr/lib/group before it runs systemd-sysusers there, and sysusers creates no group it can
+   * already look up. So a polaris-kms line in /etc/group, with or without members, keeps the group
+   * out of the file rpm-ostree reads when it sets the helper's owner, and every change fails, system
+   * updates included, with "Could not find group 'polaris-kms' in group file". A group the image
+   * itself ships is in that file anyway, which is why a copied line is harmless for those.
+   */
+  struct image_group_t {
+    bool layered = false;  ///< an ostree host whose /usr/lib/group defines the group
+    std::vector<std::string> etc_lines;  ///< the group's lines in /etc/group, any one of which stops rpm-ostree
+
+    bool blocks_rpm_ostree() const {
+      return layered && !etc_lines.empty();
+    }
+  };
+
+  /// Read how the group stands; on every host that is not ostree, or does not define it in /usr/lib/group, it is not layered.
+  inline image_group_t image_group_state(const host_t &host) {
+    image_group_t state;
+    if (!host.ostree_booted || !host.ostree_booted()) {
+      return state;
+    }
+    const std::string group {user_unit::kms_group};
+    const auto image = read_small_file(host.image_group_file);
+    state.layered = image && group_file_defines(*image, group);
+    if (state.layered) {
+      if (const auto etc = read_small_file(host.group_file)) {
+        state.etc_lines = group_file_lines(*etc, group);
+      }
+    }
+    return state;
+  }
+
+  /// The file that gives an account the polaris-kms group through systemd's userdb.
+  inline std::filesystem::path membership_file(const host_t &host, std::string_view account) {
+    return host.userdb_dir / (std::string {account} + ':' + std::string {user_unit::kms_group} + ".membership");
+  }
 
   enum class result_e {
     failed,  ///< refused or broke off; refusal says why, and summary what was done before that
@@ -738,6 +1085,427 @@ namespace platf::kms_enable {
     return true;
   }
 
+  /// What rpm-ostree prints for every change it refuses while the group has a line in /etc/group.
+  inline constexpr std::string_view rpm_ostree_group_error = "Could not find group 'polaris-kms' in group file";
+
+  /// Why a polaris-kms line in /etc/group has to go, with the error people search for.
+  inline std::string group_line_reason(const host_t &host) {
+    return host.group_file.string() + " has a line for the " + std::string {user_unit::kms_group} + " group, which on this rpm-ostree host belongs in\n" +
+           host.image_group_file.string() + " alone. While that line is there, rpm-ostree refuses every change, system updates\n"
+                                            "included, with \"" +
+           std::string {rpm_ostree_group_error} + "\".\n";
+  }
+
+  /**
+   * @brief Write the file that gives an account the group through systemd's userdb, as nss-systemd(8) describes it.
+   *
+   * "username:groupname.membership", whose mere existence makes the membership. Its contents are not
+   * read; the page recommends an empty JSON object, which is what userdbctl writes, as root, mode
+   * 0644. A file that is there already is left exactly as it is. The directory is made 0755 only
+   * when it is missing, as userdbctl makes it; Fedora's systemd package ships it 0700, and
+   * systemd-userdbd reads it as root either way.
+   *
+   * @param written Set when this call created the file.
+   */
+  inline bool write_membership(const host_t &host, std::string_view account, bool &written, std::string &error) {
+    namespace fs = std::filesystem;
+    written = false;
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(host.userdb_dir, ec))) {
+      if (!fs::create_directories(host.userdb_dir, ec) || ec) {
+        error = "could not create " + host.userdb_dir.string() + ": " + ec.message();
+        return false;
+      }
+      fs::permissions(host.userdb_dir, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, fs::perm_options::replace, ec);
+      if (ec || !host.own_by_root || !host.own_by_root(host.userdb_dir)) {
+        error = "could not give " + host.userdb_dir.string() + " to root with mode 0755";
+        return false;
+      }
+    }
+    const auto file = membership_file(host, account);
+    if (fs::exists(fs::symlink_status(file, ec))) {
+      return true;
+    }
+    if (!write_text(file, "{}\n")) {
+      error = "could not write " + file.string();
+      return false;
+    }
+    written = true;
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read, fs::perm_options::replace, ec);
+    if (ec || !host.own_by_root || !host.own_by_root(file)) {
+      error = "could not give " + file.string() + " to root with mode 0644";
+      return false;
+    }
+    return true;
+  }
+
+  /// The copies of /etc/group (and /etc/gshadow, where there is one) a repair keeps, under one suffix nothing holds yet.
+  struct group_backups_t {
+    std::filesystem::path group;
+    std::filesystem::path gshadow;  ///< empty when the host has no /etc/gshadow
+
+    bool empty() const {
+      return group.empty();
+    }
+  };
+
+  inline group_backups_t group_backup_paths(const host_t &host) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const bool has_gshadow = fs::exists(fs::symlink_status(host.gshadow_file, ec));
+    for (int n = 0; n < 1000; ++n) {
+      const auto suffix = std::string {".before-polaris"} + (n == 0 ? std::string {} : "." + std::to_string(n));
+      group_backups_t paths {host.group_file.string() + suffix, has_gshadow ? fs::path {host.gshadow_file.string() + suffix} : fs::path {}};
+      if (!fs::exists(fs::symlink_status(paths.group, ec)) && (paths.gshadow.empty() || !fs::exists(fs::symlink_status(paths.gshadow, ec)))) {
+        return paths;
+      }
+    }
+    return {};
+  }
+
+  /// The accounts the /etc/group lines name, in order, each once.
+  inline std::vector<std::string> line_members(const image_group_t &image) {
+    std::vector<std::string> names;
+    for (const auto &etc_line : image.etc_lines) {
+      for (const auto &name : group_line_members(etc_line)) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+          names.push_back(name);
+        }
+      }
+    }
+    return names;
+  }
+
+  /**
+   * @brief Why a name on the line is not a member to keep, or nothing when it is one.
+   *
+   * root owns the helper and needs no membership, and nss-systemd never extends root's or nobody's
+   * groups ("Don't allow extending these two special users", _nss_systemd_initgroups_dyn), so a
+   * file for them would never count. A name with no account is given nothing at login either.
+   */
+  inline std::optional<std::string> not_a_member_to_keep(const host_t &host, const std::string &name) {
+    if (name == "root") {
+      return "root owns the helper and needs no membership";
+    }
+    if (name == "nobody") {
+      return "systemd never gives nobody groups";
+    }
+    if (host.account_exists && !host.account_exists(name)) {
+      return "there is no such account";
+    }
+    return std::nullopt;
+  }
+
+  /// "a, b and c"
+  inline std::string name_list(const std::vector<std::string> &names) {
+    std::string text;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+    }
+    return text;
+  }
+
+  /**
+   * @brief What a run that leaves a /etc/group line in place says about it; nothing when there is none.
+   *
+   * Only --enable-kms takes the line out, because it changes how every account the line names holds
+   * the group, and a plain run never changes anyone's groups. So a plain run, and --disable-kms,
+   * which undoes only what --enable-kms does, say what the line breaks and what removes it.
+   *
+   * @param disabling The run is --disable-kms: it names the lines that take the line out without turning capture on.
+   * @param account The account --disable-kms runs for, which is meant to lose the group; every other one on the line is named.
+   */
+  inline std::string group_line_notice(const host_t &host, bool disabling, std::string_view account) {
+    const auto image = image_group_state(host);
+    if (!image.blocks_rpm_ostree()) {
+      return {};
+    }
+    const std::string group {user_unit::kms_group};
+    const auto group_file = host.group_file.string();
+    const auto text = group_line_reason(host);
+    if (!disabling) {
+      return text + "Take it out with\n"
+                    "  sudo -H polaris --setup-host --enable-kms\n"
+                    "which keeps a copy of " +
+             group_file + " and gives every account the line names the group through systemd's\n"
+                          "userdb instead.\n";
+    }
+    std::vector<std::string> others;
+    for (const auto &name : line_members(image)) {
+      if (name != account && !not_a_member_to_keep(host, name)) {
+        others.push_back(name);
+      }
+    }
+    std::string steps = text + "--disable-kms leaves " + group_file + " alone.";
+    if (!others.empty()) {
+      steps += " Taking the line out also takes the group from " + name_list(others) + ". To keep it\n"
+               "for " +
+               std::string {others.size() == 1 ? "that account" : "those accounts"} + ", give " + (others.size() == 1 ? "it" : "each") +
+               " a membership file first";
+      std::vector<std::string> cannot;
+      for (const auto &name : others) {
+        if (!membership_name_ok(name)) {
+          cannot.push_back(name);
+        }
+      }
+      steps += cannot.empty() ? ":\n" : " (" + name_list(cannot) + " cannot have one):\n";
+      for (const auto &name : others) {
+        if (membership_name_ok(name)) {
+          steps += "  sudo install -m 0644 -o root -g root /dev/null \"" + membership_file(host, name).string() + "\"\n";
+        }
+      }
+      steps += "Then take";
+    } else {
+      steps += " Take";
+    }
+    // A name no copy holds yet, so an earlier --enable-kms's copy is never overwritten.
+    const auto backup = group_backup_paths(host).group;
+    return steps + " the line out, keeping a copy:\n"
+                   "  sudo cp -a " +
+           group_file + " " + backup.string() + "\n"
+                                                "  sudo groupdel " +
+           group + "\n";
+  }
+
+  /**
+   * @brief Give the account the group on an rpm-ostree host through systemd's userdb, and take out a /etc/group line that stops rpm-ostree.
+   *
+   * A line in /etc/group is how usermod joins a group, and on such a host it is the one thing that
+   * must not happen: see image_group_t. So the account joins with a membership file instead, and a
+   * line already there (copied by Polaris 1.5.0, or by hand as Bazzite's group page says) goes.
+   *
+   * It never leaves the host worse than it found it. Every refusal that can be decided is decided
+   * before anything changes: NSS that would not ask systemd at login, and a name on the line that
+   * cannot be a membership file's. Then /etc/group (and /etc/gshadow) are copied, every account the
+   * line names gets its file, groupdel takes the line out, and membership is asked again the way
+   * login asks it. If login still does not give the group, the copies go back exactly as they were
+   * read, so the accounts keep the group and capture keeps working; the files stay, harmless.
+   *
+   * @param plain_run A plain --setup-host, which changes nobody's groups: it writes no file and runs
+   *                  no groupdel, says what --enable-kms would do, and leaves membership as it finds it.
+   * @return false when it refused or broke off; refusal says why, and summary what it had done.
+   */
+  inline bool join_through_userdb(const account_t &account, const host_t &host, const image_group_t &image, std::string_view finish_command, bool plain_run, membership_e &membership, outcome_t &out) {
+    namespace fs = std::filesystem;
+    const std::string group {user_unit::kms_group};
+    const auto group_file = host.group_file.string();
+    const bool line = !image.etc_lines.empty();
+    const bool member_before = host.in_group(account);
+    membership = member_before ? membership_e::member : membership_e::joined_now;
+    if (plain_run) {
+      if (line) {
+        out.summary += group_line_notice(host, false, account.name);
+      }
+      if (!member_before) {
+        membership = membership_e::not_member;
+      }
+      return true;
+    }
+    if (!line && member_before) {
+      return true;
+    }
+    const auto nothing_changed = line ? group_file + " and DRM/KMS capture were left as they were.\n" : std::string {"DRM/KMS capture was left as it was.\n"};
+    const auto why_line = line ? group_line_reason(host) : std::string {};
+
+    // Every refusal that can be decided comes before the first change.
+    if (const auto problem = userdb_nss_problem(host.nsswitch ? host.nsswitch() : std::nullopt); !problem.empty()) {
+      out.refusal = why_line + "On this rpm-ostree host an account joins the " + group + " group through systemd's userdb, with a\n"
+                               "membership file in " +
+                    host.userdb_dir.string() + ", and never through " + group_file + ", where the group stops rpm-ostree from\n"
+                                                                                     "applying any change. But login would not read that file here. " +
+                    problem + "\n"
+                              "Change /etc/nsswitch.conf so login asks systemd and finds the group, for example with\n"
+                              "  group:      files altfiles systemd\n"
+                              "and no initgroups line, then run " +
+                    std::string {finish_command} + " again. " + nothing_changed;
+      return false;
+    }
+    // Members to keep, and names on the line that are not: they lose nothing when the line goes.
+    std::vector<std::string> named;
+    std::vector<std::string> dropped;
+    for (const auto &name : line_members(image)) {
+      if (const auto why = not_a_member_to_keep(host, name)) {
+        dropped.push_back(name + " (" + *why + ")");
+      } else {
+        named.push_back(name);
+      }
+    }
+    std::vector<std::string> unusable;
+    std::copy_if(named.begin(), named.end(), std::back_inserter(unusable), [](const std::string &name) {
+      return !membership_name_ok(name);
+    });
+    if (!unusable.empty()) {
+      out.refusal = why_line + "The line names " + name_list(unusable) + ", which cannot be the name of a membership file in\n" +
+                    host.userdb_dir.string() + ", so taking the line out would take the group from " + (unusable.size() == 1 ? "it" : "them") +
+                    ". Take " + (unusable.size() == 1 ? "that name" : "those names") + " off the line by\n"
+                                                                                      "hand, or give the group another way, then run " +
+                    std::string {finish_command} + " again. " + nothing_changed;
+      return false;
+    }
+    // groupdel refuses a group named on two lines, and one that is some account's primary group.
+    if (image.etc_lines.size() > 1) {
+      out.refusal = why_line + group_file + " has " + std::to_string(image.etc_lines.size()) + " lines for the " + group +
+                    " group, and groupdel refuses a group named more than\n"
+                    "once. Take the extra lines out by hand (sudo grpck lists them), then run " +
+                    std::string {finish_command} + " again. " + nothing_changed;
+      return false;
+    }
+    if (line && host.primary_group_of) {
+      std::uint32_t gid = 0;
+      const auto &only = image.etc_lines.front();
+      const auto third = only.find(':', only.find(':') + 1);
+      const auto fourth = third == std::string::npos ? std::string::npos : only.find(':', third + 1);
+      const auto digits = fourth == std::string::npos ? std::string_view {} : std::string_view {only}.substr(third + 1, fourth - third - 1);
+      const auto [last, err] = std::from_chars(digits.data(), digits.data() + digits.size(), gid);
+      if (err == std::errc() && last == digits.data() + digits.size() && !digits.empty()) {
+        if (const auto holder = host.primary_group_of(gid)) {
+          out.refusal = why_line + "It is the primary group of " + *holder + ", and groupdel refuses to remove an account's primary\n"
+                                   "group. Give " +
+                        *holder + " another primary group, then run " + std::string {finish_command} + " again. " + nothing_changed;
+          return false;
+        }
+      }
+    }
+    std::vector<std::string> keep = named;
+    if (!member_before && std::find(keep.begin(), keep.end(), account.name) == keep.end()) {
+      if (!membership_name_ok(account.name)) {
+        out.refusal = "Cannot name a userdb membership file after the account [" + account.name + "]. " + nothing_changed;
+        return false;
+      }
+      keep.push_back(account.name);
+    }
+
+    group_backups_t backup;
+    if (line) {
+      backup = group_backup_paths(host);
+      bool copied = !backup.empty() && host.run("keep a copy of " + group_file, std::format(R"(cp -a "{}" "{}")", group_file, backup.group.string()));
+      if (copied && !backup.gshadow.empty()) {
+        copied = host.run("keep a copy of " + host.gshadow_file.string(), std::format(R"(cp -a "{}" "{}")", host.gshadow_file.string(), backup.gshadow.string()));
+      }
+      if (!copied) {
+        out.refusal = why_line + "Could not keep a copy of " + group_file + (backup.gshadow.empty() ? "" : " and " + host.gshadow_file.string()) +
+                      " before taking that line out, so " + nothing_changed;
+        return false;
+      }
+    }
+    const auto copies = line ? backup.group.string() + (backup.gshadow.empty() ? std::string {} : " and " + backup.gshadow.string()) : std::string {};
+
+    // The files first, so nobody the line names is without the group once it goes.
+    std::vector<std::string> wrote;
+    for (const auto &name : keep) {
+      bool written = false;
+      std::string error;
+      if (!write_membership(host, name, written, error)) {
+        out.refusal = "Could not give " + name + " the " + group + " group through systemd's userdb: " + error + ".\n" +
+                      (wrote.empty() ? std::string {} : "The membership files written before that stay; they are harmless.\n") +
+                      (line ? why_line + "That line is still there, and the copy is at " + copies + ".\n" : std::string {"DRM/KMS capture was left as it was.\n"});
+        return false;
+      }
+      if (written) {
+        wrote.push_back(name);
+      }
+    }
+    const auto gave = [&](const std::string &name) {
+      return membership_file(host, name).string() + (std::find(wrote.begin(), wrote.end(), name) == wrote.end() ? ", which was there already" : std::string {});
+    };
+
+    bool groupdel_ok = true;
+    if (line) {
+      // groupdel takes the group's entry out of /etc/group, and out of /etc/gshadow where it has one,
+      // and never touches /usr/lib/group, so the group itself stays as the package defines it.
+      groupdel_ok = host.run("take the " + group + " line out of " + group_file, std::format(R"(groupdel "{}")", group));
+      // groupdel can fail after it rewrote /etc/group, as when only /etc/gshadow could not be updated,
+      // so what counts is whether the line is still there.
+      const auto now = groupdel_ok ? std::optional<std::string> {} : read_small_file(host.group_file);
+      if (!groupdel_ok && (!now || !group_file_lines(*now, group).empty())) {
+        out.refusal = why_line + "Could not take it out: groupdel failed, and the line above gives its exit status. 8 means the\n"
+                                 "group is some account's primary group, and 10 that groupdel could not update " +
+                      group_file + ", as when\n"
+                                   "the group has two lines there. The copy is at " +
+                      copies + ", and the membership files stay; they\n"
+                               "are harmless. Fix that and run\n  " +
+                      std::string {finish_command} + "\nagain.\n";
+        return false;
+      }
+    }
+
+    // What login will do, asked the way login asks it, for every account that should hold the group now.
+    std::vector<std::string> lacking;
+    for (const auto &name : keep) {
+      account_t each = account;
+      each.name = name;
+      if (!host.in_group(each)) {
+        lacking.push_back(name);
+      }
+    }
+    if (!lacking.empty()) {
+      if (line) {
+        // Put the copies back as they were read: rename over the original, so no reader ever sees half a file.
+        bool restored = true;
+        for (const auto &[original, copy] : {std::pair {host.group_file, backup.group}, std::pair {host.gshadow_file, backup.gshadow}}) {
+          if (copy.empty()) {
+            continue;
+          }
+          const auto staged = original.string() + ".polaris-restore";
+          restored = restored && host.run("put back " + original.string(), std::format(R"(cp -a "{}" "{}")", copy.string(), staged)) &&
+                     host.run("put back " + original.string(), std::format(R"(mv -f "{}" "{}")", staged, original.string()));
+        }
+        if (restored) {
+          out.refusal = "Took the " + group + " line out of " + group_file + ", but login then did not give " + name_list(lacking) + " the group through\n"
+                        "systemd's userdb, although the membership files are in place. So " +
+                        group_file + " is back exactly as it was,\n"
+                                     "copied back from " +
+                        copies + ": every account the line names keeps the group and DRM/KMS capture\n"
+                                 "keeps working, and rpm-ostree still refuses every change while the line is there. The membership\n"
+                                 "files stay in " +
+                        host.userdb_dir.string() + "; they are harmless. Nothing else was changed.\n";
+        } else {
+          out.refusal = "Took the " + group + " line out of " + group_file + ", but login then did not give " + name_list(lacking) + " the group through\n"
+                        "systemd's userdb, and putting " +
+                        group_file + " back failed. Put it back by hand, so the accounts on the line keep\n"
+                                     "the group:\n"
+                                     "  sudo cp -a " +
+                        backup.group.string() + " " + group_file + "\n" +
+                        (backup.gshadow.empty() ? std::string {} : "  sudo cp -a " + backup.gshadow.string() + " " + host.gshadow_file.string() + "\n");
+        }
+        return false;
+      }
+      std::error_code ec;
+      for (const auto &name : wrote) {
+        fs::remove(membership_file(host, name), ec);
+      }
+      out.refusal = "Wrote the membership file, but login still does not give " + name_list(lacking) + " the " + group + " group, so systemd here\n"
+                    "does not read membership files from " +
+                    host.userdb_dir.string() + " (that takes systemd 249 or later). Removed what this run\n"
+                                               "wrote there again. On an rpm-ostree host Polaris does not fall back to " +
+                    group_file + ", where the group\n"
+                                 "stops rpm-ostree from applying any change. DRM/KMS capture was left as it was.\n";
+      return false;
+    }
+
+    if (line) {
+      out.summary += why_line + "Took that line out with groupdel, and kept a copy at " + copies + ".\n";
+      if (!groupdel_ok) {
+        out.summary += "groupdel reported an error, but the line is gone from " + group_file + "; its exit status is in the log above.\n";
+      }
+      for (const auto &name : keep) {
+        if (name != account.name || member_before) {
+          out.summary += name + " keeps the group through systemd's userdb instead: " + gave(name) + ".\n";
+        }
+      }
+      if (!dropped.empty()) {
+        out.summary += "Left out, with no membership file: " + name_list(dropped) + ".\n";
+      }
+    }
+    if (!member_before) {
+      out.summary += "Gave " + account.name + " the " + group + " group with " + gave(account.name) + ",\n"
+                     "which systemd reads at login. On this rpm-ostree host the group stays out of " +
+                     group_file + ", where it would\n"
+                                  "stop rpm-ostree from applying any change, system updates included.\n";
+    }
+    return true;
+  }
+
   /**
    * @brief Point the polaris user service at the packaged helper, or park that until the next login.
    *
@@ -746,8 +1514,10 @@ namespace platf::kms_enable {
    * was not live is exactly the service that cannot start, so parking takes that one away.
    *
    * @param finish_command The command that finishes the job after a login, as the summary prints it.
+   * @param plain_run A plain --setup-host (the move off the old recipe's copy), which on an rpm-ostree
+   *                  host writes no membership file and runs no groupdel; see join_through_userdb.
    */
-  inline outcome_t enable(const account_t &account, const host_t &host, std::string_view finish_command) {
+  inline outcome_t enable(const account_t &account, const host_t &host, std::string_view finish_command, bool plain_run = false) {
     namespace fs = std::filesystem;
     outcome_t out;
     const std::string group {user_unit::kms_group};
@@ -758,34 +1528,18 @@ namespace platf::kms_enable {
     }
 
     auto membership = membership_e::member;
-    if (!host.in_group(account)) {
-      bool group_copied = false;
-      // On an ostree image such as Bazzite the package can define the group in /usr/lib/group alone,
-      // which usermod does not write, so usermod would refuse it. Copy that one definition first.
-      if (host.group_only_in_image && host.group_only_in_image(group)) {
-        const auto copy = "sh -c '" + input_access::image_group_copy_command(group) + "'";
-        if (!host.run("copy the " + group + " group definition from /usr/lib/group into /etc/group", copy)) {
-          out.refusal = "Could not copy the " + group + " group definition from /usr/lib/group into /etc/group, which\n"
-                        "usermod needs on this ostree host, so DRM/KMS capture was left as it was. Run:\n"
-                        "  sudo " + copy + "\n"
-                        "  sudo usermod -aG " + group + " " + account.name + "\n"
-                        "and then " + std::string {finish_command} + " again.\n";
-          return out;
-        }
-        out.summary += "Copied the " + group + " group definition from /usr/lib/group into /etc/group, so usermod could\n"
-                       "add " + account.name + " to it.\n";
-        group_copied = true;
+    if (const auto image = image_group_state(host); image.layered) {
+      // On an rpm-ostree host such as Bazzite the group belongs to the layered polaris-kms package.
+      // usermod would put it in /etc/group, and from then on rpm-ostree refuses every change.
+      if (!join_through_userdb(account, host, image, finish_command, plain_run, membership, out)) {
+        return out;
       }
+    } else if (!host.in_group(account)) {
       // Only members may execute the helper, so a capability here is not a capability for every
       // local account, which is what marking /usr/bin/polaris used to mean.
       const auto join_command = std::format(R"(usermod -aG "{}" "{}")", group, account.name);
       if (!host.run("add " + account.name + " to the " + group + " group", join_command)) {
         out.refusal = "Could not add " + account.name + " to the " + group + " group, so DRM/KMS capture was left as it was.\n";
-        if (group_copied) {
-          // The definition is already in /etc/group; only the join remains, not another append.
-          out.refusal += "Run:\n  sudo " + join_command + "\n"
-                         "and then " + std::string {finish_command} + " again.\n";
-        }
         return out;
       }
       out.summary += "Added " + account.name + " to the " + group + " group.\n";
@@ -811,7 +1565,8 @@ namespace platf::kms_enable {
     host.hand_to(dir, account);
 
     const auto state = host.session_group(account);
-    if (state == session_group_e::live) {
+    // Only a plain run on an rpm-ostree host leaves an account outside the group, and park says what joins it.
+    if (state == session_group_e::live && membership != membership_e::not_member) {
       turn_on(account, host, out);
     } else {
       park(account, host, state, membership, finish_command, out);
@@ -856,7 +1611,8 @@ namespace platf::kms_enable {
    *
    * A plain run is the command every install's notes print, so it never adds an account to a group,
    * which is --enable-kms's decision to make, and never fails host setup over DRM/KMS: a drop-in it
-   * cannot turn on yet stays parked, and the summary says why and what turns it on.
+   * cannot turn on yet stays parked, and the summary says why and what turns it on. A /etc/group line
+   * that stops rpm-ostree is --enable-kms's to take out too, so a plain run says so and leaves it.
    */
   inline outcome_t settle(const account_t &account, const host_t &host) {
     namespace fs = std::filesystem;
@@ -868,6 +1624,7 @@ namespace platf::kms_enable {
     std::error_code ec;
     const bool has_parked = fs::exists(fs::symlink_status(parked, ec));
     if (!has_parked && !helper_unreachable(user_unit::effective_exec_override(dir), account, host)) {
+      out.summary = group_line_notice(host, false, account.name);
       return out;
     }
 
@@ -882,12 +1639,15 @@ namespace platf::kms_enable {
                       ", so it stays parked. Install\n"
                       "polaris-kms and run sudo -H polaris --setup-host again to turn it on, or drop it with\n"
                       "  sudo -H polaris --setup-host --disable-kms\n";
+        out.summary += group_line_notice(host, false, account.name);
         return out;
       }
       turn_on(account, host, out);
+      out.summary += group_line_notice(host, false, account.name);
       return out;
     }
     park(account, host, state, membership, "sudo -H polaris --setup-host", out);
+    out.summary += group_line_notice(host, false, account.name);
     return out;
   }
 
@@ -943,7 +1703,7 @@ namespace platf::kms_enable {
     const auto before = user_unit::effective_exec_override(dir);
     const auto copy_drop_in = before.active() && before.binary == host.runtime_copy ? before.drop_in : fs::path {};
 
-    auto out = enable(account, host, "sudo -H polaris --setup-host");
+    auto out = enable(account, host, "sudo -H polaris --setup-host", true);
     if (out.result == result_e::on) {
       out.summary = "Moved DRM/KMS capture off " + copy + ", the copy no package owned.\n" + out.summary;
       if (fs::remove(host.runtime_copy, ec) && !ec) {
@@ -986,7 +1746,8 @@ namespace platf::kms_enable {
    * keeps the capability. The drop-ins go first, every one from the top that points the service at
    * the helper or the copy: a drop-in left beneath would take over, and one naming the copy removed
    * next would leave a service that cannot exec, which systemd reports as status=203/EXEC and nothing
-   * else explains.
+   * else explains. The userdb membership file --enable-kms writes on an rpm-ostree host goes too, by
+   * its exact name; a /etc/group line stays, and the summary says what it breaks and what removes it.
    *
    * @param account The account whose service to put back; null when there is none to name.
    * @param exe The packaged binary, whose own capability comes off too.
@@ -1009,11 +1770,18 @@ namespace platf::kms_enable {
       }
     }
 
+    fs::path membership;
+    if (account && membership_name_ok(account->name)) {
+      if (const auto candidate = membership_file(host, account->name); fs::exists(fs::symlink_status(candidate, ec))) {
+        membership = candidate;
+      }
+    }
+
     const auto plan = user_unit::kms_teardown_plan(service_override, host.holds_capability(exe), copy_exists, host.runtime_copy, parked, host.helper);
-    if (plan.empty()) {
+    if (plan.empty() && membership.empty()) {
       out.result = result_e::unchanged;
       out.summary = "DRM/KMS capture was not enabled here: no capability on " + exe.string() + ", no " + copy +
-                    ", and no service drop-in pointing at one. Nothing to remove.\n";
+                    ", and no service drop-in pointing at one. Nothing to remove.\n" + group_line_notice(host, true, account ? account->name : std::string {});
       return out;
     }
 
@@ -1042,6 +1810,14 @@ namespace platf::kms_enable {
       }
       out.summary += "Removed " + plan.parked_drop_in.string() + ", which --enable-kms parked until the next login.\n";
     }
+    if (!membership.empty()) {
+      if (!fs::remove(membership, ec) || ec) {
+        out.refusal = "Could not remove the userdb membership file [" + membership.string() + "]: " + ec.message() + "\n";
+        return out;
+      }
+      out.summary += "Removed " + membership.string() + ", the membership file that gave " + account->name + " the\n" +
+                     std::string {user_unit::kms_group} + " group through systemd's userdb.\n";
+    }
     // Only after the drop-ins: a service still pointed at a copy that is gone cannot start at all,
     // which is worse than one still holding a capability it does not need.
     if (plan.remove_guide_copy) {
@@ -1065,6 +1841,7 @@ namespace platf::kms_enable {
                      "  systemctl --user restart polaris\n";
     }
     out.summary += "DRM/KMS capture is off. Polaris keeps capturing through its other paths; --enable-kms puts it back.\n";
+    out.summary += group_line_notice(host, true, account ? account->name : std::string {});
     out.result = result_e::off;
     return out;
   }
@@ -1076,6 +1853,7 @@ namespace platf::kms_enable {
     bool runtime_copy_in_use = false;  ///< the service runs the guide's copy, and the packaged binary is running setup
     bool parked = false;  ///< an earlier run parked the drop-in until the account logged in again
     bool helper_unreachable = false;  ///< the service is pointed at the helper by a manager that cannot execute it
+    bool group_line = false;  ///< an rpm-ostree host's /etc/group has a polaris-kms line, which stops every rpm-ostree change
   };
 
   /// The one thing host setup does about DRM/KMS on a run.
@@ -1084,14 +1862,15 @@ namespace platf::kms_enable {
     enable,  ///< --enable-kms
     disable,  ///< --disable-kms
     move_off_copy,  ///< a plain run on the old recipe's copy
-    settle,  ///< a plain run with a parked drop-in, or one that stops the service
+    settle,  ///< a plain run with a parked drop-in, one that stops the service, or a /etc/group line that stops rpm-ostree
   };
 
   /**
    * @brief Decide what a run does about DRM/KMS; "nothing to do" is only true when this says none.
    *
    * A plain run is the command the package notes print, so it is also the one that has to notice a
-   * drop-in waiting for a login, and one an earlier release wrote that stops the service.
+   * drop-in waiting for a login, one an earlier release wrote that stops the service, and a
+   * /etc/group line that stops rpm-ostree from applying any change.
    */
   inline setup_step_e setup_step(const setup_facts_t &facts) {
     if (facts.enable_kms) {
@@ -1103,7 +1882,7 @@ namespace platf::kms_enable {
     if (facts.runtime_copy_in_use) {
       return setup_step_e::move_off_copy;
     }
-    if (facts.parked || facts.helper_unreachable) {
+    if (facts.parked || facts.helper_unreachable || facts.group_line) {
       return setup_step_e::settle;
     }
     return setup_step_e::none;
@@ -1118,23 +1897,27 @@ namespace platf::kms_enable {
     std::error_code ec;
     facts.parked = std::filesystem::exists(std::filesystem::symlink_status(dir / std::string {user_unit::kms_parked_drop_in_name}, ec));
     facts.helper_unreachable = helper_unreachable(user_unit::effective_exec_override(dir), *account, host);
+    facts.group_line = image_group_state(host).blocks_rpm_ostree();
     return facts;
   }
 
-  /// What a run without root says about a drop-in that waits or stops the service, before it asks for root.
+  /// What a run without root says about a drop-in that waits or stops the service, or a line that stops rpm-ostree, before it asks for root.
   inline std::string waiting_notice(const setup_facts_t &facts, const account_t &account, const host_t &host) {
     const auto dir = drop_in_dir(account);
     const std::string group {user_unit::kms_group};
+    std::string text;
     if (facts.helper_unreachable) {
-      return "The polaris user service for [" + account.name + "] is pointed at " + host.helper.string() + " by\n" +
+      text = "The polaris user service for [" + account.name + "] is pointed at " + host.helper.string() + " by\n" +
              (dir / std::string {user_unit::kms_drop_in_name}).string() + ", but the session it starts from does not hold the " + group +
              "\ngroup, so the service cannot start (systemd reports status=203/EXEC). Host setup parks that drop-in,\n"
              "so Polaris starts again, and says what turns DRM/KMS capture back on.\n";
-    }
-    if (facts.parked) {
-      return "DRM/KMS capture for [" + account.name + "] is parked at " + (dir / std::string {user_unit::kms_parked_drop_in_name}).string() +
+    } else if (facts.parked) {
+      text = "DRM/KMS capture for [" + account.name + "] is parked at " + (dir / std::string {user_unit::kms_parked_drop_in_name}).string() +
              "\nuntil that account logs in with the " + group + " group. Host setup turns it on once it has.\n";
     }
-    return {};
+    if (facts.group_line) {
+      text += group_line_notice(host, false, account.name);
+    }
+    return text;
   }
 }  // namespace platf::kms_enable

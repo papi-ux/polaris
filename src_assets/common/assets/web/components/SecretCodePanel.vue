@@ -5,7 +5,6 @@ import { isStarTrailCode } from '../secret-code.js'
 
 // A small panel behind the version. It starts nothing and changes nothing on the host: POLARIS
 // draws star trails around the logo, still under reduced motion, and any other text is ignored.
-const LOGO_SRC = '/images/logo-polaris.svg'
 const emit = defineEmits(['close'])
 const { t } = useI18n()
 const panelEl = ref(null)
@@ -87,7 +86,7 @@ onBeforeUnmount(() => {
               <circle cx="100" cy="100" :r="trail.r" pathLength="100" :stroke-dasharray="trail.dash" :transform="`rotate(${trail.turn} 100 100)`" />
             </g>
           </svg>
-          <img :src="LOGO_SRC" alt="" />
+          <span class="polaris-mascot" aria-hidden="true"></span>
         </div>
         <form @submit.prevent="submit">
           <label :id="inputId + '-label'" :for="inputId" class="block text-base font-semibold text-silver">{{ t('secret_code.label') }}</label>
@@ -138,12 +137,12 @@ onBeforeUnmount(() => {
   overflow: visible;
 }
 
-.star-trail img {
+.star-trail .polaris-mascot {
   position: absolute;
-  inset: 32%;
+  top: 50%;
+  left: 50%;
   width: 36%;
-  height: 36%;
-  object-fit: contain;
+  transform: translate(-50%, -50%);
 }
 
 .star-trail-ring {

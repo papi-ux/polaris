@@ -23,8 +23,8 @@ export const AI_DOCTOR_EXPLANATION_SCHEMA = Object.freeze({
 })
 
 export const AI_DOCTOR_EXPLANATION_CATEGORIES = Object.freeze([
-  'Doctor diagnosis and evidence',
-  'Fix My Stream checklist',
+  'Doctor Diagnosis and Evidence',
+  'Fix My Stream Checklist',
   'Current stream/session metrics',
   'Recent redacted warning/error summaries',
 ])
@@ -81,7 +81,7 @@ function extractJsonObject(value) {
 export function normalizeAiDoctorExplanation(value, { deterministicSummary = {}, providerError = '' } = {}) {
   const parsed = extractJsonObject(value)
   if (!parsed) {
-    const title = deterministicSummary?.title || 'Polaris deterministic Doctor result'
+    const title = deterministicSummary?.title || 'Polaris Deterministic Doctor Result'
     const detail = deterministicSummary?.detail || 'AI explanation was unavailable; Polaris is showing the deterministic Doctor evidence instead.'
     const action = deterministicSummary?.action || 'Review the Fix My Stream checklist and support bundle evidence.'
     return {
@@ -103,7 +103,7 @@ export function normalizeAiDoctorExplanation(value, { deterministicSummary = {},
   return {
     status: true,
     explanation: {
-      likely_cause: String(parsed.likely_cause || deterministicSummary?.title || 'Polaris Doctor finding').trim(),
+      likely_cause: String(parsed.likely_cause || deterministicSummary?.title || 'Polaris Doctor Finding').trim(),
       evidence: toStringArray(parsed.evidence),
       try_first: toStringArray(parsed.try_first),
       advanced_detail: String(parsed.advanced_detail || '').trim(),

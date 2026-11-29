@@ -36,6 +36,9 @@
   libcap,
   libgbm,
   curl,
+  cairo,
+  fontconfig,
+  pango,
   pcre2,
   python3,
   libuuid,
@@ -60,6 +63,7 @@
   miniupnpc,
   nlohmann_json,
   config,
+  bash,
   coreutils,
   grim,
   labwc,
@@ -126,7 +130,7 @@ assert (!enablePortalPrivateBus || enablePhase1Portal);
 stdenv'.mkDerivation (finalAttrs: {
   pname = "polaris-stream";
   # Keep the package version aligned with CMakeLists.txt (checked by the flake).
-  version = "1.5.0";
+  version = "1.5.1";
 
   # fetchgit (not fetchFromGitHub): nested submodules (e.g. moonlight-common-c/enet)
   # must be present or cmake fails. Hash is recursive-submodule narHash.
@@ -219,6 +223,9 @@ stdenv'.mkDerivation (finalAttrs: {
   buildInputs = [
     boost
     curl
+    cairo
+    fontconfig
+    pango
     miniupnpc
     nlohmann_json
     openssl
@@ -349,6 +356,9 @@ stdenv'.mkDerivation (finalAttrs: {
     wrapProgram $out/bin/polaris \
       --prefix PATH : ${
         lib.makeBinPath [
+          bash
+          coreutils
+          python3
           grim
           labwc
           wlr-randr

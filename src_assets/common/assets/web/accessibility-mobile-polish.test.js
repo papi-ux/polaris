@@ -14,12 +14,12 @@ describe('cross-cutting accessibility and mobile polish', () => {
     // The theme control is the shared ThemeToggle picker with an explicit
     // accessible name and listbox semantics.
     expect(app).toContain('<ThemeToggle :collapsed="sidebarCollapsed" />')
-    expect(themeToggle).toContain('aria-label="Choose theme"')
+    expect(themeToggle).toContain('aria-label="Choose Theme"')
     expect(themeToggle).toContain('aria-haspopup="listbox"')
     expect(themeToggle).toContain('role="listbox"')
     expect(themeToggle).toContain('role="option"')
-    expect(app).toContain(':aria-label="`Open command palette (${paletteShortcut})`"')
-    expect(app).toContain(':aria-label="sidebarCollapsed ? \'Expand sidebar\' : \'Collapse sidebar\'"')
+    expect(app).toContain(':aria-label="`Open Command Palette (${paletteShortcut})`"')
+    expect(app).toContain(':aria-label="sidebarCollapsed ? \'Expand Sidebar\' : \'Collapse Sidebar\'"')
     expect(app).toContain('aria-hidden="true" v-html="item.icon"')
     expect(app).toContain('item.badge ? `${item.label}, ${item.badge}` : item.label')
     expect(app).not.toContain('{{ item.shortcut }}')
@@ -48,7 +48,7 @@ describe('cross-cutting accessibility and mobile polish', () => {
 
     expect(dashboard).toContain('role="status"')
     expect(dashboard).toContain('aria-live="polite"')
-    expect(dashboard).toContain('aria-label="Live stream telemetry summary"')
+    expect(dashboard).toContain('aria-label="Live Stream Telemetry Summary"')
     expect(apps).toContain('role="status"')
     expect(config).toContain('role="status"')
   })

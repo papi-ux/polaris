@@ -34,7 +34,7 @@
 // local includes
 #include "crypto.h"
 #include "logging.h"
-#include "process.h"
+#include "process_app_identity.h"
 
 #ifdef _WIN32
   #include <Windows.h>
@@ -77,23 +77,6 @@ namespace proc {
 #else
       return std::nullopt;
 #endif
-    }
-
-    std::string resolve_bundled_asset(const std::string &asset_name) {
-      const auto installed_path = std::filesystem::path(POLARIS_ASSETS_DIR) / asset_name;
-      if (std::filesystem::exists(installed_path)) {
-        return installed_path.string();
-      }
-
-      const auto exe_dir = executable_dir();
-      if (exe_dir) {
-        const auto local_build_path = *exe_dir / "assets" / asset_name;
-        if (std::filesystem::exists(local_build_path)) {
-          return local_build_path.string();
-        }
-      }
-
-      return installed_path.string();
     }
 
     bool has_supported_image_signature(const std::filesystem::path &path, const std::string &extension) {
@@ -139,6 +122,23 @@ namespace proc {
     }
 
   }  // namespace
+
+  std::string resolve_bundled_asset(const std::string &asset_name) {
+    const auto installed_path = std::filesystem::path(POLARIS_ASSETS_DIR) / asset_name;
+    if (std::filesystem::exists(installed_path)) {
+      return installed_path.string();
+    }
+
+    const auto exe_dir = executable_dir();
+    if (exe_dir) {
+      const auto local_build_path = *exe_dir / "assets" / asset_name;
+      if (std::filesystem::exists(local_build_path)) {
+        return local_build_path.string();
+      }
+    }
+
+    return installed_path.string();
+  }
 
   std::string validate_app_image_path(std::string app_image_path) {
     if (app_image_path.empty()) {

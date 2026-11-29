@@ -4577,6 +4577,7 @@ namespace video {
         packet->encode_done_timestamp = std::chrono::steady_clock::now();
       }
 
+      packet->contains_captured_content = session.output_contains_capture(av_packet->pts, frame_nr);
       trace_packet_output(session, *packet, frame_nr, !!session.source_submissions);
 
       packet->replacements = session.replacements;
@@ -4637,6 +4638,7 @@ namespace video {
     // frame in one push, and the packet split only ever bought the chance to lose one packet and
     // still decode, which this transport does not offer anyway.
     auto packet = std::make_unique<packet_raw_generic>(std::vector<uint8_t> {encoded}, frame_nr, true);
+    packet->contains_captured_content = session.output_contains_capture(frame_nr, frame_nr);
     packet->channel_data = channel_data;
     packet->frame_timestamp = frame_timestamp;
     packet->encode_done_timestamp = std::chrono::steady_clock::now();
@@ -4670,6 +4672,7 @@ namespace video {
     }
 
     auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
+    packet->contains_captured_content = session.output_contains_capture(packet->frame_index(), frame_nr);
     if (const auto setting = session.take_bitrate_observation(encoded_frame.frame_index)) {
       packet->encoder_setting.emplace(*setting);
     }
@@ -5889,7 +5892,7 @@ namespace video {
 #ifdef POLARIS_BUILD_PYROWAVE
           const auto convert_started = std::chrono::steady_clock::now();
 #endif
-          if (const auto converted = session->convert(frame); converted) {
+          if (const auto converted = session->convert_captured_frame(frame, frame_nr); converted) {
             if (vrr_trace::enabled()) {
               auto e = trace_encoder_event("conversion_failed", *session).i("result", converted);
               trace_image_fields(e, frame.provenance); vrr_trace::record(e);
@@ -6264,7 +6267,7 @@ namespace video {
   }
 
   std::optional<std::string> pyrowave_announce_refusal(const config_t &config, bool can_encode,
-                                                      bool can_hdr) {
+                                                      bool can_hdr, pyrowave_availability::sdr_source_e sdr_source) {
     if (!can_encode) {
       return "The client requested PyroWave, which this host cannot run"s;
     }
@@ -6277,6 +6280,9 @@ namespace video {
     if (config.dynamicRange != 0 && config.dynamicRange != 1) {
       return "PyroWave knows two dynamic ranges, yet the client asked for "s +
              std::to_string(config.dynamicRange);
+    }
+    if (config.dynamicRange == 1 && sdr_source != pyrowave_availability::sdr_source_e::none) {
+      return std::string {pyrowave_availability::sdr_source_message(sdr_source)};
     }
     if (config.dynamicRange == 1 && !can_hdr) {
       return "The client asked for PyroWave in HDR, which needs the GPU input path this host does not have"s;
@@ -6852,7 +6858,7 @@ namespace video {
             ctx->idr_events->pop();
           }
 
-          if (frame_captured && frame.valid() && pos->session->convert(frame)) {
+          if (frame_captured && frame.valid() && pos->session->convert_captured_frame(frame, ctx->frame_nr)) {
             invalidate_live_probe_reuse();
             BOOST_LOG(error) << "Could not convert image"sv;
 #ifdef __linux__
@@ -9166,6 +9172,25 @@ namespace video {
     // Its own thread, as start_capture_async runs it, so its priority and owner scopes stay there.
     std::thread {captureThread, queue, std::ref(display_wp), std::ref(reinit_event),
                  std::ref(reinit_request_event), std::cref(software)}.join();
+  }
+
+  void encode_synchronized_display_for_tests(const safe::mail_t &mail, config_t config,
+                                              const std::shared_ptr<platf::display_t> &display) {
+    const display_open_t open = [&](auto, const auto &, const auto &, auto &) { return display; };
+    const auto previous = std::exchange(display_open_test_hook, &open);
+    auto restore = util::fail_guard([&] { display_open_test_hook = previous; });
+    config.capture_generation.exact_display_name = "synthetic-sync-display";
+    safe::signal_t joined;
+    encode_session_ctx_queue_t queue {1};
+    queue.raise(sync_session_ctx_t {
+      &joined, mail->event<bool>(mail::shutdown), mail->queue<packet_t>(mail::video_packets),
+      mail->event<bool>(mail::idr), mail->event<hdr_info_t>(mail::hdr), mail->event<input::touch_port_t>(mail::touch_port),
+      std::move(config), 1, {}, mail
+    });
+    std::vector<std::unique_ptr<sync_session_ctx_t>> contexts;
+    std::vector<std::string> names;
+    int index = 0;
+    encode_run_sync(contexts, queue, names, index);
   }
 
   bool retire_front_sync_session_for_tests(const std::vector<std::pair<safe::mail_t, safe::signal_t *>> &sessions) {

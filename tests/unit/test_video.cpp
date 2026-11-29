@@ -2714,6 +2714,23 @@ TEST(PyroWaveAnnounceTests, HdrNeedsTheHostToHaveIt) {
   EXPECT_NE(refusal->find("HDR"), std::string::npos) << *refusal;
 }
 
+TEST(PyroWaveAnnounceTests, AnSdrSourceOnlyOffersAnSdrStreamEvenWithAnHdrEncoder) {
+  using source_e = pyrowave_availability::sdr_source_e;
+  auto config = pyrowave_request();
+  for (const auto source : {source_e::private_labwc, source_e::kwin_virtual_output, source_e::gamescope_build}) {
+    for (const int chroma : {0, 1}) {
+      config.chromaSamplingType = chroma;
+      config.dynamicRange = 0;
+      EXPECT_FALSE(video::pyrowave_announce_refusal(config, true, true, source));
+      config.dynamicRange = 1;
+      const auto refusal = video::pyrowave_announce_refusal(config, true, true, source);
+      ASSERT_TRUE(refusal);
+      EXPECT_EQ(*refusal, pyrowave_availability::sdr_source_message(source));
+      EXPECT_FALSE(video::pyrowave_announce_refusal(config, true, true, source_e::none));
+    }
+  }
+}
+
 TEST(PyroWaveAnnounceTests, AnHdrRequestMayNameEither709Or2020) {
   auto config = pyrowave_request();
   config.dynamicRange = 1;

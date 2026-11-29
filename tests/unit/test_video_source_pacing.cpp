@@ -172,7 +172,7 @@ namespace {
   };
 
   /// A display on the private source-driven ext-image-copy route, connected to that compositor.
-  class paced_display_t final: public platf::display_t {
+  class paced_display_t: public platf::display_t {
   public:
     paced_display_t(int peer_fd, std::shared_ptr<const vrr_clock::compositor_lease_t> lease, bool source_route):
         peer_fd_ {peer_fd},
@@ -549,6 +549,78 @@ namespace {
   #define REQUIRE_PRODUCTION_FIXTURE(compositor) \
     ASSERT_TRUE((compositor).ready()) << "the controlled compositor fixture could not start"
 }  // namespace
+
+TEST(SourcePacingProductionTests, PlayHistoryParallelPacketsDistinguishPrimerCaptureAndRepeat) {
+  pinned_compositor_t compositor;
+  REQUIRE_PRODUCTION_FIXTURE(compositor);
+  with_h264([&] {
+    paced_stream_t stream {compositor, stream_config(60, {}, 9094), false};
+    auto primer = stream.next_packet(2s);
+    ASSERT_TRUE(primer);
+    EXPECT_FALSE(primer->contains_captured_content);
+    auto frame = std::make_shared<cpu_image_t>();
+    frame->frame_timestamp = std::chrono::steady_clock::now();
+    stream.raise(frame);
+    auto captured = next_legacy_frame_packet(stream, 2s);
+    ASSERT_TRUE(captured);
+    EXPECT_TRUE(captured->contains_captured_content);
+    EXPECT_GT(captured->frame_index(), primer->frame_index());
+    stream.request_idr();
+    auto repeat = stream.next_packet(2s);
+    ASSERT_TRUE(repeat);
+    EXPECT_GT(repeat->frame_index(), captured->frame_index());
+    EXPECT_TRUE(repeat->contains_captured_content);
+  });
+}
+
+TEST(SourcePacingProductionTests, PlayHistorySynchronizedPacketsDistinguishPrimerCaptureAndRepeat) {
+  class display_t final: public paced_display_t {
+  public:
+    display_t(): paced_display_t(-1, {}, false) {}
+    platf::capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *) override {
+      for (const bool captured : {false, true, false}) {
+        std::shared_ptr<platf::img_t> image;
+        if (captured && !pull(image)) return platf::capture_e::error;
+        if (!push(std::move(image), captured)) return platf::capture_e::error;
+      }
+      return platf::capture_e::ok;
+    }
+  };
+  with_h264([&] {
+    auto mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = mail->queue<video::packet_t>(mail::video_packets);
+    video::encode_synchronized_display_for_tests(mail, stream_config(60, {}, 9095), std::make_shared<display_t>());
+    int64_t index = 1;
+    for (const bool captured : {false, true, true}) {
+      auto output = packets->pop(0ms);
+      ASSERT_TRUE(output) << "missing encoded frame " << index;
+      EXPECT_EQ(output->frame_index(), index++);
+      EXPECT_EQ(output->contains_captured_content, captured);
+    }
+    EXPECT_FALSE(packets->peek());
+  });
+}
+
+TEST(SourcePacingProductionTests, PlayHistoryResolvesDelayedOutputAfterSuccessfulConversionOnly) {
+  struct controlled_converter_t: video::encode_session_t {
+    int result = -1;
+    int convert(video::frame_t &) override { return result; }
+    void request_idr_frame() override {}
+    void request_normal_frame() override {}
+    void invalidate_ref_frames(int64_t, int64_t) override {}
+  } session;
+  video::frame_t frame {std::make_shared<cpu_image_t>()};
+  EXPECT_NE(session.convert_captured_frame(frame, 10), 0);
+  EXPECT_FALSE(session.output_contains_capture(10, 10));
+  session.result = 0;
+  ASSERT_EQ(session.convert_captured_frame(frame, 11), 0);
+  EXPECT_FALSE(session.output_contains_capture(10, 12)) << "delayed primer";
+  EXPECT_TRUE(session.output_contains_capture(11, 12)) << "delayed capture";
+  EXPECT_TRUE(session.output_contains_capture(12, 12)) << "repeat of capture";
+  EXPECT_FALSE(session.output_contains_capture(13, 12)) << "unsubmitted output";
+  controlled_converter_t replacement;
+  EXPECT_FALSE(replacement.output_contains_capture(12, 12));
+}
 
 TEST(SourcePacingProductionTests, AConsumerPauseMeasuresTheEncodedVideoQueue) {
   using json = nlohmann::json;

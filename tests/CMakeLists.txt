@@ -147,7 +147,6 @@ set(TEST_FAST_SOURCES
     ${CMAKE_SOURCE_DIR}/tests/unit/test_stream_packet_owner.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_bounded_log_file.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_benchmark_control_contract.cpp
-    ${CMAKE_SOURCE_DIR}/tests/unit/test_builtin_artwork_contract.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_confighttp_validation.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_confighttp_benchmark_auth.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_download_contract.cpp
@@ -217,6 +216,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # process runner is replaced by a failing fixture so misc.cpp stays out of the fast target.
     list(APPEND TEST_SUPPORT_SOURCES
         ${CMAKE_SOURCE_DIR}/src/platform/linux/multiseat_container_host.cpp
+        ${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_build.cpp
+        ${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_session_helper.cpp
         ${CMAKE_SOURCE_DIR}/tests/fixtures/process_argv_capture_refusal.cpp)
     list(APPEND TEST_FAST_SOURCES
         ${CMAKE_SOURCE_DIR}/tests/unit/test_capture_producer_sync.cpp)
@@ -334,6 +335,8 @@ set(TEST_PAIRING_SOURCES
 )
 
 set(TEST_HTTP_SOURCES
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_builtin_artwork_contract.cpp
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_play_history.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_native_reception.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_native_reception_scope.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_epic_setup_http.cpp
@@ -774,6 +777,12 @@ if (UNIX)
         COMMAND ${CMAKE_COMMAND} -E env
                 POLARIS_SOURCE_DIR=${CMAKE_SOURCE_DIR}
                 bash ${CMAKE_SOURCE_DIR}/tests/unit/platform/test_gamescope_composite_cursor_shell.sh
+    )
+    add_test(
+        NAME polaris_gamescope_session_layers_shell
+        COMMAND ${CMAKE_COMMAND} -E env
+                POLARIS_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+                bash ${CMAKE_SOURCE_DIR}/tests/unit/platform/test_gamescope_session_layers_shell.sh
     )
 endif()
 

@@ -31,12 +31,12 @@ describe('Moving a Space to the runtime for this driver', () => {
   it('says why in plain words and offers the move that keeps the Steam home', () => {
     start()
     expect(wrapper.get('[data-runtime-detail]').text()).toBe('Made for NVIDIA driver 610.57.04. This PC runs 615.71.09.')
-    expect(wrapper.text()).toContain('Made For Another NVIDIA Driver')
+    expect(wrapper.text()).toContain('Made for Another NVIDIA Driver')
     expect(wrapper.text()).toContain('Devices cannot open this Space until it moves')
     expect(wrapper.get('[data-runtime-keeps]').text()).toBe('Moving keeps its sign-in, installed games and saves.')
     expect(wrapper.get('[data-runtime-download]').text()).toContain('The download is several gigabytes.')
-    expect(button().text()).toBe('Move To The Runtime For Driver 615.71.09')
-    expect(button().attributes('aria-label')).toBe('Move Alex to the runtime for NVIDIA driver 615.71.09')
+    expect(button().text()).toBe('Move to the Runtime for Driver 615.71.09')
+    expect(button().attributes('aria-label')).toBe('Move Alex to the Runtime for NVIDIA Driver 615.71.09')
     expect(button().attributes('disabled')).toBeUndefined()
   })
 
@@ -205,10 +205,10 @@ describe('Moving a Space to the runtime for this driver', () => {
   it('sits on the Space card in the list, which no longer calls the Space ready', () => {
     wrapper = mount(SpacesList, { attachTo: document.body, global: spacesGlobal, props: { profiles: [mismatched(), { ...current(), id: 'space-b', name: 'Sam', clients: [] }],
       manageable: true, ready: true, runtimeMoveAvailable: true, clients: [], activity: [], refresh: async () => true } })
-    expect(wrapper.get('[data-space="space-a"] [data-runtime-move-button]').text()).toBe('Move To The Runtime For Driver 615.71.09')
+    expect(wrapper.get('[data-space="space-a"] [data-runtime-move-button]').text()).toBe('Move to the Runtime for Driver 615.71.09')
     expect(wrapper.find('[data-space="space-b"] [data-runtime-move]').exists()).toBe(false)
     const badge = space => wrapper.get(`[data-space="${space}"] [role=status]`)
-    expect(badge('space-a').text()).toBe('Needs attention')
+    expect(badge('space-a').text()).toBe('Needs Attention')
     expect(badge('space-a').classes()).not.toContain('text-success')
     expect(badge('space-b').text()).toBe('Ready')
   })

@@ -138,7 +138,7 @@ describe('client settings sync helpers', () => {
       client_settings_stream_display_mode: 'windowed_stream',
     })
 
-    expect(sync.desiredModeLabel).toBe('Private Stream (GPU-native)')
+    expect(sync.desiredModeLabel).toBe('Private Stream (GPU-Native)')
   })
 
   it('reports unavailable hosts clearly', () => {
@@ -178,7 +178,7 @@ describe('client settings sync helpers', () => {
     expect(pending.state).toBe('pending_relaunch')
     expect(pending.copy).toContain('Pending relaunch')
     expect(pending.copy).toContain('Private Stream')
-    expect(pending.copy).toContain('Private Stream (GPU-native)')
+    expect(pending.copy).toContain('Private Stream (GPU-Native)')
   })
 
   it('does not show pending relaunch when backend restart flag is stale but modes match', () => {
@@ -193,7 +193,7 @@ describe('client settings sync helpers', () => {
     )
 
     expect(notice.state).toBe('synced')
-    expect(notice.copy).not.toContain('Pending relaunch')
+    expect(notice.copy).not.toContain('Pending Relaunch')
   })
 
   it('keeps unknown stream display modes unlabeled so server labels can win', () => {
@@ -224,7 +224,7 @@ describe('client settings sync helpers', () => {
     )
 
     expect(notice.state).toBe('synced')
-    expect(notice.copy).toContain('Private Stream (GPU-native) saved')
+    expect(notice.copy).toContain('Private Stream (GPU-Native) saved')
     expect(notice.copy).toContain('no pending relaunch')
     expect(notice.copy).not.toContain('Requires restart')
   })
@@ -241,7 +241,7 @@ describe('client settings sync helpers', () => {
     )
 
     expect(notice.state).toBe('unsaved')
-    expect(notice.copy).toContain('Private Stream (GPU-native) selected')
+    expect(notice.copy).toContain('Private Stream (GPU-Native) selected')
     expect(notice.copy).toContain('Save')
     expect(notice.copy).not.toContain('Requires restart')
   })

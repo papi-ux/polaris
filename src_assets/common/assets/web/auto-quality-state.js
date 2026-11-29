@@ -200,8 +200,8 @@ export function resolveAutoQualityState(stats = {}, sync = {}) {
   const targetSummary = buildTargetSummary(stats, adaptiveTarget)
   const badges = [
     autoEnabled ? 'Auto Quality' : '',
-    adaptiveLowered ? 'Bitrate recovery' : '',
-    stats?.capture_gpu_native || capture?.gpu_native ? 'GPU-native path' : '',
+    adaptiveLowered ? 'Bitrate Recovery' : '',
+    stats?.capture_gpu_native || capture?.gpu_native ? 'GPU-Native Path' : '',
   ].filter(Boolean)
 
   if (!autoEnabled && !manualOverride) {

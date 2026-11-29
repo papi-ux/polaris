@@ -1,0 +1,18 @@
+{
+  "api": 12,
+  "id": "launchbox-library",
+  "kind": "artwork",
+  "name": "LaunchBox Library",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "provider": "local-launchbox",
+  "permissions": [
+    "read-selected-platform-xml",
+    "read-selected-local-images"
+  ],
+  "roles": [
+    "poster",
+    "hero",
+    "logo"
+  ]
+}

@@ -37,7 +37,7 @@ for (const [width, candidateVersion, installedVersion] of [
     })
     await page.goto('/#/info#update-center')
     const panel = page.locator('#update-center')
-    const control = panel.getByRole('checkbox', { name: 'Include beta releases', exact: true })
+    const control = panel.getByRole('checkbox', { name: 'Include Beta Releases', exact: true })
     await expect(control).toBeEnabled()
     await expect(control).not.toBeChecked()
     await expect(panel).not.toContainText('Prerelease available')

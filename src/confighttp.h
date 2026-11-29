@@ -38,6 +38,7 @@ namespace game_library {
 using namespace std::chrono_literals;
 
 namespace confighttp {
+  bool set_paired_game_mangohud(const std::string &uuid, bool enabled);
   constexpr auto PORT_HTTPS = 1;
   constexpr auto SESSION_EXPIRE_DURATION = 24h * 15;
   inline constexpr std::string_view CLIENT_SETTINGS_ENDPOINT = "/polaris/v1/client-settings";
@@ -97,6 +98,11 @@ namespace confighttp {
   // loopback TLS listener.
   void run_console_app_routes_for_tests(
     const std::string &cert, const std::string &key,
+    const std::function<void(unsigned short, std::function<void()>)> &ready
+  );
+  /// Run the registered source routes on loopback with discovery confined to the fixture home.
+  void run_library_source_routes_for_tests(
+    const std::string &cert, const std::string &key, const std::filesystem::path &home,
     const std::function<void(unsigned short, std::function<void()>)> &ready
   );
   // Serve the production recording routes, registered by the same function start() uses (CSRF
@@ -255,22 +261,6 @@ namespace confighttp {
    * @brief The uuids of the apps in an apps.json tree whose automatic artwork lookup is off.
    */
   nlohmann::json apps_with_artwork_lookup_off(const std::filesystem::path &appdata, const nlohmann::json &apps_tree);
-
-  /**
-   * @brief Rewrite apps.json while a session snapshot keeps every launch and stop out, then reload
-   *        it once the snapshot has ended.
-   *
-   * `change` runs with the snapshot and `apps_file` held, so the entry it checks can't start or stop
-   * before its new definition is on disk. `reload` runs after the snapshot ends: a reload that ends a
-   * session waits in the lifecycle gate for every snapshot, its own caller's included, and that wait
-   * never ended (#696). `apps_file` stays held through `reload`, as it does for every writer that
-   * reloads, because the reload reads apps.json back.
-   * @param snapshot The caller's snapshot. The caller has already checked that it owns one.
-   * @return What `change` refused with, and then nothing is reloaded; nullptr once reloaded.
-   */
-  const char *change_apps_file_under_snapshot(proc::session_snapshot_guard_t snapshot, std::mutex &apps_file,
-                                              const std::function<const char *()> &change,
-                                              const std::function<void()> &reload);
 
   /**
    * @brief Session lifecycle states.

@@ -30,6 +30,7 @@ namespace game_artwork {
     steam,
     steamgriddb,
     host,
+    catalog,
   };
 
   enum class provider_e {
@@ -48,6 +49,7 @@ namespace game_artwork {
   struct local_candidate_t {
     std::filesystem::path path;
     source_e source = source_e::local;
+    bool bundled_launcher_poster = false;
   };
 
   struct asset_request_t {

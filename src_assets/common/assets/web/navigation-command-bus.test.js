@@ -25,10 +25,10 @@ const labels = {
   'navbar.security': 'Security',
   'navbar.system': 'System & Updates',
   'navbar.troubleshoot': 'Doctor & Support',
-  'command_palette.actions.audio': 'Audio settings',
-  'command_palette.actions.display': 'Display settings',
-  'command_palette.actions.ai': 'AI optimization',
-  'command_palette.actions.network': 'Network access',
+  'command_palette.actions.audio': 'Audio Settings',
+  'command_palette.actions.display': 'Display Settings',
+  'command_palette.actions.ai': 'AI Optimization',
+  'command_palette.actions.network': 'Network Access',
   'command_palette.actions.restart': 'Restart Polaris',
   'command_palette.actions.quit': 'Quit Polaris',
   'command_palette.restart_sent': 'Restart requested',
@@ -49,6 +49,7 @@ describe('navigation metadata shell', () => {
     expect(items.map((item) => item.to)).toEqual([
       '/',
       '/apps',
+      '/plugins',
       '/pin',
       '/spaces',
       '/config',
@@ -68,6 +69,21 @@ describe('navigation metadata shell', () => {
     expect(browserStream.aliases).toEqual(expect.arrayContaining(['moonlight', 'stream', 'streaming', 'webrtc']))
   })
 
+  it('names the Marketplace, keeps plugins searchable, and distinguishes it from the Library on the icon-only rail', () => {
+    const sections = createNavSections(t)
+    const geometry = (route) => {
+      const { icon } = getNavItemByPath(sections, route)
+      const svg = new DOMParser().parseFromString(icon, 'image/svg+xml')
+      return Array.from(svg.querySelectorAll('path'), (path) => path.getAttribute('d'))
+    }
+    expect(getNavItemByPath(sections, '/plugins')).toMatchObject({ label: 'Marketplace', aliases: expect.arrayContaining(['plugins']) })
+    const library = geometry('/apps')
+    const plugins = geometry('/plugins')
+    expect(library.length).toBeGreaterThan(0)
+    expect(plugins.length).toBeGreaterThan(0)
+    expect(plugins).not.toEqual(library)
+  })
+
   it('keeps Labs metadata searchable without repeating the experimental badge in the narrow sidebar', () => {
     const app = readFileSync(join(process.cwd(), 'src_assets/common/assets/web/App.vue'), 'utf8')
 
@@ -84,6 +100,7 @@ describe('command action registry', () => {
     expect(actions.filter((action) => action.group === 'Navigation').map((action) => action.id)).toEqual([
       'dashboard',
       'apps',
+      'plugins',
       'pairing',
       'spaces',
       'config',
@@ -130,7 +147,7 @@ describe('command action registry', () => {
     const confirmDangerousAction = vi.fn()
     const actions = createCommandActions({ t, router, fetchImpl })
     const spacesActions = actions.filter(action => action.group === 'Spaces')
-    expect(spacesActions.map(action => action.label)).toEqual(['Create or manage Spaces', 'Spaces device access'])
+    expect(spacesActions.map(action => action.label)).toEqual(['Create or Manage Spaces', 'Spaces Device Access'])
 
     for (const query of ['create space', 'rename space', 'archive space', 'restore space', 'delete space']) {
       const action = filterCommandActions(actions, query)[0]

@@ -1,5 +1,6 @@
 <script setup>
 import { embeddedClient } from '../../client-embed.js'
+import { artworkKeyRoute } from '../../artwork-key-route.js'
 import { onMounted, ref } from 'vue'
 import Checkbox from '../../Checkbox.vue'
 import { hostPowerLines } from '../../host-power-status.js'
@@ -305,22 +306,22 @@ function handleSteamGridDbKeyInput() {
           <h3 class="settings-section-title">{{ $t('config.general_section_artwork_integration') }}</h3>
         </div>
       </div>
-      <div class="mt-1">
+      <div v-if="inNova" class="mt-1">
         <label for="steamgriddb_api_key" class="block text-sm font-medium text-storm mb-1">{{ $t('config.general_steamgriddb_key') }}</label>
-        <div v-if="config.has_steamgriddb_api_key && !config.clear_steamgriddb_api_key" class="mb-2 flex items-center justify-between gap-3 rounded-xl border border-success/20 bg-success/8 px-3 py-2 text-xs text-success-bright">
-          <span>{{ $t('config.general_steamgriddb_stored') }}</span>
+        <div v-if="config.has_steamgriddb_api_key && !config.clear_steamgriddb_api_key" class="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-success/20 bg-success/8 px-3 py-2 text-xs text-success-bright">
+          <span class="min-w-0 flex-1 basis-44">{{ $t('config.general_steamgriddb_stored') }}</span>
           <button
             type="button"
-            class="rounded-full border border-success/25 px-2.5 py-1 text-[11px] font-medium text-success-bright transition-colors hover:border-danger/40 hover:text-danger-bright"
+            class="focus-ring compact-action border-success/25 text-success-bright hover:border-danger/40 hover:text-danger-bright"
             @click="clearStoredSteamGridDbKey">
             {{ $t('config.general_steamgriddb_clear') }}
           </button>
         </div>
-        <div v-else-if="config.clear_steamgriddb_api_key" class="mb-2 flex items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger/8 px-3 py-2 text-xs text-danger-bright">
-          <span>{{ $t('config.general_steamgriddb_will_remove') }}</span>
+        <div v-else-if="config.clear_steamgriddb_api_key" class="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger/8 px-3 py-2 text-xs text-danger-bright">
+          <span class="min-w-0 flex-1 basis-44">{{ $t('config.general_steamgriddb_will_remove') }}</span>
           <button
             type="button"
-            class="rounded-full border border-danger/30 px-2.5 py-1 text-[11px] font-medium text-danger-bright transition-colors hover:border-ice/40 hover:text-ice"
+            class="focus-ring compact-action border-danger/30 text-danger-bright hover:border-ice/40 hover:text-ice"
             @click="keepStoredSteamGridDbKey">
             {{ $t('config.general_steamgriddb_keep') }}
           </button>
@@ -333,21 +334,8 @@ function handleSteamGridDbKeyInput() {
         <p class="mt-2 text-xs text-storm">{{ $t('config.general_steamgriddb_live') }}</p>
         <div class="text-xs text-storm mt-1">{{ $t('config.general_steamgriddb_desc') }} <a href="https://www.steamgriddb.com/profile/preferences/api" target="_blank" rel="noopener" class="focus-ring text-ice hover:text-ice/80">steamgriddb.com</a>.</div>
       </div>
-    </section>
-
-    <section class="settings-section settings-section-compact">
-      <div class="settings-section-header">
-        <div class="section-kicker">{{ $t('config.general_kicker_metadata') }}</div>
-        <div class="section-title-row">
-          <h3 class="settings-section-title">{{ $t('config.general_section_completion_estimates') }}</h3>
-        </div>
-      </div>
-      <Checkbox class="mt-1"
-                id="beat_times_lookup"
-                locale-prefix="config"
-                v-model="config.beat_times_lookup"
-                default="true"
-      ></Checkbox>
+      <RouterLink v-else id="steamgriddb_api_key" class="focus-ring inline-flex min-h-11 items-center text-ice underline"
+        :to="artworkKeyRoute()">Manage SteamGridDB in Marketplace</RouterLink>
     </section>
 
     <section v-if="platform === 'linux'" class="settings-section settings-section-compact">

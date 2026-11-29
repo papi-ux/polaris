@@ -12,7 +12,7 @@ let wrapper, resolveRestart
 const reply = body => ({ ok: true, json: async () => body })
 const gameRequests = () => fetch.mock.calls.filter(([url]) => url === './api/apps')
 const mutations = () => fetch.mock.calls.filter(([, options]) => options?.method === 'POST')
-const search = () => document.querySelector('[aria-label="Search commands"]')
+const search = () => document.querySelector('[aria-label="Search Commands"]')
 
 beforeEach(() => {
   localStorage.clear()

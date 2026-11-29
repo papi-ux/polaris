@@ -16,7 +16,7 @@ const config = ref(props.config)
     <section class="settings-section">
       <div class="settings-section-header">
         <div class="section-kicker">Latency & Quality</div>
-        <h3 class="settings-section-title">Primary NVENC profile</h3>
+        <h3 class="settings-section-title">Primary NVENC Profile</h3>
         <p class="settings-section-copy">Tune the main NVIDIA encode path for bitrate efficiency, scene-change handling, and the latency envelope you want during streaming.</p>
       </div>
 
@@ -79,7 +79,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">Compatibility</div>
-        <h3 class="settings-section-title">Driver-specific behavior</h3>
+        <h3 class="settings-section-title">Driver-Specific Behavior</h3>
         <p class="settings-section-copy">Use these lower-level options only when a game, client, or driver stack needs more targeted behavior than the default profile.</p>
       </div>
 

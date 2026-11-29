@@ -11,7 +11,7 @@
       <p class="mt-3">{{ selectedReleaseLabel(plan) }} · Fedora {{ plan.host?.version_id || '' }} x86_64 · Polaris {{ plan.version }}</p>
       <ul class="mt-2">
         <li v-for="asset in plan.assets" :key="asset.id" class="mt-2">
-          {{ asset.package === 'polaris' ? 'Polaris' : 'DRM/KMS capture helper' }} · {{ plan.version }}
+          {{ asset.package === 'polaris' ? 'Polaris' : 'DRM/KMS Capture Helper' }} · {{ plan.version }}
           <span v-if="plan.packages_to_update && !plan.packages_to_update.includes(asset.package)"> · already installed; kept</span>
         </li>
       </ul>
@@ -28,15 +28,15 @@
     </div>
     <details v-if="plan?.assets?.length || snapshot.job?.detail || snapshot.job?.check?.code" class="mt-3 text-sm" data-update-technical-details>
       <summary class="focus-ring cursor-pointer">Details</summary>
-      <p v-if="plan?.release_id" class="mt-2">Official release {{ plan.release_id }}</p>
+      <p v-if="plan?.release_id" class="mt-2">Official Release {{ plan.release_id }}</p>
       <p v-for="asset in plan?.assets || []" :key="asset.id" class="mt-2 break-all">{{ asset.name }} · Asset {{ asset.id }}<br>{{ asset.digest }}</p>
       <p v-if="snapshot.job?.detail" class="mt-2 break-all">{{ snapshot.job.detail }}</p>
-      <p v-if="snapshot.job?.check?.code" class="mt-2">Support code: {{ snapshot.job.check.code }}</p>
+      <p v-if="snapshot.job?.check?.code" class="mt-2">Support Code: {{ snapshot.job.check.code }}</p>
     </details>
     <div class="flex flex-wrap gap-3 mt-4">
-      <button v-if="view.canReview && !view.finished" class="focus-ring system-button system-button-secondary" :disabled="loading || sending" @click="reviewUpdate">{{ snapshot.job ? 'Review again' : 'Review update' }}</button>
-      <button v-if="reviewing && plan?.update_needed && !view.active" data-update-install class="focus-ring system-button system-button-primary" :disabled="!view.canInstall || sending" @click="installUpdate">Install with host approval</button>
-      <button v-if="view.canCancel" data-update-cancel class="focus-ring system-button system-button-secondary" :disabled="sending" @click="cancelUpdate">Cancel approval</button>
+      <button v-if="view.canReview && !view.finished" class="focus-ring system-button system-button-secondary" :disabled="loading || sending" @click="reviewUpdate">{{ snapshot.job ? 'Review Again' : 'Review Update' }}</button>
+      <button v-if="reviewing && plan?.update_needed && !view.active" data-update-install class="focus-ring system-button system-button-primary" :disabled="!view.canInstall || sending" @click="installUpdate">Install with Host Approval</button>
+      <button v-if="view.canCancel" data-update-cancel class="focus-ring system-button system-button-secondary" :disabled="sending" @click="cancelUpdate">Cancel Approval</button>
       <button v-if="view.needsFinish" data-update-finish class="focus-ring system-button system-button-primary" :disabled="!view.canFinish || sending" @click="finishUpdate">Finish</button>
     </div>
     <p v-if="view.needsFinish && !view.canFinish" class="mt-2 text-sm">{{ snapshot.finish_refusal?.message || 'Finish when streams and paused games end. Recheck this PC if its installed state is unknown.' }}</p>

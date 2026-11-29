@@ -15,4 +15,26 @@ export const mockedFrontendSpecs = [
   // Mission Control's stage states, preview opt-in and phone/tablet matrix (issue #408).
   '**/mission-control.spec.js',
   '**/epic-setup-checklist.spec.js',
+  // The Marketplace page: heading, mascot, curated titles and widths, with every change refused.
+  '**/marketplace-experience.spec.js',
+  // Library batch import, Jump Back In pins, the Settings leave guard and the SteamGridDB key round trip.
+  '**/player-ux.spec.js',
+  // Game Save Backups in a saved game's editor: preview, back up, restore, with every mutation recorded.
+  '**/game-save-backups.spec.js',
+  // The Library collection: 25/150/600 synthetic games, Arrange for Devices, namesakes and a 15-game import.
+  '**/library-collection.spec.js',
+  // The art-led game page and cover cards with synthetic, fictional artwork at phone and desktop widths.
+  '**/library-game-stage.spec.js',
+  // Jump Back In as a cover shelf: one and several returning games, keyboard, Stop, motion and 200% text.
+  '**/library-jump-back-in.spec.js',
+  // The Library's first screen (approved phone sketch) and removing a game from its editor.
+  '**/library-first-screen.spec.js',
+  // Mission Control posters open the same saved game's page; one shared page entrance across screens.
+  '**/mission-navigation.spec.js',
+  // The first-run Marketplace: a clean host's suggestion, Connect, review and return, with Browse All and Skip.
+  '**/first-run-marketplace.spec.js',
+  // The Library's Sources view: found launchers, ROM Folders and shortcuts, installed states, Find, and Back.
+  '**/library-sources.spec.js',
+  // Missing posters as title cards on the Library, Jump Back In, the game page and Mission Control.
+  '**/poster-title-cards.spec.js',
 ]

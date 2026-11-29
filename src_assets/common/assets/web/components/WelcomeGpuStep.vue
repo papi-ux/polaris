@@ -1,8 +1,8 @@
 <template>
   <div>
-    <p class="mb-4 text-sm leading-relaxed text-storm">{{ $t('welcome.gpu_intro') }}</p>
+    <p class="mb-4 text-sm leading-relaxed text-support">{{ $t('welcome.gpu_intro') }}</p>
 
-    <div v-if="loading" class="rounded-2xl border border-storm/20 bg-void/45 px-4 py-8 text-center text-sm text-storm">
+    <div v-if="loading" class="rounded-2xl border border-storm/20 bg-void/45 px-4 py-8 text-center text-sm text-support">
       {{ $t('welcome.gpu_loading') }}
     </div>
     <div v-else-if="!hardware" class="rounded-2xl border border-warning/25 bg-warning/10 px-4 py-3 text-sm text-warning-bright" role="status">
@@ -10,12 +10,12 @@
     </div>
 
     <div v-else class="space-y-3">
-      <div v-if="!gpus.length" class="surface-subtle p-4 text-sm text-storm">{{ $t('welcome.gpu_none') }}</div>
+      <div v-if="!gpus.length" class="surface-subtle p-4 text-sm text-support">{{ $t('welcome.gpu_none') }}</div>
       <div v-for="gpu in gpus" :key="gpu.render_node" class="surface-subtle min-w-0 p-4" :data-gpu="gpu.render_node">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="min-w-0">
             <div class="break-words text-base font-medium text-silver">{{ gpu.model || $t('welcome.gpu_model_unknown', { vendor: vendorLabel(gpu.vendor) }) }}</div>
-            <div class="mt-1 break-words text-xs text-storm">{{ gpuDetail(gpu) }}</div>
+            <div class="mt-1 break-words text-xs text-support">{{ gpuDetail(gpu) }}</div>
           </div>
           <span v-if="gpu.selected" class="shrink-0 rounded-full border border-ice/30 bg-ice/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-eyebrow text-ice">
             {{ $t('welcome.gpu_encodes_here') }}
@@ -34,25 +34,25 @@
               {{ gpu.vaapi[codec.key] ? $t('welcome.gpu_codec_yes', { codec: codec.name }) : $t('welcome.gpu_codec_no', { codec: codec.name }) }}
             </span>
           </div>
-          <p v-if="gpu.vaapi.driver_vendor" class="mt-2 break-words text-xs text-storm">{{ $t('welcome.gpu_vaapi_driver', { driver: gpu.vaapi.driver_vendor }) }}</p>
+          <p v-if="gpu.vaapi.driver_vendor" class="mt-2 break-words text-xs text-support">{{ $t('welcome.gpu_vaapi_driver', { driver: gpu.vaapi.driver_vendor }) }}</p>
           <p v-if="!gpu.vaapi.driver_loaded" class="mt-2 text-xs text-warning-bright">{{ $t('welcome.gpu_vaapi_not_loaded') }}</p>
         </template>
 
         <template v-if="gpu.driver === 'nvidia'">
-          <p class="mt-2 text-xs text-storm" data-nvenc-floor>
+          <p class="mt-2 text-xs text-support" data-nvenc-floor>
             {{ gpu.driver_version
               ? $t('welcome.gpu_nvidia_floor', { floor: hardware.nvenc_min_driver, version: gpu.driver_version })
               : $t('welcome.gpu_nvidia_floor_unknown', { floor: hardware.nvenc_min_driver }) }}
           </p>
-          <p class="mt-1 text-xs text-storm" data-cuda>{{ hardware.build?.cuda ? $t('welcome.gpu_cuda_yes') : $t('welcome.gpu_cuda_no') }}</p>
+          <p class="mt-1 text-xs text-support" data-cuda>{{ hardware.build?.cuda ? $t('welcome.gpu_cuda_yes') : $t('welcome.gpu_cuda_no') }}</p>
         </template>
       </div>
 
       <div class="surface-subtle p-4" data-encoder-summary>
-        <div class="text-sm text-storm">{{ $t('welcome.gpu_encoder_label') }}</div>
+        <div class="text-sm text-support">{{ $t('welcome.gpu_encoder_label') }}</div>
         <div class="mt-1 text-base font-medium text-silver">{{ encoderLabel(encoderInUse) }}</div>
-        <p class="mt-1 text-xs text-storm">{{ hardware.encoder?.active ? $t('welcome.gpu_encoder_state_active') : $t('welcome.gpu_encoder_state_expected') }}</p>
-        <p class="mt-2 text-sm leading-relaxed text-storm">{{ $t(reasonKey) }}</p>
+        <p class="mt-1 text-xs text-support">{{ hardware.encoder?.active ? $t('welcome.gpu_encoder_state_active') : $t('welcome.gpu_encoder_state_expected') }}</p>
+        <p class="mt-2 text-sm leading-relaxed text-support">{{ $t(reasonKey) }}</p>
         <p v-if="encoderInUse === 'software'" class="mt-2 text-sm leading-relaxed text-warning-bright">{{ $t('welcome.gpu_reason_software') }}</p>
       </div>
 
@@ -71,7 +71,7 @@
       </div>
 
       <div class="surface-subtle p-4">
-        <label for="welcomeEncoder" class="mb-1 block text-sm font-medium text-storm">{{ $t('welcome.gpu_choice_label') }}</label>
+        <label for="welcomeEncoder" class="mb-1 block text-sm font-medium text-support">{{ $t('welcome.gpu_choice_label') }}</label>
         <select id="welcomeEncoder" v-model="choice" class="settings-input text-sm">
           <option value="">{{ $t('welcome.gpu_choice_auto') }}</option>
           <option v-for="encoder in choiceOptions" :key="encoder" :value="encoder">{{ encoderLabel(encoder) }}</option>
@@ -79,14 +79,14 @@
         <div class="mt-3 flex flex-wrap items-center gap-3">
           <button
             type="button"
-            class="inline-flex h-10 items-center justify-center rounded-xl bg-ice px-4 text-sm font-semibold text-void transition-[background-color,box-shadow] duration-200 hover:bg-ice/90 disabled:cursor-not-allowed disabled:opacity-60"
+            class="focus-ring settings-action-button settings-action-button-primary"
             :disabled="busy || choice === savedEncoder"
             @click="saveEncoder"
           >
             {{ busy ? $t('welcome.gpu_choice_saving') : $t('welcome.gpu_choice_save') }}
           </button>
         </div>
-        <p class="mt-2 text-xs text-storm">{{ $t('welcome.gpu_choice_hint') }}</p>
+        <p class="mt-2 text-xs text-support">{{ $t('welcome.gpu_choice_hint') }}</p>
       </div>
 
       <div
@@ -103,10 +103,13 @@
 
 <script setup>
 import { computed, getCurrentInstance, ref, watch } from 'vue'
+import { guidedEncoderLabel } from '../guided-setup.js'
 
 // Labels are built in script code, so the component keeps its own $t, as the wizard does.
 const instance = getCurrentInstance()
 const $t = (key, params) => instance?.proxy?.$t?.(key, params) ?? key
+
+const encoderLabel = encoder => guidedEncoderLabel(encoder, $t)
 
 const props = defineProps({
   configData: { type: Object, default: null },
@@ -185,16 +188,6 @@ const choiceOptions = computed(() => {
   if (savedEncoder.value && !options.includes(savedEncoder.value)) options.push(savedEncoder.value)
   return options
 })
-
-function encoderLabel(encoder) {
-  const keys = {
-    nvenc: 'welcome.encoder_nvenc',
-    vaapi: 'welcome.encoder_vaapi',
-    vulkan: 'welcome.encoder_vulkan',
-    software: 'welcome.encoder_software',
-  }
-  return keys[encoder] ? $t(keys[encoder]) : String(encoder || '')
-}
 
 function vendorLabel(vendor) {
   const keys = {

@@ -78,7 +78,7 @@ Default conf seed: `linux_stream_mode = gamescope_stream`, `capture = portal`.
 |----------|---------|---------|
 | `PREFIX` | `/usr/local` | Install root |
 | `POLARIS_HDR_WIDTH` / `HEIGHT` / `REFRESH` | 3840 / 2160 / 120 | Gamescope geometry |
-| `POLARIS_GAMESCOPE_BIN` | `gamescope` | Override gamescope binary (e.g. patched build) |
+| `POLARIS_GAMESCOPE_BIN` | unset | Administrator-selected gamescope executable. Otherwise Polaris tries `/usr/libexec/polaris/gamescope/bin/gamescope`, then `gamescope` on PATH. Doctor reports an invalid override and its fallback. |
 | `POLARIS_GAMESCOPE_PREFER_VK` | unset | `--prefer-vk-device` for multi-GPU |
 | `POLARIS_PORTAL_DBUS_ADDRESS` | unset | Private portal bus (advanced) |
 
@@ -102,7 +102,8 @@ Environment=POLARIS_PORTAL_DBUS_ADDRESS=unix:path=%t/polaris-portal/bus
 ## Color / HDR tips (gamescope_stream)
 
 - SDR capture is SPA **BGRx** → keep host convert as classic BGR (do not force RGB8 on XRGB).  
-- Avoid an **HDR gamescope with an SDR encode** (blue wash). HDR10 end to end needs a gamescope with Polaris's 10-bit PQ capture patch, set as `POLARIS_GAMESCOPE_BIN`, and a client that asks for HDR; it is proven on NVIDIA. With a stock gamescope, keep the client on SDR or set the client profile to `hdr: false`.  
+- Polaris passes `--hdr-enabled` only for a client HDR request and a gamescope build reporting `+polhdr1` or newer. Its journal names the binary, stamp, HDR flag and Vulkan WSI manifest. The selected private prefix supplies the session's reaper, shaders and layer. Desktop Steam keeps its own Vulkan environment.
+- An occupied idle compositor must match the selected build and flags before a session can attach. An incompatible owner keeps its socket. With stock gamescope an owned launch preserves the client's HDR request for the live PipeWire format check. A verified 8-bit-only producer refuses HDR. SDR remains available.
 
 ## Uninstall (user units)
 

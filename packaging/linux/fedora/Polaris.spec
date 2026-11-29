@@ -23,6 +23,9 @@ BuildRequires: appstream
 BuildRequires: boost-devel
 BuildRequires: cmake >= 3.25.0
 BuildRequires: desktop-file-utils
+BuildRequires: cairo-devel
+BuildRequires: fontconfig-devel
+BuildRequires: pango-devel
 BuildRequires: libappstream-glib
 BuildRequires: libayatana-appindicator3-devel
 BuildRequires: libcap-devel
@@ -105,6 +108,9 @@ BuildRequires: gcc-c++
 %global cuda_dir %{_builddir}/cuda
 
 Requires: python3
+Requires: cairo
+Requires: fontconfig
+Requires: pango
 Requires: labwc
 Requires: grim
 Requires: libayatana-appindicator3 >= 0.5.3

@@ -660,6 +660,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -695,6 +696,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -726,11 +728,13 @@
               "name",
               "platform",
               "platform_label",
+              "poster_available",
               "runtime",
               "runtime_label",
               "source",
               "space",
               "steam_appid",
+              "steam_big_picture",
               "steam_launch",
               "steam_lifecycle"
             ]
@@ -1002,6 +1006,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -1037,6 +1042,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -1068,11 +1074,13 @@
               "name",
               "platform",
               "platform_label",
+              "poster_available",
               "runtime",
               "runtime_label",
               "source",
               "space",
               "steam_appid",
+              "steam_big_picture",
               "steam_launch",
               "steam_lifecycle"
             ]
@@ -1091,11 +1099,15 @@
       }
     },
     "game": {
-      "$comment": "Emitted per app by the game library endpoint.",
+      "$comment": [
+        "Emitted per app by the game library endpoint.",
+        "When present, poster_available reports whether the current artwork manifest contains a usable poster. An omitted value leaves availability unknown. The legacy cover URL may serve the generic box image."
+      ],
       "fields": [
         "app_id",
         "artwork",
         "beat_time",
+        "catalog_metadata",
         "category",
         "cover_url",
         "display_planner",
@@ -1111,6 +1123,7 @@
         "platform",
         "platform_label",
         "play_time",
+        "poster_available",
         "runtime",
         "runtime_label",
         "source",
@@ -1121,10 +1134,12 @@
       ],
       "optional": [
         "beat_time",
+        "catalog_metadata",
         "emulator",
         "platform",
         "platform_label",
         "play_time",
+        "poster_available",
         "runtime",
         "runtime_label",
         "steam_big_picture"
@@ -1143,7 +1158,7 @@
       },
       "required_by_nova": {
         "$comment": "Fields Nova reads. Anything else Polaris serves here is informational.",
-        "note": "Nova reads every field this object serves."
+        "note": "The game readers accept absent play time. The emulator preset and descriptive catalog_metadata are informational."
       },
       "polaris_emitter": [
         {
@@ -1154,6 +1169,7 @@
             "app_id",
             "artwork",
             "beat_time",
+            "catalog_metadata",
             "category",
             "cover_url",
             "display_planner",
@@ -1166,6 +1182,7 @@
             "mangohud",
             "name",
             "play_time",
+            "poster_available",
             "source",
             "steam_appid",
             "steam_big_picture",
@@ -1212,6 +1229,7 @@
         "app_id": "string",
         "artwork": "object",
         "beat_time": "object",
+        "catalog_metadata": "object",
         "category": "string",
         "cover_url": "string",
         "display_planner": "object",
@@ -1227,6 +1245,7 @@
         "platform": "string",
         "platform_label": "string",
         "play_time": "object",
+        "poster_available": "boolean",
         "runtime": "string",
         "runtime_label": "string",
         "source": "string",
@@ -1261,6 +1280,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -1296,6 +1316,7 @@
             "platform",
             "platform_label",
             "play_time",
+            "poster_available",
             "runtime",
             "runtime_label",
             "source",
@@ -1327,11 +1348,13 @@
               "name",
               "platform",
               "platform_label",
+              "poster_available",
               "runtime",
               "runtime_label",
               "source",
               "space",
               "steam_appid",
+              "steam_big_picture",
               "steam_launch",
               "steam_lifecycle"
             ]
@@ -1347,7 +1370,10 @@
             ]
           }
         ]
-      }
+      },
+      "informational_ok": [
+        "catalog_metadata"
+      ]
     },
     "launch_mode": {
       "$comment": "Nested under game, built by build_launch_mode_contract. Aligned in both directions. An earlier revision recorded drift here because the field list was extracted from the thin launch_mode_contract_for_app wrapper, and the range ran on into steam_launch_contract_for_app and reported that object's fields instead. Space entries omit launch_as, launch_as_available and launch_as_unavailable_reason.",
@@ -5065,6 +5091,7 @@
         "platform",
         "platform_label",
         "play_time",
+        "poster_available",
         "runtime",
         "runtime_label",
         "steam_big_picture",
@@ -5084,6 +5111,7 @@
         "platform",
         "platform_label",
         "play_time",
+        "poster_available",
         "runtime",
         "runtime_label",
         "space",
@@ -5148,7 +5176,8 @@
         "Space id, name and state are read explicitly with getString; can_open uses has/opt/getBoolean, and the top-level capacity is read with json.opt. The eight-entry stale-declaration cleanup removes these five from known unread fields.",
         "default_space_id, unavailable_reason, switch_blocked_reason and blocked_reason are read through optionalWord, which this scan does not resolve. Their remaining known entries describe a scanner limitation, not absent runtime consumers.",
         "library_available, space_name and total on space_library are informational; Nova checks status and space_id and reads the games. worker_profile on the legacy entry is never read: NovaSpaceUiState.singleSpace keys on the fixed id.",
-        "game.space is read by the shared adapter and served only on space_library_game, where it is declared; the ordinary library never carries it. serverinfo PolarisSpacesAvailable is XML written through the property tree, outside this manifest extraction."
+        "game.space is read by the shared adapter and served only on space_library_game, where it is declared; the ordinary library never carries it. serverinfo PolarisSpacesAvailable is XML written through the property tree, outside this manifest extraction.",
+        "The shared game readers accept a missing poster_available on both Space row types. Their existing cover and title-card rules describe Space artwork."
       ],
       "session_capture": [
         "Corrected. Nova reads gpu_native_succeeded and cross_gpu_dmabuf_risk from the",
@@ -5169,7 +5198,9 @@
         "does not map. All are omitted where nothing is recorded, which Nova renders as no",
         "badge. launcher_source and launcher_detail stay unserved: the first falls back to",
         "source in Nova and would only matter if Polaris distinguished imported-from vs",
-        "launched-via, the second has no host-side value."
+        "launched-via, the second has no host-side value.",
+        "Optional play_time reports seconds streamed from this Polaris host and the last stream timestamp. Unplayed games omit it. Local history is independent of launcher account data.",
+        "Optional catalog_metadata contains saved descriptive fields and eligible catalog suggestions. The declared Nova game readers do not consume this object."
       ],
       "optimization": [
         "The containment resolver serves resolved_profile directly from deterministic",

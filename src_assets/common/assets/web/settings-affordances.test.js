@@ -128,7 +128,7 @@ describe('settings affordances', () => {
     // The label text moved into the locale file; the source must still wire
     // the key so the mono value keeps its plain-language caption.
     expect(source).toContain('config.av_planner_target_mode')
-    expect(locale).toContain('"av_planner_target_mode": "Target mode"')
+    expect(locale).toContain('"av_planner_target_mode": "Target Mode"')
     expect(source).not.toMatch(/rounded-md border border-storm\/20 bg-void\/25[^"]*font-mono/)
   })
 

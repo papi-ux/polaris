@@ -27,7 +27,7 @@ export function browserStreamReadiness(support, status = {}) {
     return {
       ready: false,
       tone: 'warning',
-      label: 'Browser unsupported',
+      label: 'Browser Unsupported',
       message: `Missing ${missing.join(', ')}.`,
     }
   }
@@ -35,7 +35,7 @@ export function browserStreamReadiness(support, status = {}) {
     return {
       ready: false,
       tone: 'danger',
-      label: 'Not built',
+      label: 'Not Built',
       message: 'This Polaris build does not include Browser Stream.',
     }
   }
@@ -63,7 +63,7 @@ export function browserStreamInputSummary(input = {}) {
     { key: 'wheel', label: 'Wheel', supported: input.wheel !== false },
     {
       key: 'gamepad',
-      label: 'Browser controller',
+      label: 'Browser Controller',
       supported: Boolean(input.gamepad),
       deferred: input.gamepad_reserved !== false && !input.gamepad,
     },
@@ -154,7 +154,7 @@ export function browserStreamAppFit(app = {}) {
   if (category === 'desktop') {
     return {
       key: 'best',
-      label: 'Best in browser',
+      label: 'Best in Browser',
       tone: 'success',
       description: 'Good for desktop, launchers, and touch or mouse workflows.',
     }
@@ -168,7 +168,7 @@ export function browserStreamAppFit(app = {}) {
   )) || name.includes('slay the spire')) {
     return {
       key: 'good',
-      label: 'Good fit',
+      label: 'Good Fit',
       tone: 'success',
       description: 'Good for slower games where touch, mouse, or keyboard are enough.',
     }
@@ -176,14 +176,14 @@ export function browserStreamAppFit(app = {}) {
   if (category === 'fast_action' || category === 'vr') {
     return {
       key: 'nova',
-      label: 'Nova recommended',
+      label: 'Nova Recommended',
       tone: 'warning',
       description: 'Use Nova or Moonlight for controller-first or timing-sensitive play.',
     }
   }
   return {
     key: 'try',
-    label: 'Try in browser',
+    label: 'Try in Browser',
     tone: 'neutral',
     description: 'Works best when the game does not depend on a controller.',
   }

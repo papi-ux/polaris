@@ -64,6 +64,7 @@ namespace game_library {
       return std::string(begin, end);
     }
 
+#ifdef POLARIS_TESTS
     std::string strip_inline_comment(std::string_view value) {
       char quote = '\0';
       bool seen_non_space = false;
@@ -192,6 +193,7 @@ namespace game_library {
       }
     }
 
+#endif
     constexpr std::string_view heroic_flatpak_app_id = "com.heroicgameslauncher.hgl";
     constexpr std::string_view lutris_flatpak_app_id = "net.lutris.Lutris";
 
@@ -230,6 +232,7 @@ namespace game_library {
     #endif
     }
 
+#ifdef POLARIS_TESTS
     struct heroic_config_root_t {
       std::filesystem::path path;
       launcher_install_t install = launcher_install_t::native;
@@ -289,6 +292,7 @@ namespace game_library {
       return {};
     #endif
     }
+#endif
   }  // namespace
 
   bool is_lutris_slug_safe(const std::string &slug) {
@@ -301,16 +305,74 @@ namespace game_library {
     });
   }
 
-  std::vector<std::filesystem::path> library_home_roots(std::string_view runtime_home, std::string_view account_home) {
+  /**
+   * @brief Parse a Valve ACF (KeyValues) file for top-level AppState fields.
+   */
+#ifdef POLARIS_TESTS
+  std::map<std::string, std::string> read_steam_manifest(const std::filesystem::path &path) {
+    std::map<std::string, std::string> fields;
+    std::ifstream file(path);
+    if (!file.is_open()) return fields;
+
+    std::string line;
+    int depth = 0;
+    while (std::getline(file, line)) {
+      // Trim
+      auto start = line.find_first_not_of(" \t");
+      if (start == std::string::npos) continue;
+      line = line.substr(start);
+
+      if (line == "{") { depth++; continue; }
+      if (line == "}") { depth--; continue; }
+
+      // Only parse top-level key-value pairs (depth == 1, inside AppState)
+      if (depth != 1) continue;
+
+      // Parse "key"  "value" format
+      if (line.size() < 5 || line[0] != '"') continue;
+      auto end_key = line.find('"', 1);
+      if (end_key == std::string::npos) continue;
+      std::string key = line.substr(1, end_key - 1);
+
+      auto start_val = line.find('"', end_key + 1);
+      if (start_val == std::string::npos) continue;
+      auto end_val = line.find('"', start_val + 1);
+      if (end_val == std::string::npos) continue;
+      std::string val = line.substr(start_val + 1, end_val - start_val - 1);
+
+      fields[key] = val;
+    }
+    return fields;
+  }
+
+#endif
+  std::vector<std::filesystem::path> library_home_roots(std::string_view runtime_home, std::string_view account_home,
+                                                        const std::filesystem::path &home_link_target) {
     std::vector<std::filesystem::path> roots;
-    append_unique_path(roots, std::filesystem::path(runtime_home));
-    append_unique_path(roots, std::filesystem::path(account_home));
+    const bool uses_var_home = home_link_target == "var/home" || home_link_target == "/var/home";
+    for (const auto value : {runtime_home, account_home}) {
+      std::filesystem::path home(value);
+      // On Fedora Atomic desktops the system's /home link precedes the player's
+      // directory. Keep the catalog's no-follow walk intact beneath the physical root.
+      if (uses_var_home) {
+        const auto below = home.lexically_normal().lexically_relative("/home");
+        if (!below.empty() && below != "." && *below.begin() != "..") {
+          home = std::filesystem::path("/var/home") / below;
+        }
+      }
+      append_unique_path(roots, std::move(home));
+    }
     return roots;
   }
 
   std::vector<std::filesystem::path> library_home_roots() {
     const char *home = std::getenv("HOME");
-    return library_home_roots(home ? std::string_view(home) : std::string_view(), account_home_dir());
+    std::filesystem::path home_link_target;
+#ifdef __linux__
+    std::error_code ec;
+    home_link_target = std::filesystem::read_symlink("/home", ec);
+#endif
+    return library_home_roots(home ? std::string_view(home) : std::string_view(), account_home_dir(), home_link_target);
   }
 
   std::string lutris_launch_command(const std::string &slug) {
@@ -326,6 +388,7 @@ namespace game_library {
     return "setsid lutris " + uri;
   }
 
+#ifdef POLARIS_TESTS
   std::vector<std::filesystem::path> lutris_game_config_dirs(const std::vector<std::filesystem::path> &home_roots) {
     std::vector<std::filesystem::path> dirs;
     const char *xdg_config_home = std::getenv("XDG_CONFIG_HOME");
@@ -380,6 +443,7 @@ namespace game_library {
     return roots;
   }
 
+#endif
   bool path_is_under_flatpak_app(const std::filesystem::path &path, std::string_view app_id) {
     if (app_id.empty()) {
       return false;
@@ -405,6 +469,7 @@ namespace game_library {
     return false;
   }
 
+#ifdef POLARIS_TESTS
   std::vector<heroic_library_file_t> heroic_installed_files(const std::vector<std::filesystem::path> &home_roots) {
     std::vector<heroic_library_file_t> files;
     for (const auto &root : heroic_config_roots(home_roots)) {
@@ -431,6 +496,7 @@ namespace game_library {
     return files;
   }
 
+#endif
   std::string normalize_heroic_platform(std::string_view platform, bool linux_native) {
     std::string lowered;
     lowered.reserve(platform.size());
@@ -481,6 +547,7 @@ namespace game_library {
   }
 
   /// Walks up to the directory that holds GamesConfig; see the header for why.
+#ifdef POLARIS_TESTS
   std::filesystem::path heroic_config_root_for_library(const std::filesystem::path &library_path) {
     std::error_code ec;
     auto directory = library_path.parent_path();
@@ -538,6 +605,7 @@ namespace game_library {
     return heroic_runtime_from_config(type, name, platform);
   }
 
+#endif
   std::string heroic_install_name(launcher_install_t install) {
     return install == launcher_install_t::flatpak ? "flatpak" : "native";
   }
@@ -736,6 +804,7 @@ namespace game_library {
     };
   }
 
+#ifdef POLARIS_TESTS
   namespace {
     std::optional<heroic_game_t> make_heroic_game(
       const std::string &app_name,
@@ -1015,67 +1084,99 @@ namespace game_library {
     return std::nullopt;
   }
 
-  heroic_runtime_snapshot_t read_heroic_runtime_snapshot(const std::vector<std::filesystem::path> &home_roots) {
-    heroic_runtime_snapshot_t snapshot;
-    const auto read = [](const std::filesystem::path &path) -> std::string {
-      std::error_code ec;
-      if (!std::filesystem::is_regular_file(path, ec) || ec) return {};
-      std::ifstream file(path);
-      if (!file) return {};
-      try {
-        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-      } catch (const std::ios_base::failure &) {
-        return {};
+  const heroic_sources_t &all_heroic_sources() {
+    static const auto sources = [] {
+      heroic_sources_t result;
+      for (const auto *store : {"epic", "gog", "amazon", "sideload"}) {
+        result.emplace(store, launcher_install_t::native);
+        result.emplace(store, launcher_install_t::flatpak);
       }
-    };
+      return result;
+    }();
+    return sources;
+  }
 
-    // Join within one home and one installation before collapsing duplicate identities.
-    // An installed manifest in a different home must not borrow this home's platform.
-    for (const auto &home : home_roots) {
-      for (const auto &root : heroic_config_roots({home})) {
-        std::map<std::pair<std::string, std::string>, heroic_game_t> entries;
-        for (const auto &library : heroic_cache_files({home})) {
-          if (library.install != root.install || library.store == "gog") continue;
-          for (auto &game : parse_heroic_cache_json(read(library.path), library.store, root.install)) {
-            const auto key = std::make_pair(game.store, game.app_name);
-            entries.emplace(key, std::move(game));
-          }
-        }
-        for (const auto &library : heroic_installed_files({home})) {
-          if (library.install != root.install) continue;
-          const auto payload = read(library.path);
-          auto installed = library.store == "gog" ?
-            parse_heroic_gog_library_json(payload, read(root.path / "store_cache" / "gog_library.json"), root.install) :
-            parse_heroic_installed_json(payload, library.store, root.install);
-          for (auto &game : installed) {
-            const auto key = std::make_pair(game.store, game.app_name);
-            // Legendary's manifest may omit the platform its cache knows. A recorded
-            // installed platform wins over a stale cache (for example after reinstall).
-            if (game.platform.empty()) {
-              if (const auto cached = entries.find(key); cached != entries.end()) {
-                game.platform = cached->second.platform;
-              }
+  namespace {
+    // Match cache metadata only within the same home, store and installation.
+    // Installed manifests take precedence over cache-only records across installs.
+    std::vector<heroic_game_t> heroic_candidates(const std::vector<std::filesystem::path> &homes,
+                                                  const heroic_sources_t &sources) {
+      std::vector<heroic_game_t> installed, cached;
+      const auto read = [](const std::filesystem::path &path) -> std::string {
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (ec || size > 64 * 1024 * 1024) return {};
+        std::ifstream in(path, std::ios::binary);
+        std::string bytes(static_cast<size_t>(size), '\0');
+        return in.read(bytes.data(), static_cast<std::streamsize>(size)) ? bytes : std::string {};
+      };
+      for (const auto &home : homes) {
+        for (const auto &root : heroic_config_roots({home})) {
+          std::map<std::pair<std::string, std::string>, heroic_game_t> cache;
+          for (const auto &file : heroic_cache_files({home})) {
+            if (file.install != root.install || file.store == "gog" || !sources.contains({file.store, file.install})) continue;
+            for (auto &game : parse_heroic_cache_json(read(file.path), file.store, root.install)) {
+              const auto key = std::make_pair(game.store, game.app_name);
+              cache.emplace(key, std::move(game));
             }
-            entries.insert_or_assign(key, std::move(game));
           }
-        }
-        for (const auto &[key, game] : entries) {
-          snapshot.emplace(std::make_tuple(root.install, game.store, game.app_name),
-            heroic_runtime_for_app(root.path, game.app_name, game.platform));
+          const auto add = [&](std::vector<heroic_game_t> &out, heroic_game_t game) {
+            auto runtime = heroic_runtime_for_app(root.path, game.app_name, game.platform);
+            game.runtime = std::move(runtime.runtime);
+            game.runtime_name = std::move(runtime.runtime_name);
+            out.push_back(std::move(game));
+          };
+          for (const auto &file : heroic_installed_files({home})) {
+            if (file.install != root.install || !sources.contains({file.store, file.install})) continue;
+            const auto bytes = read(file.path);
+            auto games = file.store == "gog" ?
+              parse_heroic_gog_library_json(bytes, read(root.path / "store_cache" / "gog_library.json"), root.install) :
+              parse_heroic_installed_json(bytes, file.store, root.install);
+            for (auto &game : games) {
+              if (auto it = cache.find({game.store, game.app_name}); it != cache.end()) {
+                if (game.poster_url.empty()) game.poster_url = it->second.poster_url;
+                if (game.hero_url.empty()) game.hero_url = it->second.hero_url;
+                if (game.platform.empty()) game.platform = it->second.platform;
+                cache.erase(it);
+              }
+              add(installed, std::move(game));
+            }
+          }
+          for (auto &[key, game] : cache) add(cached, std::move(game));
         }
       }
+      installed.insert(installed.end(), std::make_move_iterator(cached.begin()), std::make_move_iterator(cached.end()));
+      return installed;
+    }
+  }
+
+  std::vector<heroic_game_t> scan_heroic_games(const std::vector<std::filesystem::path> &homes,
+                                               const heroic_sources_t &sources) {
+    auto games = heroic_candidates(homes, sources);
+    std::set<std::pair<std::string, std::string>> seen;
+    std::erase_if(games, [&](const auto &g) { return !seen.emplace(g.store, g.app_name).second; });
+    return games;
+  }
+
+  heroic_runtime_snapshot_t read_heroic_runtime_snapshot(const std::vector<std::filesystem::path> &homes,
+                                                         const heroic_sources_t &sources) {
+    heroic_runtime_snapshot_t snapshot;
+    for (const auto &g : heroic_candidates(homes, sources)) {
+      snapshot.emplace(std::make_tuple(g.install, g.store, g.app_name), heroic_runtime_t {g.platform, g.runtime, g.runtime_name});
     }
     return snapshot;
   }
 
-  heroic_runtime_snapshot_t heroic_runtime_snapshot() {
+  heroic_runtime_snapshot_t heroic_runtime_snapshot(const heroic_sources_t &sources) {
     static std::mutex guard;
+    static heroic_sources_t cached_sources;
     static heroic_runtime_snapshot_t cached;
     static std::chrono::steady_clock::time_point read_at {};
     const std::lock_guard lock {guard};
     const auto now = std::chrono::steady_clock::now();
-    if (read_at == std::chrono::steady_clock::time_point {} || now - read_at >= std::chrono::seconds(30)) {
-      cached = read_heroic_runtime_snapshot(library_home_roots());
+    if (sources != cached_sources || read_at == std::chrono::steady_clock::time_point {} || now - read_at >= std::chrono::seconds(30)) {
+      cached = read_heroic_runtime_snapshot(library_home_roots(), sources);
+      cached_sources = sources;
       read_at = now;
     }
     return cached;
@@ -1107,6 +1208,7 @@ namespace game_library {
     return {};
   }
 
+#endif
   std::vector<std::filesystem::path> steam_data_roots(const std::vector<std::filesystem::path> &home_roots) {
     std::vector<std::filesystem::path> roots;
     const auto add = [&roots](std::filesystem::path candidate) {
@@ -1125,6 +1227,7 @@ namespace game_library {
     return roots;
   }
 
+#ifdef POLARIS_TESTS
   namespace {
     // appinfo.vdf versions, per SteamDatabase/SteamAppInfo: v40 adds a second hash to each entry and
     // v41 moves every key name into a string table at the end of the file.
@@ -1424,6 +1527,7 @@ namespace game_library {
     return counts;
   }
 
+#endif
   std::string steam_launch_choice_note(int options) {
     if (options < 2) {
       return {};
@@ -1432,7 +1536,14 @@ namespace game_library {
            "If it does, choose one in the stream.";
   }
 
+#ifdef POLARIS_TESTS
   std::map<std::string, int> steam_launch_option_counts(const std::set<std::string> &appids) {
+    if (appids.empty()) return {};
+    return steam_launch_option_counts(appids, library_home_roots());
+  }
+
+  std::map<std::string, int> steam_launch_option_counts(const std::set<std::string> &appids,
+                                                     const std::vector<std::filesystem::path> &homes) {
     if (appids.empty()) {
       return {};
     }
@@ -1447,7 +1558,7 @@ namespace game_library {
     std::error_code error;
     std::filesystem::path newest;
     std::filesystem::file_time_type newest_time {};
-    for (const auto &root : steam_data_roots(library_home_roots())) {
+    for (const auto &root : steam_data_roots(homes)) {
       auto path = root / "appcache" / "appinfo.vdf";
       const auto time = std::filesystem::last_write_time(path, error);
       if (!error && (newest.empty() || time > newest_time)) {
@@ -1482,6 +1593,7 @@ namespace game_library {
     return cached;
   }
 
+#endif
   steam_input_config_t parse_steam_input_vdf(std::string_view vdf_payload) {
     steam_input_config_t result;
     if (vdf_payload.empty()) {
@@ -1676,6 +1788,7 @@ namespace game_library {
     return updated;
   }
 
+#ifdef POLARIS_TESTS
   playtime_snapshot_t steam_playtime_snapshot() {
     static std::mutex guard;
     static playtime_snapshot_t cached;
@@ -1811,6 +1924,7 @@ namespace game_library {
     return playtime;
   }
 
+#endif
   std::vector<std::filesystem::path> steam_localconfig_paths(const std::vector<std::filesystem::path> &roots) {
     std::vector<std::filesystem::path> found;
     // A stock Linux install symlinks ~/.steam/steam at ~/.local/share/Steam, and both
@@ -1859,6 +1973,7 @@ namespace game_library {
     return found;
   }
 
+#ifdef POLARIS_TESTS
   std::vector<lutris_game_t> parse_lutris_list_games_json(std::string_view json_payload) {
     std::vector<lutris_game_t> games;
     if (json_payload.empty()) {
@@ -2036,4 +2151,5 @@ namespace game_library {
     return games;
   }
 
+#endif
 }  // namespace game_library

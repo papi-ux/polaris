@@ -1,7 +1,6 @@
 /**
  * @file tests/unit/test_library_artwork_route.cpp
- * @brief The console's GET /api/apps/{uuid}/artwork/{hero|logo}: the host artwork cache Nova reads,
- *        and the one background Steam fill a missing image starts.
+ * @brief The console's authenticated Library artwork reads, local selections and cache behavior.
  */
 #include "../tests_common.h"
 
@@ -12,18 +11,19 @@
 #include <src/game_artwork.h>
 #include <src/game_artwork_override.h>
 #include <src/game_artwork_provider.h>
+#include <src/library_catalog.h>
+#include <src/library_catalog_artwork.h>
+#include <src/library_catalog_posters.h>
 #include <src/process.h>
 #include <src/utility.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -192,6 +192,252 @@ namespace {
   };
 }  // namespace
 
+TEST_F(library_artwork_route, MissingPostersMatchCurrentReadsWithoutFetching) {
+  write_bytes(cached(appdata, GAME_UUID, "poster.override.png"), PNG);
+  write_bytes(cached(appdata, LOCAL_UUID, "hero.override.jpg"), JPEG);
+  write_bytes(cached(appdata, DESKTOP_UUID, "poster.steamgriddb.png"), PNG);
+  const auto listing = get("/api/apps");
+  ASSERT_EQ(listing.code, 200);
+  const auto missing = nlohmann::json::parse(listing.body).at("artwork_missing_poster");
+  for (const auto uuid : {GAME_UUID, OFF_UUID, DESKTOP_UUID, LOCAL_UUID}) {
+    const auto code = get(artwork(uuid, "poster") + "?media=current").code;
+    ASSERT_TRUE(code == 200 || code == 404) << uuid;
+    EXPECT_EQ(std::find(missing.begin(), missing.end(), uuid) != missing.end(), code == 404) << uuid;
+  }
+  EXPECT_NE(std::find(missing.begin(), missing.end(), LOCAL_UUID), missing.end());
+  EXPECT_EQ(std::find(missing.begin(), missing.end(), GAME_UUID), missing.end());
+  EXPECT_TRUE(seen().empty());
+}
+
+TEST_F(library_artwork_route, CuratedDesktopRetainsThePublishedIdsAndRefreshesTheStoredPoster) {
+  namespace cat = library_catalog;
+  const fs::path sources = fs::path(POLARIS_SOURCE_DIR) / "src_assets/common/assets";
+  const fs::path test_assets = fs::path(POLARIS_TEST_BIN_DIR) / "assets";
+  std::vector<fs::path> added;
+  auto cleanup = util::fail_guard([&] {
+    for (const auto &path : added) { std::error_code ignored; fs::remove(path, ignored); }
+  });
+  for (const char *file : {"desktop.png", "polaris-desktop.png"}) {
+    if (fs::is_regular_file(proc::resolve_bundled_asset(file))) continue;
+    fs::create_directories(test_assets);
+    if (fs::copy_file(sources / file, test_assets / file, fs::copy_options::skip_existing)) added.push_back(test_assets / file);
+  }
+  const auto shipped = fs::path(proc::resolve_bundled_asset("desktop.png"));
+  const auto curated = fs::path(proc::resolve_bundled_asset("polaris-desktop.png"));
+  const auto hash_file = [](const fs::path &path) { return cat::digest(cat::read_bytes(path, game_artwork::maximum_asset_bytes)); };
+  const auto original = hash_file(shipped);
+  const auto replacement = hash_file(curated);
+  ASSERT_EQ(original, "872fa4d8b0cf63f3cdb9e2b71537162340d327002ec6a56c24ef73bd93b2573e");
+  ASSERT_NE(original, replacement);
+
+  const auto sample = nlohmann::json::parse(std::ifstream(fs::path(POLARIS_SOURCE_DIR) / "src_assets/linux/assets/apps.json"));
+  auto mirror = sample.at("apps").at(0);
+  mirror["uuid"] = DESKTOP_UUID;
+  auto namesake = mirror;
+  namesake["uuid"] = GAME_UUID;
+  namesake["cmd"] = "fixture-game";
+  auto renamed = mirror;
+  renamed["uuid"] = OFF_UUID;
+  renamed["name"] = "My Workstation";
+  renamed["source"] = "manual";
+  renamed["env"] = {{"SHELF_LABEL", "myDesk"}};
+  renamed["image-path"] = fs::absolute(shipped).string();
+  auto custom = mirror;
+  custom["uuid"] = LOCAL_UUID;
+  custom["name"] = "My Marker";
+  const auto chosen = directory / "desktop.png";
+  fs::copy_file(sources / "heroic.png", chosen);
+  custom["image-path"] = chosen.string();
+  const std::string document = nlohmann::json{{"version",15},{"apps",{mirror,namesake,renamed,custom}}}.dump();
+  std::ofstream(config::stream.file_apps) << document;
+  config::sunshine.prep_cmds.emplace_back("fixture global setup", "", false);
+  config::sunshine.state_cmds.emplace_back("", "fixture global resume", false);
+  proc::refresh(config::stream.file_apps, false);
+
+  const auto apps = proc::proc.get_apps();
+  const auto published = [&](const char *uuid) {
+    return std::find_if(apps.begin(), apps.end(), [&](const auto &app) { return app.uuid == uuid; });
+  };
+  const auto primary = published(DESKTOP_UUID), game = published(GAME_UUID);
+  ASSERT_NE(primary, apps.end());
+  ASSERT_NE(game, apps.end());
+  EXPECT_EQ(primary->image_path, "desktop.png");
+  EXPECT_EQ(primary->id, "745776319");
+  EXPECT_EQ(game->id, "668061170");  // The original image, shared title and second row index.
+  RecordProperty("desktop_app_id", primary->id);
+  RecordProperty("namesake_app_id", game->id);
+
+  // Simulate an upgrade from the actual local poster, including its recorded modification time.
+  ASSERT_TRUE(game_artwork::cache_local_poster(appdata, DESKTOP_UUID, {shipped, game_artwork::source_e::local}));
+  const auto cached_path = cached(appdata, DESKTOP_UUID, "poster.local.png");
+  EXPECT_EQ(hash_file(cached_path), original);
+  const auto listing = get("/api/apps");
+  ASSERT_EQ(listing.code, 200);
+  const auto data = nlohmann::json::parse(listing.body);
+  const auto &missing = data.at("artwork_missing_poster");
+  EXPECT_EQ(std::find(missing.begin(), missing.end(), DESKTOP_UUID), missing.end());
+  const auto expected_listing = game_artwork::make_manifest(DESKTOP_UUID,
+    {{game_artwork::kind_e::poster, game_artwork::source_e::local, curated, "image/png"}});
+  EXPECT_EQ(data.at("artwork_revisions").at(DESKTOP_UUID), expected_listing.at("revision"));
+
+  const auto image = [&](const char *uuid, bool current) {
+    const auto reply = get(artwork(uuid, "poster") + (current ? "?media=current" : ""));
+    EXPECT_EQ(reply.code, 200) << uuid;
+    EXPECT_EQ(reply.value("Content-Type"), "image/png") << uuid;
+    return cat::digest(reply.body);
+  };
+  const auto current = image(DESKTOP_UUID, true);
+  RecordProperty("signed_in_current", current);
+  EXPECT_EQ(current, replacement);
+  EXPECT_EQ(hash_file(cached_path), original) << "A current read does not write the cache.";
+  const auto stored = image(DESKTOP_UUID, false);
+  RecordProperty("stored_role", stored);
+  EXPECT_EQ(stored, replacement);
+  EXPECT_EQ(hash_file(cached_path), replacement);
+  EXPECT_EQ(image(GAME_UUID, true), original);
+  EXPECT_EQ(image(OFF_UUID, true), replacement);
+  const auto selected = hash_file(chosen);
+  EXPECT_EQ(image(LOCAL_UUID, true), selected);
+
+  fs::copy_file(chosen, cached(appdata, DESKTOP_UUID, "poster.override.png"));
+  EXPECT_EQ(image(DESKTOP_UUID, true), selected);
+  EXPECT_EQ(image(DESKTOP_UUID, false), selected);
+  ASSERT_TRUE(game_artwork::remove_downloaded_artwork(appdata, DESKTOP_UUID));
+  EXPECT_FALSE(game_artwork::automatic_artwork_lookup_enabled(appdata, DESKTOP_UUID));
+  EXPECT_EQ(image(DESKTOP_UUID, true), replacement);
+  EXPECT_EQ(image(GAME_UUID, true), original);
+  EXPECT_EQ(cat::read_bytes(config::stream.file_apps, cat::max_state), document);
+  EXPECT_TRUE(seen().empty());
+}
+
+TEST_F(library_artwork_route, CuratedDesktopDoesNotRelabelUtilitiesToolsOrAnOfflineCustomFile) {
+  proc::ctx_t mirror {};
+  mirror.uuid = DESKTOP_UUID;
+  mirror.name = "Desktop";
+  mirror.source = "manual";
+  proc::set_launch_as(mirror, "desktop_display");
+  mirror.image_path = "desktop.png";
+  const auto unchanged = [](const proc::ctx_t &app) {
+    SCOPED_TRACE(app.uuid + " / " + app.image_path);
+    EXPECT_EQ(library_catalog::configured_artwork_image(app),
+              library_catalog::configured_artwork_image(app.image_path, proc::uses_bundled_utility_artwork(app)));
+  };
+  for (const auto id : {FALLBACK_DESKTOP_UUID, VIRTUAL_DISPLAY_UUID, REMOTE_INPUT_UUID, TERMINATE_APP_UUID}) {
+    auto utility = mirror;
+    utility.uuid = id;
+    unchanged(utility);
+  }
+  auto tool = mirror;
+  tool.prep_cmds.emplace_back("fixture tool", "", false);
+  unchanged(tool);
+  tool = mirror;
+  tool.state_cmds.emplace_back("", "fixture tool", false);
+  unchanged(tool);
+  tool = mirror;
+  tool.detached.emplace_back("setsid steam -gamepadui");
+  unchanged(tool);
+  tool = mirror;
+  tool.steam_appid = "620";
+  unchanged(tool);
+  tool = mirror;
+  proc::set_launch_as(tool, "host_default");
+  unchanged(tool);
+
+  mirror.image_path = (directory / "unmounted" / "desktop.png").string();
+  EXPECT_EQ(library_catalog::configured_artwork_image(mirror), fs::path(mirror.image_path));
+  EXPECT_TRUE(library_catalog::local_artwork_candidates(mirror, appdata).empty());
+  EXPECT_TRUE(seen().empty());
+}
+
+TEST(LibraryArtworkReadPath, UsesAbsolutePackageNamesAndPreservesParentTraversalForRejection) {
+  const fs::path relative = fs::path(".") / "assets" / "desktop.png";
+  const fs::path target = fs::current_path() / "assets" / "desktop.png";
+  EXPECT_EQ(proc::artwork_read_path(relative), target);
+  EXPECT_EQ(proc::artwork_read_path(target), target);
+  const fs::path parent = fs::path("chosen") / ".." / "desktop.png";
+  EXPECT_EQ(proc::artwork_read_path(parent), parent);
+}
+
+TEST_F(library_artwork_route, SavedPosterAndCreditFollowTheConfiguredAccountPath) {
+  namespace cat = library_catalog;
+  const auto original = fs::path(POLARIS_SOURCE_DIR) / "src_assets/common/assets/heroic.png";
+  const auto bytes = cat::read_bytes(original, game_artwork::maximum_asset_bytes);
+  const auto sha = cat::digest(bytes);
+  const cat::json credit = {{"selection", "manual"}, {"credit", "Fixture artwork"}, {"image_digest", sha}};
+  cat::write_media_role(appdata, LOCAL_UUID, game_artwork::kind_e::poster, cat::media_image{bytes, "image/png", credit});
+  const auto image = cached(appdata, LOCAL_UUID, "poster.override.png");
+  const auto receipt = cached(appdata, LOCAL_UUID, "media-poster.json");
+  const auto receipt_before = cat::read_bytes(receipt, 16 * 1024);
+  const auto url = artwork(LOCAL_UUID, "poster") + "?media=current";
+  const auto selected = get(url);
+  RecordProperty("poster_http_status", selected.code);
+  RecordProperty("saved_poster_sha256", sha);
+  if (selected.code == 200) RecordProperty("served_poster_sha256", cat::digest(selected.body));
+  EXPECT_EQ(selected.code, 200);
+  EXPECT_EQ(selected.value("Content-Type"), "image/png");
+  EXPECT_EQ(cat::digest(selected.body), sha);
+  if (selected.code == 200) {
+    const auto etag = selected.value("ETag");
+    ASSERT_FALSE(etag.empty());
+    EXPECT_EQ(get(url, "artwork-fixture-key", etag).code, 304);
+  }
+  const auto manifest = cat::artwork_manifest(appdata, {}, LOCAL_UUID, "Homebrew", false);
+  EXPECT_EQ(manifest.at("assets").at("poster").value("credit", ""), "Fixture artwork");
+  EXPECT_EQ(cat::read_bytes(receipt, 16 * 1024), receipt_before);
+  EXPECT_EQ(cat::digest(cat::read_bytes(image, game_artwork::maximum_asset_bytes)), sha);
+  EXPECT_TRUE(seen().empty());
+
+#ifndef _WIN32
+  const auto alias = directory / "player-link";
+  fs::create_directory_symlink(image.parent_path(), alias);
+  EXPECT_THROW(cat::read_catalog_file(alias / image.filename(), game_artwork::maximum_asset_bytes), std::exception);
+  fs::create_symlink(image, directory / "linked-file");
+  EXPECT_THROW(cat::read_catalog_file(directory / "linked-file", game_artwork::maximum_asset_bytes), std::exception);
+  EXPECT_THROW(cat::read_catalog_file(image, bytes.size() - 1), std::exception);
+  EXPECT_THROW(cat::read_catalog_file(image.parent_path(), game_artwork::maximum_asset_bytes), std::exception);
+#endif
+}
+
+#ifdef __linux__
+TEST_F(library_artwork_route, SystemHomeAliasRequiresTrustedDirectoriesAndTheExactOsTarget) {
+  namespace cat = library_catalog;
+  const auto root = directory / "system-root";
+  const auto home = root / "var/home";
+  fs::create_directories(home);
+  fs::create_symlink("var/home", root / "home");
+  cat::catalog_fd root_fd {::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
+  ASSERT_GE(root_fd.fd, 0);
+  const auto open_home = [&] {
+    cat::catalog_fd bound {cat::open_system_home_alias(root_fd.fd)};
+    struct stat opened {}, named {};
+    ASSERT_EQ(::fstat(bound.fd, &opened), 0);
+    ASSERT_EQ(::stat(home.c_str(), &named), 0);
+    EXPECT_EQ(opened.st_dev, named.st_dev);
+    EXPECT_EQ(opened.st_ino, named.st_ino);
+  };
+  if (::geteuid() != 0) {
+    EXPECT_THROW(open_home(), std::exception);  // A user-owned substitute cannot act as the system root.
+    return;
+  }
+  for (const auto &target : {"var/home", "/var/home"}) {
+    fs::remove(root / "home");
+    fs::create_symlink(target, root / "home");
+    EXPECT_NO_THROW(open_home());
+  }
+  fs::permissions(home, fs::perms::group_write, fs::perm_options::add);
+  EXPECT_THROW(open_home(), std::exception);
+  fs::permissions(home, fs::perms::group_write, fs::perm_options::remove);
+  fs::remove(root / "home");
+  fs::create_symlink("other/home", root / "home");
+  EXPECT_THROW(open_home(), std::exception);
+  fs::remove(root / "home");
+  fs::create_symlink("var/home", root / "home");
+  fs::rename(root / "var", root / "physical");
+  fs::create_directory_symlink("physical", root / "var");
+  EXPECT_THROW(open_home(), std::exception);
+}
+#endif
+
 TEST_F(library_artwork_route, ServesTheCachedHeroAndRevalidatesItByEntityTag) {
   const auto hero = cached(appdata, GAME_UUID, "hero.steam.jpg");
   write_bytes(hero, JPEG);
@@ -259,12 +505,17 @@ TEST_F(library_artwork_route, AnUnknownEntryIsAMissThatFetchesNothing) {
   EXPECT_TRUE(seen().empty());
 }
 
-TEST_F(library_artwork_route, RefusesOtherKindsMalformedIdsAndStrangers) {
+TEST_F(library_artwork_route, ServesSavedPosterAndIconAndRejectsInvalidOrUnauthorizedRequests) {
   write_bytes(cached(appdata, GAME_UUID, "poster.steam.jpg"), JPEG);
   write_bytes(cached(appdata, GAME_UUID, "icon.steam.png"), PNG);
-  // The poster is the entry's own image, served by /api/covers/image; this route has none.
-  EXPECT_EQ(get(artwork(GAME_UUID, "poster")).code, 404);
-  EXPECT_EQ(get(artwork(GAME_UUID, "icon")).code, 404);
+  const auto poster = get(artwork(GAME_UUID, "poster"));
+  ASSERT_EQ(poster.code, 200);
+  EXPECT_EQ(poster.body, text(JPEG));
+  EXPECT_EQ(poster.value("Content-Type"), "image/jpeg");
+  const auto icon = get(artwork(GAME_UUID, "icon"));
+  ASSERT_EQ(icon.code, 200);
+  EXPECT_EQ(icon.body, text(PNG));
+  EXPECT_EQ(icon.value("Content-Type"), "image/png");
   EXPECT_EQ(get(artwork(GAME_UUID, "HERO")).code, 404);
   EXPECT_EQ(get(artwork("not-a-uuid", "hero")).code, 400);
   EXPECT_EQ(get("/api/apps/..%2F..%2F..%2Fetc%2Fpasswd/artwork/hero").code, 400);
@@ -306,90 +557,38 @@ TEST_F(library_artwork_route, ADesktopEntryShowsNoSteamGridDbMatchAndNeverFetche
   EXPECT_TRUE(seen().empty());
 }
 
-TEST_F(library_artwork_route, AMissingImageAnswersAtOnceAndShowsAfterOneBackgroundFill) {
-  // The held fill owns its gate, so a failed assertion here cannot leave it waiting on this frame.
-  struct gate_t {
-    std::promise<void> entered, release;
-    std::shared_future<void> released = release.get_future().share();
-    std::atomic<bool> first {true};
-  };
-  const auto gate = std::make_shared<gate_t>();
-  auto entered = gate->entered.get_future();
-  set_provider([gate](const provider_request_t &request) -> std::optional<reply_t> {
-    if (gate->first.exchange(false)) gate->entered.set_value();
-    gate->released.wait();
-    if (request.url == std::string(STEAM_ROOT) + "library_hero.jpg") return reply_t {200, JPEG, {}};
-    if (request.url == std::string(STEAM_ROOT) + "logo.png") return reply_t {200, PNG, {}};
-    return reply_t {404, {}, {}};
-  });
-  auto release_on_failure = util::fail_guard([gate] { gate->release.set_value(); });
-
-  expect_miss(get(artwork(GAME_UUID, "hero")));
-  ASSERT_EQ(entered.wait_for(2s), std::future_status::ready);
-  // Held upstream, the one-thread console still answers, and starts nothing more for this entry.
-  expect_miss(get(artwork(GAME_UUID, "logo")));
-  expect_miss(get(artwork(GAME_UUID, "hero")));
-  EXPECT_EQ(seen().size(), 1u);
-
-  gate->release.set_value();
-  release_on_failure.disable();
+TEST_F(library_artwork_route, MissingImagesRemainLocalUntilAPlayerSelectionIsAvailable) {
+  // Even a provider that could supply artwork must see no traffic from a Library view.
+  set_provider([](const provider_request_t &) -> std::optional<reply_t> { return reply_t {200, JPEG, {}}; });
+  for (const auto *role : {"hero", "logo", "hero"}) expect_miss(get(artwork(GAME_UUID, role)));
   ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
+  EXPECT_TRUE(seen().empty());
+  EXPECT_FALSE(fs::exists(cached(appdata, GAME_UUID, "hero.steam.jpg")));
+  EXPECT_FALSE(fs::exists(cached(appdata, GAME_UUID, "logo.steam.png")));
 
-  const auto requests = seen();
-  ASSERT_EQ(requests.size(), 2u);
-  std::multiset<std::string> urls;
-  for (const auto &request : requests) {
-    urls.insert(request.url);
-    EXPECT_EQ(request.provider, game_artwork::provider_e::steam);
-    EXPECT_EQ(request.operation, game_artwork::providers::operation_e::download);
-    EXPECT_FALSE(request.requires_authorization) << request.url;
-    EXPECT_TRUE(request.url.starts_with("https://cdn.cloudflare.steamstatic.com/")) << request.url;
-  }
-  EXPECT_EQ(urls, (std::multiset<std::string> {std::string(STEAM_ROOT) + "library_hero.jpg", std::string(STEAM_ROOT) + "logo.png"}));
-
+  write_bytes(cached(appdata, GAME_UUID, "hero.override.png"), PNG);
   const auto hero = get(artwork(GAME_UUID, "hero"));
-  EXPECT_EQ(hero.code, 200);
-  EXPECT_EQ(hero.body, text(JPEG));
-  EXPECT_EQ(hero.value("Content-Type"), "image/jpeg");
-  const auto logo = get(artwork(GAME_UUID, "logo"));
-  EXPECT_EQ(logo.code, 200);
-  EXPECT_EQ(logo.body, text(PNG));
-  EXPECT_TRUE(fs::exists(cached(appdata, GAME_UUID, "hero.steam.jpg")));
-  EXPECT_TRUE(fs::exists(cached(appdata, GAME_UUID, "logo.steam.png")));
-  EXPECT_FALSE(fs::exists(cached(appdata, GAME_UUID, "poster.steam.jpg"))) << "The poster is never fetched";
-  EXPECT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 2u);
-
-  // Remove artwork, then Find artwork again: a fill that got everything left no retry window, so
-  // the next view fills both again, and not while the lookup is off.
-  ASSERT_TRUE(game_artwork::remove_downloaded_artwork(appdata, GAME_UUID));
-  expect_miss(get(artwork(GAME_UUID, "hero")));
+  ASSERT_EQ(hero.code, 200);
+  EXPECT_EQ(hero.body, text(PNG));
+  EXPECT_EQ(hero.value("Content-Type"), "image/png");
+  ASSERT_FALSE(hero.value("ETag").empty());
+  EXPECT_EQ(get(artwork(GAME_UUID, "hero"), "artwork-fixture-key", hero.value("ETag")).code, 304);
+  expect_miss(get(artwork(GAME_UUID, "logo")));
   ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 2u);
-  ASSERT_TRUE(game_artwork::enable_automatic_artwork_lookup(appdata, GAME_UUID));
-  expect_miss(get(artwork(GAME_UUID, "hero")));
-  ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 4u);
-  EXPECT_EQ(get(artwork(GAME_UUID, "hero")).code, 200);
-  EXPECT_EQ(get(artwork(GAME_UUID, "logo")).code, 200);
+  EXPECT_TRUE(seen().empty());
 }
 
-TEST_F(library_artwork_route, AFailedFillWaitsAnHourBeforeAskingSteamAgain) {
-  set_provider([](const provider_request_t &) -> std::optional<reply_t> { return reply_t {404, {}, {}}; });
+TEST_F(library_artwork_route, EnablingArtworkLookupDoesNotStartAProviderOnTheNextView) {
+  ASSERT_TRUE(game_artwork::remove_downloaded_artwork(appdata, GAME_UUID));
   expect_miss(get(artwork(GAME_UUID, "hero")));
-  ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 2u);
-
-  expect_miss(get(artwork(GAME_UUID, "hero")));
-  expect_miss(get(artwork(GAME_UUID, "logo")));
-  ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 2u) << "A title Steam has no art for is asked once an hour, not once a view";
-
-  // The window, not anything else, is what held the second view back.
+  ASSERT_TRUE(game_artwork::enable_automatic_artwork_lookup(appdata, GAME_UUID));
+  ASSERT_TRUE(game_artwork::automatic_artwork_lookup_enabled(appdata, GAME_UUID));
   confighttp::forget_library_artwork_fills_for_tests();
-  expect_miss(get(artwork(GAME_UUID, "logo")));
+  for (const auto *role : {"hero", "logo", "icon", "poster"}) expect_miss(get(artwork(GAME_UUID, role)));
   ASSERT_TRUE(confighttp::wait_for_library_artwork_fills_for_tests(5s));
-  EXPECT_EQ(seen().size(), 4u);
+  EXPECT_TRUE(seen().empty());
+  EXPECT_FALSE(fs::exists(cached(appdata, GAME_UUID, "hero.steam.jpg")));
+  EXPECT_FALSE(fs::exists(cached(appdata, GAME_UUID, "logo.steam.png")));
 }
 
 TEST(LibraryArtworkFillPlan, OnlyASteamTitlesMissingBackgroundAndLogoFromSteam) {

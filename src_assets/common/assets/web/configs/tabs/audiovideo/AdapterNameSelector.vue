@@ -22,14 +22,14 @@ const config = ref(props.config)
         <template #windows>
           {{ $t('config.adapter_name_desc_windows') }}
           <div class="settings-subtle-surface mt-3">
-            <div class="section-kicker">Discovery helper</div>
+            <div class="section-kicker">Discovery Helper</div>
             <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-silver">tools\dxgi-info.exe</pre>
           </div>
         </template>
         <template #linux>
           {{ $t('config.adapter_name_desc_linux_1') }}
           <div class="settings-subtle-surface mt-3 space-y-2">
-            <div class="section-kicker">Discovery helpers</div>
+            <div class="section-kicker">Discovery Helpers</div>
             <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-silver">ls /dev/dri/renderD*  # {{ $t('config.adapter_name_desc_linux_2') }}</pre>
             <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-silver">
               vainfo --display drm --device /dev/dri/renderD129 | \

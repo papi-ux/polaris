@@ -16,8 +16,8 @@ describe('session controls', () => {
     expect(app).toContain('data-sidebar-sign-out')
     expect(app).toContain("fetch('./api/logout', {")
     expect(app).toContain('markWebUiUnauthenticated()')
-    expect(app).toContain("i18nReady ? t('navbar.sign_out') : 'Sign out'")
-    expect(webSource('public/assets/locale/en.json')).toContain('"sign_out": "Sign out"')
+    expect(app).toContain("i18nReady ? t('navbar.sign_out') : 'Sign Out'")
+    expect(webSource('public/assets/locale/en.json')).toContain('"sign_out": "Sign Out"')
   })
 
   it('offers Sign out from the command palette and posts to the logout endpoint', async () => {

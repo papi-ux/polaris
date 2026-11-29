@@ -3,6 +3,7 @@
  * @brief The system-stats route enumerates displays rarely, and never repeatedly during a stream.
  */
 #include <src/display_inventory_policy.h>
+#include <src/display_inventory_xrandr.h>
 
 #include <gtest/gtest.h>
 
@@ -41,4 +42,29 @@ TEST(DisplayInventoryPolicy, APrivateCompositorStreamEnumeratesOnceAtStartAndOnc
   // The key changes back when the stream ends: one more, then the idle interval again.
   EXPECT_TRUE(di::should_enumerate(true, false, false, 0s));
   EXPECT_FALSE(di::should_enumerate(true, true, false, 1s));
+}
+
+TEST(DisplayInventoryPolicy, XrandrPreservesActiveRatesAndMissingModesByConnector) {
+  const auto rows = di::xrandr_outputs(
+    "DP-2 connected primary 3840x1080-3840+0 (normal)\n"
+    "   3840x1080  144.00+ 119.88* 60.00\n"
+    "DP-1 disconnected (normal)\n"
+    "   1920x1080  60.00*\n"
+    "HDMI-1 connected 1080x1920+0+0 right (normal)\n"
+    "   1920x1080  144.00+\n"
+    "Virtual-1 connected 1360x1100+1080+0 (normal)\n"
+    "   1360x1100  0.00*\n"
+    "HDMI-2 connected (normal)\n"
+  );
+  ASSERT_EQ(rows.size(), 4u);
+  EXPECT_EQ(rows[0].name, "DP-2");
+  EXPECT_TRUE(rows[0].primary);
+  EXPECT_EQ(rows[0].width, 3840);
+  EXPECT_EQ(rows[0].height, 1080);
+  EXPECT_EQ(rows[0].refresh_hz, 119.88);
+  EXPECT_EQ(rows[1].width, 1080);
+  EXPECT_EQ(rows[1].height, 1920);
+  EXPECT_FALSE(rows[1].refresh_hz);
+  EXPECT_FALSE(rows[2].refresh_hz);
+  EXPECT_FALSE(rows[3].width);
 }

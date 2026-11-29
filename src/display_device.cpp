@@ -35,25 +35,6 @@ namespace display_device {
   namespace {
     constexpr std::chrono::milliseconds DEFAULT_RETRY_INTERVAL {5000};
 
-    std::optional<int> rounded_refresh_rate_hz(const FloatingPoint &value) {
-      return std::visit(
-        [](const auto &refresh_rate) -> std::optional<int> {
-          using value_t = std::decay_t<decltype(refresh_rate)>;
-          if constexpr (std::is_same_v<value_t, Rational>) {
-            if (refresh_rate.m_denominator == 0) {
-              return std::nullopt;
-            }
-
-            return static_cast<int>(std::lround(static_cast<double>(refresh_rate.m_numerator) /
-                                                static_cast<double>(refresh_rate.m_denominator)));
-          } else {
-            return static_cast<int>(std::lround(refresh_rate));
-          }
-        },
-        value
-      );
-    }
-
     /**
      * @brief A global for the settings manager interface and other settings whose lifetime is managed by `display_device::init(...)`.
      */
@@ -774,6 +755,25 @@ namespace display_device {
     return std::make_unique<deinit_t>();
   }
 
+  std::optional<double> refresh_rate_hz(const FloatingPoint &value) {
+    return std::visit(
+      [](const auto &refresh_rate) -> std::optional<double> {
+        using value_t = std::decay_t<decltype(refresh_rate)>;
+        if constexpr (std::is_same_v<value_t, display_device::Rational>) {
+          if (refresh_rate.m_denominator == 0) {
+            return std::nullopt;
+          }
+
+          return static_cast<double>(refresh_rate.m_numerator) /
+                 static_cast<double>(refresh_rate.m_denominator);
+        } else {
+          return refresh_rate;
+        }
+      },
+      value
+    );
+  }
+
   std::optional<int> active_refresh_rate_hz_hint(std::string_view output_name) {
     const std::string selected_output {output_name};
     const auto configured_display_name = map_output_name(selected_output);
@@ -787,25 +787,26 @@ namespace display_device {
         continue;
       }
 
-      const auto refresh_rate_hz = rounded_refresh_rate_hz(device.m_info->m_refresh_rate);
-      if (!refresh_rate_hz || *refresh_rate_hz <= 0) {
+      const auto rate = refresh_rate_hz(device.m_info->m_refresh_rate);
+      if (!rate || !std::isfinite(*rate) || *rate < 0.5 || *rate > std::numeric_limits<int>::max()) {
         continue;
       }
 
+      const auto hz = static_cast<int>(std::lround(*rate));
       const bool matches_configured_output = !configured_display_name.empty() &&
                                              (device.m_display_name == configured_display_name ||
                                               device.m_device_id == selected_output);
       if (matches_configured_output) {
-        return refresh_rate_hz;
+        return hz;
       }
 
       if (device.m_info->m_primary &&
-          (!primary_refresh_rate || *refresh_rate_hz > *primary_refresh_rate)) {
-        primary_refresh_rate = refresh_rate_hz;
+          (!primary_refresh_rate || hz > *primary_refresh_rate)) {
+        primary_refresh_rate = hz;
       }
 
-      if (!any_active_refresh_rate || *refresh_rate_hz > *any_active_refresh_rate) {
-        any_active_refresh_rate = refresh_rate_hz;
+      if (!any_active_refresh_rate || hz > *any_active_refresh_rate) {
+        any_active_refresh_rate = hz;
       }
     }
 

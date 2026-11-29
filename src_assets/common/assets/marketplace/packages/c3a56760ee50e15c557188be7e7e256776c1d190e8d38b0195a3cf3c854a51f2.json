@@ -1,0 +1,17 @@
+{
+  "api": 7,
+  "id": "wikimedia",
+  "kind": "artwork",
+  "name": "Wikidata & Wikimedia Commons",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "provider": "wikimedia",
+  "permissions": [
+    "search-selected-game",
+    "read-licensed-media"
+  ],
+  "roles": [
+    "hero",
+    "logo"
+  ]
+}

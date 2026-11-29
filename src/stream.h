@@ -150,6 +150,8 @@ namespace stream {
     unsigned exchange_active_count_for_tests(unsigned count);
     unsigned exchange_active_host_count_for_tests(unsigned count);
     void set_state_for_tests(session_t &session, state_e state);
+    /** Wait for this session's first video ping as its video thread does; a ping given here is already queued. */
+    int await_first_ping_for_tests(session_t &session, std::optional<std::string> ping);
     /** What the control thread would send as it retires this session once it is stopping. */
     std::optional<std::uint32_t> control_termination_code_for_tests(session_t &session);
     safe::mail_t mail_for_tests(session_t &session);

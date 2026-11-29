@@ -44,7 +44,9 @@ describe('config defaults', () => {
     const source = readFileSync(join(process.cwd(), 'src_assets/common/assets/web/configs/tabs/AudioVideo.vue'), 'utf8')
 
     expect(source).toContain('resolveStreamDisplayRuntimeNotice')
-    expect(source).toContain('streamDisplayRuntimeNotice.copy')
+    expect(source).toContain("streamDisplayRuntimeNotice.state === 'pending_relaunch'")
+    expect(source).toContain("reportedLabel('configured')")
+    expect(source).toContain("reportedLabel('effective')")
     expect(source).not.toContain('restartCopy')
     expect(source).not.toContain('Requires restart.')
   })
@@ -74,7 +76,7 @@ describe('config defaults', () => {
     // phrases must survive in the locale copy.
     expect(source).toContain('config.av_planner_moonlight_title')
     expect(source).toContain('config.av_planner_advanced_copy')
-    expect(avCopy).toContain('Moonlight compatibility stays standard')
+    expect(avCopy).toContain('Moonlight Compatibility')
     expect(avCopy).toContain('Scale factors are capped to 0.5x–2x')
     expect(avCopy).toContain('client/game needs a specific override')
   })

@@ -4,6 +4,7 @@
  */
 
 #include "stream_display_policy.h"
+#include "gamescope_build.h"
 
 #include "display_topology.h"
 #include "desktop_takeover.h"
@@ -359,7 +360,7 @@ namespace stream_display_policy {
         }
         if (path->id == stream_path::k_gamescope_stream &&
             !stream_path::probe_host_capabilities().gamescope_present) {
-          return "gamescope binary not found on PATH";
+          return "no gamescope executable found (POLARIS_GAMESCOPE_BIN, companion package or PATH)";
         }
         if (path->id == stream_path::k_host_virtual_display &&
             !virtual_display_available) {
@@ -450,7 +451,7 @@ namespace stream_display_policy {
     stream_path::host_capabilities_t caps;
     caps.labwc_present = stream_path::binary_on_path("labwc");
     caps.wlr_randr_present = stream_path::binary_on_path("wlr-randr");
-    caps.gamescope_present = stream_path::binary_on_path("gamescope");
+    caps.gamescope_present = !platf::gamescope_build::resolve_default().executable.empty();
     for (const auto &path : stream_path::registry()) {
       if (!path.available || !selection_session_overridable(path.id)) {
         continue;
@@ -1189,10 +1190,13 @@ namespace stream_display_policy {
     );
   }
 
-  bool selection_valid_fresh(std::string_view selection, std::string &error) {
+  bool selection_valid_fresh(std::string_view selection, std::string &error,
+                             virtual_display::backend_e *available_virtual_backend) {
+    if (available_virtual_backend) *available_virtual_backend = virtual_display::backend_e::NONE;
     const auto key = to_lower_copy(selection);
     if (key == k_host_virtual_display) {
       const auto hvd = virtual_display::host_stream_readiness(true);
+      if (hvd.available && available_virtual_backend) *available_virtual_backend = hvd.backend;
       if (!hvd.available) error = hvd.reason;
       return hvd.available;
     }
@@ -1298,7 +1302,7 @@ namespace stream_display_policy {
     if (key == stream_path::k_gamescope_stream) {
       auto caps = stream_path::probe_host_capabilities();
       if (!caps.gamescope_present) {
-        error = "gamescope_stream requires the gamescope binary on PATH";
+        error = "gamescope_stream requires a gamescope executable (POLARIS_GAMESCOPE_BIN, companion package or PATH)";
         return false;
       }
       // Prefer portal capture of gamescope; leave idle unit free to attach.

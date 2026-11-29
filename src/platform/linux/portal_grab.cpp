@@ -190,8 +190,10 @@ namespace portal {
     }
   }
 
-  // Session prep writes $XDG_RUNTIME_DIR/polaris-gamescope-force (1 when enable_hdr /
-  // gamescope --hdr-enabled). Gamescope may present PQ; capture still needs a
+  // Session prep writes $XDG_RUNTIME_DIR/polaris-gamescope-force: 1 only when this
+  // session's gamescope starts with --hdr-enabled. The launch settles that before it
+  // writes the file, and a gamescope build that cannot send HDR makes it 0 whatever
+  // the client asked (#799). Gamescope may present PQ; capture still needs a
   // separate check that this stream will *encode* HDR.
   static bool portal_force_hdr_enabled() {
     const char *rt = std::getenv("XDG_RUNTIME_DIR");
@@ -224,8 +226,25 @@ namespace portal {
 
   // Exclusive 8-bit EnumFormat when the stream encodes SDR. Mixed offers still
   // list 10-bit first; gamescope then delivers PQ into an SDR encoder (red wash).
-  static bool portal_prefer_sdr_formats(int client_dynamic_range) {
-    return client_dynamic_range <= 0;
+  // Polaris's own gamescope started without HDR is an SDR producer whatever the
+  // client asked for, because the launch settled SDR before capture (#799), so it
+  // is offered 8-bit formats only, as an SDR request would be.
+  static bool portal_prefer_sdr_formats(int client_dynamic_range, bool polaris_gamescope, bool producer_hdr) {
+    return client_dynamic_range <= 0 || (polaris_gamescope && !producer_hdr);
+  }
+
+  // The ScreenCast portal this process reaches is the session bus's, which on a
+  // desktop is the desktop's own portal, unless POLARIS_PORTAL_DBUS_ADDRESS names
+  // the private gamescope portal (the Nix managed stack). Polaris's own gamescope
+  // is never served by the desktop's portal (#799): that portal asks the host to
+  // pick a screen or window and then streams the desktop, not the game.
+  static bool screencast_may_serve(bool polaris_gamescope, bool private_portal_bus) {
+    return !polaris_gamescope || private_portal_bus;
+  }
+
+  static bool private_portal_bus_configured() {
+    const char *address = std::getenv("POLARIS_PORTAL_DBUS_ADDRESS");
+    return address && *address;
   }
 
   static pipewire_capture::dmabuf_override_e portal_dmabuf_override() {
@@ -392,6 +411,35 @@ namespace portal {
     );
   }
 
+  // Polaris's own gamescope as the capture source: a Gamescope Stream, or a generation that
+  // names no mode on the gamescope runtime. A host in Steam Game Mode streams its session's
+  // gamescope instead, which Polaris neither started nor owns, through that session's portal.
+  static bool polaris_gamescope_source(std::string_view stream_mode, std::string_view private_runtime,
+                                       bool game_mode_screen) {
+    if (game_mode_screen) return false;
+    return stream_mode == "gamescope_stream" || (stream_mode.empty() && private_runtime == "gamescope");
+  }
+
+  static bool polaris_gamescope_source(const capture_generation::identity_t &generation) {
+    return polaris_gamescope_source(generation.stream_mode, generation.private_runtime,
+                                    game_mode_screen_generation(generation));
+  }
+
+#ifdef POLARIS_TESTS
+  bool polaris_gamescope_source_for_tests(std::string_view stream_mode, std::string_view private_runtime,
+                                          bool game_mode_screen) {
+    return polaris_gamescope_source(stream_mode, private_runtime, game_mode_screen);
+  }
+
+  bool portal_prefer_sdr_formats_for_tests(int client_dynamic_range, bool polaris_gamescope, bool producer_hdr) {
+    return portal_prefer_sdr_formats(client_dynamic_range, polaris_gamescope, producer_hdr);
+  }
+
+  bool screencast_may_serve_for_tests(bool polaris_gamescope, bool private_portal_bus) {
+    return screencast_may_serve(polaris_gamescope, private_portal_bus);
+  }
+#endif
+
   static std::shared_ptr<pipewire_capture::capture_t> start_local_pw_capture(
     std::uint32_t node_id,
     std::uint64_t node_serial,
@@ -408,7 +456,8 @@ namespace portal {
     bool may_use_dmabuf = false;
     const bool encoder_import_supported = encoder_dmabuf_import_compiled(mem_type);
     const bool prefer_hdr = portal_prefer_hdr_formats(client_dynamic_range, generation.stream_mode);
-    const bool prefer_sdr = portal_prefer_sdr_formats(client_dynamic_range);
+    const bool prefer_sdr = portal_prefer_sdr_formats(
+      client_dynamic_range, polaris_gamescope_source(generation), portal_force_hdr_enabled());
     const auto dmabuf_override = portal_dmabuf_override();
     if (encoder_render_node) {
       const pipewire_capture::dmabuf_eligibility_t eligibility {
@@ -633,6 +682,25 @@ namespace portal {
            session_media::pending_start_cancelled(session_media::pending_start_owner());
   }
 
+  // How long a Gamescope Stream that nothing else may serve keeps looking for its gamescope's
+  // node (#799). A gamescope that has just started, or that dropped its stream after a failed
+  // negotiation, can be reachable a moment before the node is back in the graph.
+  constexpr auto k_gamescope_node_wait = std::chrono::milliseconds {2000};
+  constexpr auto k_gamescope_node_retry = std::chrono::milliseconds {200};
+
+  static std::optional<pipewire_capture::video_source_t> find_gamescope_node_within(
+    std::chrono::milliseconds wait
+  ) {
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    auto node = pipewire_capture::find_gamescope_video_source();
+    while (!node && !capture_start_cancelled() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(k_gamescope_node_retry);
+      if (capture_start_cancelled()) break;
+      node = pipewire_capture::find_gamescope_video_source();
+    }
+    return node;
+  }
+
   static bool wait_for_capture_negotiation(const std::shared_ptr<pipewire_capture::capture_t> &capture) {
     if (!capture) return false;
     for (int i = 0; i < 100; ++i) {
@@ -767,8 +835,13 @@ namespace portal {
     // Lock contract (SB-2 + S4 single mutex):
     // 1) Under g_media_mu: ensure session + start PipeWire (no dual-mutex nesting).
     // 2) Wait for negotiation OUTSIDE the lock so release_global_capture can progress.
+    const bool polaris_gamescope = polaris_gamescope_source(generation);
     const bool want_prefer_hdr = portal_prefer_hdr_formats(client_dynamic_range, generation.stream_mode);
-    const bool want_prefer_sdr = portal_prefer_sdr_formats(client_dynamic_range);
+    const bool want_prefer_sdr = portal_prefer_sdr_formats(
+      client_dynamic_range, polaris_gamescope, portal_force_hdr_enabled());
+    // Nothing but this gamescope's own node may serve it unless a private gamescope portal is
+    // configured, so a missing node is looked for a little longer before the attempt ends.
+    const bool screencast_allowed = screencast_may_serve(polaris_gamescope, private_portal_bus_configured());
     std::shared_ptr<pipewire_capture::capture_t> capture;
     {
       std::unique_lock lock(g_media_mu);
@@ -829,7 +902,9 @@ namespace portal {
 
       // W3/W5 gamescopegrab: prefer session-graph Video/Source (media.name=gamescope)
       // without private portal ScreenCast when linux_stream_mode=gamescope_stream.
-      // Falls through to portal if the node is missing (idle unit not exporting yet).
+      // Falls through to the private gamescope portal only when one is configured
+      // (POLARIS_PORTAL_DBUS_ADDRESS); otherwise a missing node is looked for a little
+      // longer and the attempt then ends below, never on the desktop's portal (#799).
       //
       // The same node is what a host in Steam Game Mode shows on its one screen. There the
       // session's own gamescope exports it, Polaris owns nothing, and a mirror of "the desktop"
@@ -839,7 +914,8 @@ namespace portal {
           (((generation.stream_mode == "gamescope_stream" || generation.stream_mode.empty()) &&
             generation.private_runtime == "gamescope") ||
            game_mode_screen_generation(generation))) {
-        if (auto gs = pipewire_capture::find_gamescope_video_source()) {
+        if (auto gs = screencast_allowed ? pipewire_capture::find_gamescope_video_source() :
+                                           find_gamescope_node_within(k_gamescope_node_wait)) {
           if (auto local = start_local_pw_capture(
                 gs->node_id, gs->object_serial, width, height, mem_type, client_dynamic_range, generation, requested_rate, game_mode_screen_generation(generation))) {
             BOOST_LOG(info) << "portal: gamescopegrab local Video/Source node="sv << gs->node_id
@@ -858,12 +934,13 @@ namespace portal {
             // Skip portal session setup; negotiation wait continues below.
           }
           else {
-            BOOST_LOG(info) << "portal: gamescopegrab start failed; falling back to portal ScreenCast"sv;
+            BOOST_LOG(info) << (screencast_allowed ? "portal: gamescopegrab start failed; falling back to portal ScreenCast"sv :
+                                                     "portal: gamescopegrab start failed"sv);
             gamescope_node = local_node_e::failed;
           }
         }
         else {
-          // Falls through to the portal, as it always did; the route now says so.
+          // Falls through to a portal that may serve it, as it always did; the route says so.
           gamescope_node = local_node_e::missing;
         }
       }
@@ -938,6 +1015,21 @@ namespace portal {
       // gamescopegrab / kwingrab already filled capture — skip portal session.
       if (capture && capture->running()) {
         // fall through to negotiation wait outside lock
+      }
+      else if (!screencast_allowed) {
+        // #799: the session bus's ScreenCast is the host desktop's portal. It would ask the host to
+        // pick a screen and stream the desktop instead of this session's game, so the attempt ends.
+        if (!capture_start_cancelled()) {
+          BOOST_LOG(error) << "portal: Gamescope Stream has no gamescope PipeWire node to capture ("sv
+                           << (gamescope_node == local_node_e::failed ?
+                                 "capture on the node did not start"s :
+                               gamescope_node == local_node_e::missing ?
+                                 "no node within "s + std::to_string(k_gamescope_node_wait.count()) + " ms"s :
+                                 "not on Polaris's gamescope runtime"s)
+                           << "); refusing the host desktop's ScreenCast portal, which would show a picker on the host "
+                              "and stream the desktop. Start the stream again; Doctor's Gamescope row names the producer"sv;
+        }
+        return nullptr;
       }
       else if (!ensure_session_unlocked(generation)) {
         return nullptr;

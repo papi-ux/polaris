@@ -128,7 +128,7 @@
           data-readonly
         >
           <div class="troubleshooting-card-header flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div class="text-sm font-semibold text-silver">{{ item.label }}</div>
+            <div class="text-sm font-semibold text-silver">{{ reportCheckHeading(item) }}</div>
             <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-eyebrow" :class="statusTone(item.status).badge">
               {{ fixMyStreamStatusLabel(item.status) }}
             </span>
@@ -171,7 +171,7 @@
             <summary class="cursor-pointer text-ice">{{ $t('troubleshooting.advanced_evidence') }}</summary>
             <div class="mt-2 space-y-2">
               <div v-for="check in networkPathReport.checks" :key="check.key" class="rounded-lg border border-storm/15 bg-void/40 px-3 py-2">
-                <div class="font-medium text-silver">{{ check.label }} · {{ statusTone(check.status).label }}</div>
+                <div class="font-medium text-silver">{{ reportCheckHeading(check) }} · {{ statusTone(check.status).label }}</div>
                 <div>{{ check.detail }}</div>
                 <div class="mt-1 text-ice">{{ check.action }}</div>
               </div>
@@ -197,7 +197,7 @@
             <summary class="cursor-pointer text-ice">{{ $t('troubleshooting.advanced_evidence') }}</summary>
             <div class="mt-2 space-y-2">
               <div v-for="check in controllerInputReport.checks" :key="check.key" class="rounded-lg border border-storm/15 bg-void/40 px-3 py-2">
-                <div class="font-medium text-silver">{{ check.label }} · {{ statusTone(check.status).label }}</div>
+                <div class="font-medium text-silver">{{ reportCheckHeading(check) }} · {{ statusTone(check.status).label }}</div>
                 <div>{{ check.detail }}</div>
                 <div class="mt-1 text-ice">{{ check.action }}</div>
               </div>
@@ -215,7 +215,7 @@
             <summary class="cursor-pointer text-ice">{{ $t('troubleshooting.advanced_evidence') }}</summary>
             <div class="mt-2 space-y-2">
               <div v-for="check in gamescopeHelperReport.checks" :key="check.key" class="rounded-lg border border-storm/15 bg-void/40 px-3 py-2">
-                <div class="font-medium text-silver">{{ check.label }} · {{ statusTone(check.status).label }}</div>
+                <div class="font-medium text-silver">{{ reportCheckHeading(check) }} · {{ statusTone(check.status).label }}</div>
                 <div>{{ check.detail }}</div>
                 <div class="mt-1 text-ice">{{ check.action }}</div>
               </div>
@@ -465,6 +465,7 @@
             <button v-for="level in ['All', 'Error', 'Warning', 'Fatal']" :key="level"
                     @click="logLevelFilter = level === 'All' ? null : level"
                     class="focus-ring troubleshooting-filter-button"
+                    :aria-pressed="(logLevelFilter || 'All') === level"
                     :class="(logLevelFilter === level || (level === 'All' && !logLevelFilter))
                       ? 'is-active'
                       : ''">
@@ -565,6 +566,30 @@ import { normalizeTailscalePeer } from '../tailscale-connection-readout.js'
 
 const { toast: showToast } = useToast()
 const i18n = inject('i18n')
+// The same checks are exported in a stable report format. These names belong to the console.
+const reportCheckHeadings = new Map([
+  ['Display mode', 'Display Mode'],
+  ['Host configuration', 'Host Configuration'],
+  ['Video frame loss', 'Video Frame Loss'],
+  ['Capture path', 'Capture Path'],
+  ['Encoder pressure', 'Encoder Pressure'],
+  ['Auth / pairing', 'Auth / Pairing'],
+  ['Web UI reachable', 'Web UI Reachable'],
+  ['Local control TCP listener', 'Local Control TCP Listener'],
+  ['Control port', 'Control Port'],
+  ['Stream ports', 'Stream Ports'],
+  ['LAN / VPN clue', 'LAN / VPN Clue'],
+  ['Latency / jitter / loss', 'Latency / Jitter / Loss'],
+  ['Recommended bitrate ceiling', 'Recommended Bitrate Ceiling'],
+  ['Client button events', 'Client Button Events'],
+  ['Native virtual controller', 'Native Virtual Controller'],
+  ['Controller number / multi-pad', 'Controller Number / Multi-Pad'],
+  ['Rumble / haptics', 'Rumble / Haptics'],
+  ['Host physical controller isolation', 'Host Physical Controller Isolation'],
+  ['Session launcher', 'Session Launcher'],
+  ['Stale copy on PATH', 'Stale Copy on PATH'],
+])
+const reportCheckHeading = check => reportCheckHeadings.get(check.label) ?? check.label
 const { stats: streamStats, connected: streamStatsConnected, receivedAt: streamStatsReceivedAt } = useStreamStats()
 // Host truth for this page: the settings projection feeds the stream display
 // and provenance rows, and the AI status says whether an explanation can run.
@@ -842,9 +867,9 @@ function refreshControllerSnapshot() {
   const pads = browserGamepads.value
   if (pads.length) {
     controllerRumbleSupported.value = Array.from(navigator.getGamepads?.() || []).some(canVibrate)
-    recordControllerEvent('Browser gamepad visible', pads[0].index + 1)
+    recordControllerEvent('Browser Gamepad Visible', pads[0].index + 1)
   } else {
-    recordControllerEvent('Manual button sample', 1)
+    recordControllerEvent('Manual Button Sample', 1)
   }
 }
 
@@ -867,7 +892,7 @@ async function pulseControllerHaptics() {
     showToast(i18n.t('troubleshooting.controller_rumble_failed'), 'error')
     return
   }
-  recordControllerEvent('Optional rumble pulse', pad.index + 1)
+  recordControllerEvent('Optional Rumble Pulse', pad.index + 1)
 }
 
 function copySupportSelfTests() {

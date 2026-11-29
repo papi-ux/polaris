@@ -44,7 +44,7 @@ describe('virtual display status presentation', () => {
     })
 
     expect(state.kind).toBe('unused')
-    expect(state.label).toBe('Not needed for Private Stream')
+    expect(state.label).toBe('Not Needed for Private Stream')
   })
 
   it('shows the real backend when apps on a private host depend on a display pin', () => {
@@ -162,7 +162,7 @@ describe('virtual display status presentation', () => {
     expect(wrapper.find('[data-kscreen-connector-state]').text()).toBe('Host Virtual Display will use HDMI-A-2.')
     expect(wrapper.findAll('[data-kscreen-connector-warning]')).toHaveLength(0)
     const options = wrapper.findAll('[data-kscreen-connector-select] option').map((option) => option.text())
-    expect(options).toEqual(['Choose a connector', 'HDMI-A-2 (connected, not in use)', 'DP-1 (in use)'])
+    expect(options).toEqual(['Choose a Connector', 'HDMI-A-2 (connected, not in use)', 'DP-1 (in use)'])
     wrapper.unmount()
   })
 

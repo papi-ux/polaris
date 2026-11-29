@@ -458,3 +458,19 @@ TEST(GameArtworkProviderSteamGridDb, ParsesBoundedChoicesThatPreviewThumbnailsAn
   EXPECT_EQ(icons[0].asset_url, "https://cdn2.steamgriddb.com/icon/thumb.png");
   EXPECT_EQ(icons[0].preview_url, "https://cdn2.steamgriddb.com/icon/thumb.png");
 }
+
+TEST(GameArtworkProviderSteamGridDb, CatalogOffersSupportedOriginalIconsAndKeepsTheirOwnThumbnails) {
+  const auto listing = R"({"success":true,"data":[
+    {"id":1,"url":"https://cdn2.steamgriddb.com/icon/a.ICO?revision=2","thumb":"https://cdn2.steamgriddb.com/thumb/a.png"},
+    {"id":2,"url":"https://cdn2.steamgriddb.com/icon/b","mime":"image/vnd.microsoft.icon","thumb":"https://cdn2.steamgriddb.com/thumb/b.png"},
+    {"id":3,"url":"https://cdn2.steamgriddb.com/icon/c.jpg","mime":"image/jpeg","thumb":"https://cdn2.steamgriddb.com/thumb/c.png"},
+    {"id":4,"url":"https://cdn2.steamgriddb.com/icon/d.webp","mime":"image/webp","thumb":"https://cdn2.steamgriddb.com/thumb/d.png"},
+    {"id":5,"url":"https://cdn2.steamgriddb.com/icon/e.png","thumb":"https://cdn2.steamgriddb.com/thumb/e.png"}
+  ]})";
+  const auto choices = game_artwork::providers::parse_steamgriddb_choices(kind_e::icon, listing, 3, true);
+  ASSERT_EQ(choices.size(), 3U);
+  EXPECT_EQ(choices[0].asset_id, "3");
+  EXPECT_EQ(choices[1].asset_id, "4");
+  EXPECT_EQ(choices[2].asset_id, "5");
+  for (const auto &choice : choices) EXPECT_NE(choice.asset_url, choice.preview_url);
+}

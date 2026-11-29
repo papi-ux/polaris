@@ -1,53 +1,49 @@
 <template>
-  <div class="page-shell operator-console library-view" @pointerdown="dismissLibraryMore" @keydown.esc="closeLibraryMore($event, true)">
-    <p v-if="!inNova" class="-mt-3 text-right text-xs text-storm" data-tab-docs-link>
-      <a href="https://papi-ux.com/docs/apps/" target="_blank" rel="noopener" class="focus-ring text-ice hover:underline">Library and app editor guide</a>
-    </p>
-    <section v-if="!showEditForm" class="page-header">
-      <div class="page-heading">
-        <div class="section-title-row">
-          <h1 class="page-title">{{ $t('navbar.library') }}</h1>
-        </div>
-        <p class="page-subtitle">Publish, order, import, and launch apps from one surface.</p>
-      </div>
-      <div class="page-actions library-page-actions">
-        <div class="page-actions-secondary">
-          <Button variant="outline" @click="showImport = !showImport">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1m-4-8-4-4m0 0L8 8m4-4v12"/></svg>
-            {{ showImport ? 'Hide Import' : 'Import Games' }}
-          </Button>
-          <Button
-            v-if="!listReordered"
-            variant="outline"
-            :disabled="actionDisabled || apps.length < 2"
-            @click="alphabetizeApps"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12"/></svg>
-            {{ $t('apps.alphabetize') }}
-          </Button>
-          <Button
-            v-else
-            variant="warning"
-            :disabled="actionDisabled"
-            @click="saveOrder"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3m-1 4-3 3m0 0-3-3m3 3V4"/></svg>
-            {{ $t('apps.save_order') }}
-          </Button>
-        </div>
-        <div class="page-actions-primary">
-          <Button variant="primary" :disabled="actionDisabled" @click="newApp">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-            {{ $t('apps.add_new') }}
-          </Button>
-        </div>
+  <GameArtworkManager v-if="mediaApp" :key="mediaApp.uuid" :app="mediaApp" :initial-role="mediaInitialRole" :preferred-source="artworkSource"
+    :back-label="gameUuid ? 'Back to Game' : undefined" @back="closeMedia" @saved="mediaSaved" />
+  <GamePlayHistory v-else-if="historyApp" :key="historyApp.uuid" :app="historyApp" :back-label="gameUuid ? 'Back to Game' : undefined" @back="closeHistory" />
+  <section v-else-if="props.emulatorManagement" class="page-shell operator-console" data-library-sources aria-labelledby="library-sources-heading">
+    <button type="button" class="focus-ring library-tool min-h-11 self-start" data-sources-back @click="leaveSources()">Back to Add Games</button>
+    <h1 id="library-sources-heading" ref="sourcesHeading" tabindex="-1" class="page-title w-fit" data-library-sources-heading>Library Sources</h1>
+    <LibraryEmulatorRuntimes />
+    <section class="section-card space-y-3" aria-labelledby="library-connected-heading">
+      <h2 id="library-connected-heading" class="section-title">Game Sources</h2>
+      <p class="text-sm text-support">Review games from your connected sources. On Linux, connect ROM Folders in the Marketplace to choose a folder on the host.</p>
+      <div class="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" class="min-h-11" data-sources-review @click="leaveSources(true)">Review Games</Button>
+        <RouterLink :to="addSourceRoute" class="focus-ring library-tool inline-flex min-h-11 items-center" data-sources-connect>Connect a Source</RouterLink>
       </div>
     </section>
+  </section>
+  <!-- The Library stays mounted under the artwork review, so an import review's results, the selection and
+       the scroll position are still there when the player comes back. -->
+  <div v-else v-show="!bulkOpen && !gameApp" class="page-shell operator-console library-view" @pointerdown="dismissLibraryMore" @keydown.esc="closeLibraryMore($event, true)">
+    <RouterLink v-if="['manual','review','desktop'].includes(setupIntent)" data-setup-return class="focus-ring inline-flex min-h-11 items-center self-start text-ice underline" to="/setup">{{ $t('guided.return_setup') }}</RouterLink>
+    <RouterLink v-else-if="libraryImport === 'review'" data-marketplace-return class="focus-ring inline-flex min-h-11 items-center self-start text-ice underline" :to="addSourceRoute">Back to Marketplace</RouterLink>
+    <p v-if="setupIntent === 'desktop' && setupAppsRead && !selectedSetupDesktop" role="status" class="text-support">{{ $t('guided.desktop_unavailable') }}</p>
+    <!-- The Library leads with its games: one Add games action beside the title, then Jump Back In and the collection.
+         Bulk artwork, Arrange for Devices and Select live with the games they act on. -->
+    <section v-if="!showEditForm" class="page-header library-page-header">
+      <div class="library-head-row">
+        <h1 class="page-title library-title">{{ $t('navbar.library') }}</h1>
+        <LibraryViewTabs v-if="isPhone" compact :current="libraryTab" @select="selectView" />
+        <!-- The guide sits beside the title, as on Mission Control, instead of taking its own row. -->
+        <a v-if="!inNova" href="https://papi-ux.com/docs/apps/" target="_blank" rel="noopener" class="focus-ring inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-storm hover:text-ice"
+          aria-label="Library and App Editor Guide" title="Library and App Editor Guide" data-tab-docs-link>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.25" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8" /><path d="M12 17h.01" /></svg>
+        </a>
+        <Button ref="addToggle" variant="primary" class="library-add-toggle" data-library-add :aria-expanded="addOpen ? 'true' : 'false'" aria-controls="library-add-panel" @click="toggleAdd">
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Add games
+        </Button>
+      </div>
+      <p v-if="!quickLaunchRailApps.length" class="page-subtitle">Choose the games and apps that appear on your paired devices.</p>
+    </section>
 
-    <section v-else class="page-header">
+    <section v-if="showEditForm" class="page-header">
       <div class="page-heading">
         <div class="section-title-row">
-          <h1 class="page-title">{{ editForm?.name || 'Untitled app' }}</h1>
+          <h1 class="page-title">{{ editForm?.name || 'Untitled App' }}</h1>
         </div>
         <p class="page-subtitle">Edit the launcher profile that Polaris publishes to clients.</p>
       </div>
@@ -70,13 +66,53 @@
         </div>
       </div>
     </section>
+    <LibraryViewTabs v-if="!showEditForm && !isPhone" :current="libraryTab" @select="selectView" />
 
-    <section v-if="!showEditForm && showImport" class="section-card library-import-console">
+    <!-- Games stays mounted while Sources shows, so its search, filters, selection and scroll are kept. -->
+    <div v-if="!showEditForm" v-show="libraryTab === 'games'" id="library-games-panel" class="space-y-4" role="tabpanel" aria-labelledby="library-tab-games" @focusin="noteGamesFocus">
+    <!-- Add games: review what a connected source offers, connect another source, or add one game by hand.
+         A fresh Library opens with it; a returning one keeps it folded behind the button. -->
+    <section v-if="!showEditForm && addOpen" id="library-add-panel" class="section-card library-add-panel" data-library-add-panel aria-labelledby="library-add-heading">
+      <h2 id="library-add-heading" class="section-title">Add Games</h2>
+      <ul class="library-add-choices">
+        <li>
+          <button type="button" class="focus-ring library-add-choice" data-library-add-review @click="openSourceReview">
+            <span class="library-add-choice-title">Review Games</span>
+            <span class="library-add-choice-text">{{ reviewChoiceText }}</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="focus-ring library-add-choice" data-add-source @click="openSources($event, { focusHeading: true })">
+            <span class="library-add-choice-title">Connect a Source</span>
+            <span class="library-add-choice-text">Steam, Heroic, Lutris, ROM folders and more.</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="focus-ring library-add-choice" data-library-add-one :disabled="actionDisabled" @click="newApp">
+            <span class="library-add-choice-title">Add a Game Manually</span>
+            <span class="library-add-choice-text">Any game or app with a launch command.</span>
+          </button>
+        </li>
+        <li>
+          <RouterLink class="focus-ring library-add-choice no-underline" data-library-open-sources :to="emulatorManagementRoute">
+            <span class="library-add-choice-title">Library Sources</span>
+            <span class="library-add-choice-text">Manage emulators and review games from connected sources.</span>
+          </RouterLink>
+        </li>
+      </ul>
+    </section>
+
+    <div v-if="!showEditForm && showImport" class="library-review-bar">
+      <button type="button" class="focus-ring library-tool" data-library-review-close @click="closeSourceReview">Close Review</button>
+    </div>
+    <LibrarySourceReview v-if="!showEditForm && showImport" ref="sourceReview" :review-source="reviewingSource ? (setupSource || '') : null" @changed="loadApps" @batch="openBatchReview" @view="viewInLibrary" @imported="onSourceImported" @artwork="openBulk('last')" />
+
+    <section v-if="!showEditForm && showImport && (batchReview || hasImportSources || romSources.length || romPresets.length)" class="section-card library-import-console">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div class="section-kicker">Import Console</div>
           <div class="section-title-row">
-            <h2 class="section-title">Import games</h2>
+            <h2 class="section-title">Import Games</h2>
           </div>
         </div>
         <div class="page-actions-secondary">
@@ -91,15 +127,15 @@
         </div>
       </div>
 
-      <section class="surface-subtle mt-5 p-4" data-rom-folders>
+      <section v-if="romPresets.length || romSources.length" class="surface-subtle mt-5 p-4" data-rom-folders>
         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div class="min-w-0">
-            <div class="section-kicker">ROM folders</div>
-            <div class="text-sm font-semibold text-silver">Emulator games</div>
+            <div class="section-kicker">ROM Folders</div>
+            <div class="text-sm font-semibold text-silver">Emulator Games</div>
             <p class="mt-1 text-sm text-support">Point Polaris at a folder of games and pick the emulator that loads them. Every file it can load becomes an entry named from its filename; covers come from SteamGridDB when a key is set in Settings.</p>
           </div>
           <Button variant="outline" size="sm" data-rom-folder-add @click="showRomSourceForm ? closeRomSourceForm() : openRomSourceForm()">
-            {{ showRomSourceForm ? 'Cancel' : 'Add folder' }}
+            {{ showRomSourceForm ? 'Cancel' : 'Add Folder' }}
           </Button>
         </div>
 
@@ -112,7 +148,7 @@
             <label for="romFolderEmulator" class="settings-field-label">Emulator</label>
             <select id="romFolderEmulator" class="app-editor-input" v-model="romSourceForm.emulator">
               <option v-for="preset in romPresets" :key="preset.id" :value="preset.id">{{ preset.label }} ({{ preset.platform }})</option>
-              <option :value="CUSTOM_EMULATOR">Custom command</option>
+              <option :value="CUSTOM_EMULATOR">Custom Command</option>
             </select>
             <div v-if="selectedRomPresetInstall" class="mt-2 flex flex-wrap items-center gap-2" data-rom-preset-install>
               <span class="text-xs" :class="selectedRomPresetInstall === 'installing' ? 'text-storm' : 'text-warning-bright'">
@@ -132,18 +168,18 @@
               <div class="mt-1 text-xs text-storm">{rom} is replaced with the game file, quoted.</div>
             </div>
             <div class="app-editor-field">
-              <label for="romFolderExtensions" class="settings-field-label">File extensions</label>
+              <label for="romFolderExtensions" class="settings-field-label">File Extensions</label>
               <input id="romFolderExtensions" type="text" class="app-editor-input" v-model="romSourceForm.extensions" placeholder="sfc, smc, zip" autocomplete="off" />
             </div>
           </template>
           <div v-else class="app-editor-field">
-            <label for="romFolderLauncher" class="settings-field-label">Emulator file (optional)</label>
+            <label for="romFolderLauncher" class="settings-field-label">Emulator File (Optional)</label>
             <input id="romFolderLauncher" type="text" class="app-editor-input app-editor-input-mono" v-model="romSourceForm.launcher" placeholder="~/Apps/Eden.AppImage" autocomplete="off" />
             <div class="mt-1 text-xs text-storm">Leave blank to use the binary on PATH or the Flatpak.</div>
           </div>
           <div v-if="romSourceError" class="text-xs text-warning-bright sm:col-span-2" data-rom-folder-error>{{ romSourceError }}</div>
           <div class="flex flex-wrap gap-2 sm:col-span-2">
-            <Button type="button" variant="primary" size="sm" :disabled="romSourceSaving" :loading="romSourceSaving" data-rom-folder-save @click="submitRomSource">Add folder</Button>
+            <Button type="button" variant="primary" size="sm" :disabled="romSourceSaving" :loading="romSourceSaving" data-rom-folder-save @click="submitRomSource">Add Folder</Button>
           </div>
         </form>
 
@@ -177,6 +213,21 @@
           </article>
         </div>
         <div v-else-if="!showRomSourceForm" class="mt-3 text-xs text-storm">No ROM folders yet.</div>
+
+        <article v-if="romSourceCards.length" class="surface-subtle mt-4 p-4" data-rom-readiness>
+          <div class="section-title-row">
+            <div class="text-sm font-semibold text-silver">Emulator Readiness · {{ romSourceReadyCount }}/{{ romSourceCards.length }} Ready</div>
+          </div>
+          <!-- A launcher path or a warning can be one long token: the single bounded column, the
+               shrinkable row and spans keep it inside the card, and a status that cannot fit
+               beside its label moves to its own line, still at the right. -->
+          <div class="mt-3 grid grid-cols-1 gap-2">
+            <div v-for="source in romSourceCards" :key="source.id" class="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1 rounded-xl border border-storm/15 bg-void/40 px-3 py-2">
+              <span class="min-w-0 max-w-full grow basis-40 break-words text-sm text-silver">{{ romSourceInstallLabel(source) }}</span>
+              <span class="ml-auto min-w-0 max-w-full break-words text-right text-xs" :class="romSourceReady(source) ? 'text-success' : 'text-warning-bright'">{{ romSourceStatus(source) }}</span>
+            </div>
+          </div>
+        </article>
       </section>
 
       <div v-if="hasImportSources" class="library-import-overview">
@@ -196,12 +247,12 @@
 
       <section v-if="hasImportSources" class="library-import-staged-summary">
         <div class="min-w-0" role="status" aria-live="polite" aria-atomic="true">
-          <div class="section-kicker">Staged import</div>
+          <div class="section-kicker">Staged Import</div>
           <div class="library-import-staged-title">{{ stagedImportSummaryTitle }}</div>
           <div class="library-import-staged-copy">{{ stagedImportSummaryCopy }}</div>
           <label class="mt-3 flex items-start gap-2 text-sm text-silver" data-import-auto-covers>
             <input v-model="importWithCovers" type="checkbox" class="mt-1" :disabled="gameImporting || coverSweep.starting.value || coverSweep.automatic.value" />
-            <span>Automatically add matching covers
+            <span>Automatically Add Matching Covers
               <span class="block text-xs text-storm">Only newly imported games without covers. Keep this page open while covers are added. Requires a SteamGridDB key.</span>
             </span>
           </label>
@@ -213,10 +264,10 @@
         </div>
         <div class="library-import-staged-actions">
           <Button variant="outline" :disabled="allImportGames.length === 0" data-import-review-open @click="showImportReview = !showImportReview">
-            {{ showImportReview ? 'Hide review' : 'Review staged' }}
+            {{ showImportReview ? 'Hide Review' : 'Review Staged' }}
           </Button>
           <Button variant="outline" :disabled="selectedImportCount === 0" data-import-stage-clear-all @click="clearAllImportStaging">
-            Clear all
+            Clear All
           </Button>
           <Button variant="primary" :disabled="gameImporting || coverSweep.starting.value || coverSweep.automatic.value || selectedImportCount === 0" :loading="gameImporting" @click="doImport">
             {{ importSelectedButtonLabel }}
@@ -228,8 +279,8 @@
       <section v-if="hasImportSources && showImportReview" class="library-import-review-drawer">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <div class="section-kicker">Review queue</div>
-            <h3 class="text-base font-semibold text-silver">Confirm staged and already imported games</h3>
+            <div class="section-kicker">Review Queue</div>
+            <h3 class="text-base font-semibold text-silver">Confirm Staged and Already Imported Games</h3>
             <p class="mt-1 text-sm text-support">Remove individual staged entries before importing, or use already-imported rows as a sanity check.</p>
           </div>
           <span class="meta-pill">{{ reviewImportGames.length }} discovered</span>
@@ -259,23 +310,23 @@
 
       <div v-if="gameScanError" class="library-import-alert">
         <div class="min-w-0">
-          <div class="text-sm font-semibold text-warning-bright">Import scanner needs attention</div>
+          <div class="text-sm font-semibold text-warning-bright">Import Needs Attention</div>
           <div class="mt-1 text-xs text-storm">{{ gameScanError }}</div>
         </div>
-        <Button variant="outline" size="sm" :disabled="gameScanning" @click="scanGames">Retry scan</Button>
+        <Button variant="outline" size="sm" :disabled="gameScanning" @click="scanGames">Retry Scan</Button>
       </div>
 
       <p v-for="warning in epicWarnings" :key="warning" class="mt-3 text-xs text-warning-bright" role="status">{{ warning }}</p>
-      <EpicSetupChecklist v-if="platform === 'linux'" :games="epicGames" :scanning="gameScanning" :switching="gameSwitching" :scan-error="gameScanError" :scan="scanGames" />
+      <EpicSetupChecklist v-if="platform === 'linux' && epicGames.length" :games="epicGames" :scanning="gameScanning" :switching="gameSwitching" :scan-error="gameScanError" :scan="scanGames" />
 
       <div v-if="!hasImportSources && !gameScanning" class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center">
         <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-storm/20 bg-void/60 text-storm">
           <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
         </div>
         <div class="mt-4 flex items-center justify-center gap-2">
-          <h3 class="text-lg font-semibold text-silver">Ready to scan installed libraries</h3>
+          <h3 class="text-lg font-semibold text-silver">Review Installed Games</h3>
         </div>
-        <p class="mt-2 text-sm text-support">Steam, Lutris and Heroic are found on their own. Add a ROM folder above to bring emulator games in too.</p>
+        <p class="mt-2 text-sm text-support">Connect a game source in the Marketplace or add a game manually.</p>
         <div class="mt-5">
           <Button variant="primary" :disabled="gameScanning" @click="scanGames">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
@@ -287,7 +338,7 @@
       <div v-else-if="gameScanning" class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center" role="status" aria-live="polite">
         <svg class="mx-auto h-7 w-7 animate-spin text-ice" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4Zm2 5.291A7.962 7.962 0 0 1 4 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647Z" /></svg>
         <h3 class="mt-4 text-lg font-semibold text-silver">Scanning installed libraries</h3>
-        <p class="mt-2 text-sm text-support">Checking Steam, Lutris, Heroic and your ROM folders for new, staged, and already-imported entries.</p>
+        <p class="mt-2 text-sm text-support">Checking the installed sources you granted access to for new and already-imported entries.</p>
       </div>
 
       <div v-else class="library-import-workspace">
@@ -313,7 +364,7 @@
         <div class="library-import-stage">
           <div class="library-import-stage-head">
             <div class="min-w-0">
-              <div class="section-kicker">Stage entries</div>
+              <div class="section-kicker">Stage Entries</div>
               <div class="mt-1 text-sm text-silver">
                 {{ activeImportSource?.label || 'Source' }} / {{ visibleImportGames.length }} shown
               </div>
@@ -330,7 +381,7 @@
                 v-model="importSearch"
                 class="library-search-input"
                 type="search"
-                aria-label="Search import candidates"
+                aria-label="Search Import Candidates"
                 placeholder="Search candidates"
               />
             </label>
@@ -348,15 +399,15 @@
               </button>
             </div>
             <div class="library-import-toolbar-actions">
-              <Button variant="ghost" size="sm" :disabled="visibleImportSelectableCount === 0" @click="selectVisibleImportGames(true)">Select shown</Button>
-              <Button variant="ghost" size="sm" :disabled="activeImportSelectedCount === 0" @click="clearActiveImportSource">Clear source</Button>
+              <Button variant="ghost" size="sm" :disabled="visibleImportSelectableCount === 0" @click="selectVisibleImportGames(true)">Select Shown</Button>
+              <Button variant="ghost" size="sm" :disabled="activeImportSelectedCount === 0" @click="clearActiveImportSource">Clear Source</Button>
             </div>
           </div>
 
           <div v-if="visibleImportGames.length === 0" class="library-import-empty">
-            <div class="text-sm font-semibold text-silver">No candidates match this view</div>
+            <div class="text-sm font-semibold text-silver">No Matching Games</div>
             <div class="mt-1 text-xs text-storm">Clear the search or switch filters to see more import candidates.</div>
-            <Button v-if="importViewFiltered" class="mt-4" variant="outline" size="sm" @click="clearImportFilters">Clear filters</Button>
+            <Button v-if="importViewFiltered" class="mt-4" variant="outline" size="sm" @click="clearImportFilters">Clear Filters</Button>
           </div>
 
           <div v-else class="library-import-game-grid">
@@ -407,354 +458,381 @@
       </div>
     </section>
 
-    <section v-if="!showEditForm && quickLaunchRailApps.length" class="section-card library-quick-launch-rail" aria-label="Library Quick Launch">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div class="section-kicker">Quick Launch</div>
-          <div class="section-title-row">
-            <h2 class="section-title">Jump back in</h2>
-          </div>
-          <p class="mt-2 text-sm text-support">Favorites and recently played games, ready to launch.</p>
-        </div>
-        <span class="meta-pill">{{ quickLaunchReadyCount }} ready / {{ quickLaunchRailApps.length }} shown</span>
+    <!-- The games the last finished import saved, by the UUIDs the host returned. Nothing here guesses
+         from titles or list position, and it stays until the player dismisses it or imports again. -->
+    <section v-if="!showEditForm && lastImportIds.length && !arranging" ref="lastImportPanel" tabindex="-1" class="section-card library-last-import"
+      data-library-last-import aria-labelledby="library-last-import-heading">
+      <div class="min-w-0">
+        <div class="section-kicker">Last Import</div>
+        <h2 id="library-last-import-heading" class="section-title">{{ lastImportTitle }}</h2>
+        <p class="mt-1 text-sm text-support" data-library-last-import-copy>{{ lastImportCopy }}</p>
       </div>
-
-      <div class="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        <article
-          v-for="app in quickLaunchRailApps"
-          :key="`quick-${app.uuid}`"
-          class="library-quick-card surface-subtle p-0"
-          :data-quick-launch-app="app.uuid"
-        >
-          <div class="library-quick-content flex min-h-full flex-col gap-4 p-3">
-            <PosterImage class="w-20" :name="app.name" :src="app['image-path'] ? './api/covers/image?name=' + encodeURIComponent(app.name) : ''" />
-            <div class="flex min-w-0 flex-1 flex-col">
-              <div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <h3 class="truncate text-sm font-semibold text-silver" :title="app.name">{{ app.name || 'Untitled app' }}</h3>
-                  <div class="mt-1 text-xs text-storm">{{ quickLaunchStateCopy(app) }}</div>
-                </div>
-                <span class="control-chip shrink-0">{{ quickLaunchStateLabel(app) }}</span>
-              </div>
-              <div class="mt-3 flex flex-wrap gap-1.5 text-[11px] text-storm">
-                <span v-if="quickLaunchDetails(app).favorite" class="meta-pill border-warning/25 bg-warning/10 text-warning-bright">Favorite</span>
-                <span v-if="quickLaunchDetails(app).recent" class="meta-pill border-ice/20 bg-ice/10 text-ice">Recent</span>
-                <span v-if="app.source && app.source !== 'manual'" class="meta-pill">{{ sourceLabel(app.source) }}</span>
-              </div>
-              <div class="mt-auto pt-4">
-                <button
-                  v-if="quickLaunchDetails(app).running"
-                  class="focus-ring dashboard-action-button dashboard-action-button-secondary library-quick-launch-action"
-                  type="button"
-                  :disabled="actionDisabled || !currentAppAvailable"
-                  @click="requestCloseApp(app)"
-                >
-                  {{ pendingStopAppUuid === app.uuid ? "Confirm stop" : "Stop stream" }}
-                </button>
-                <a
-                  v-else-if="quickLaunchDetails(app).launchReady"
-                  class="focus-ring dashboard-action-button dashboard-action-button-primary library-quick-launch-action no-underline"
-                  :href="currentAppAvailable && !actionDisabled ? launchHref(app) : undefined"
-                  :aria-disabled="!currentAppAvailable || actionDisabled"
-                  :tabindex="currentAppAvailable && !actionDisabled ? 0 : -1"
-                  @click.prevent="launchApp($event, app)"
-                >
-                  Launch
-                </a>
-                <button
-                  v-else
-                  class="focus-ring dashboard-action-button dashboard-action-button-secondary library-quick-launch-action"
-                  type="button"
-                  @click="editApp(app)"
-                >
-                  Fix entry
-                </button>
-              </div>
-            </div>
-          </div>
-        </article>
+      <div class="library-last-import-actions">
+        <Button variant="primary" data-library-last-import-artwork @click="openBulk('last', '', $event)">Import Artwork &amp; Details</Button>
+        <Button variant="outline" data-library-last-import-show @click="showLastImport">Show These Games</Button>
+        <Button variant="ghost" data-library-last-import-dismiss @click="dismissLastImport">Dismiss</Button>
       </div>
     </section>
 
-    <div v-if="!showEditForm" class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(300px,0.8fr)]" data-library-body>
-      <section class="section-card min-w-0">
-        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <div class="section-kicker">Library Surface</div>
-            <div class="section-title-row">
-              <h2 class="section-title">Published apps</h2>
-            </div>
+    <!-- Jump Back In: one row of covers for games with a reason to be here (running, pinned, a saved
+         favorite or played from this host), on the page itself like Mission Control's shelf. A fresh
+         collection opens directly on its games. Each cover carries the collection's own quiet Play, Stop
+         or Fix tab; the title opens the game's page, and its hit area is the whole cover. -->
+    <section v-if="!showEditForm && quickLaunchRailApps.length && !arranging" class="library-quick-launch-rail"
+      aria-labelledby="library-shelf-heading" data-library-shelf>
+      <div class="library-shelf-head">
+        <h2 id="library-shelf-heading" class="library-shelf-heading">Jump Back In</h2>
+        <p v-if="pinnedUuids.length" class="library-shelf-scope" data-pin-scope>Pins stay in this browser.</p>
+      </div>
+      <ul class="library-shelf" aria-labelledby="library-shelf-heading">
+        <li
+          v-for="app in quickLaunchRailApps"
+          :key="`quick-${app.uuid}`"
+          class="library-quick-card"
+          :data-quick-launch-app="app.uuid"
+          @click="openCardGame($event, app, true)"
+        >
+          <div class="library-shelf-cover">
+            <PosterImage :name="app.name" :src="libraryPoster(app)" />
           </div>
-          <div class="console-inline-note">
-            <span class="font-medium text-silver">Order rebuilds the client list</span>
-          </div>
-        </div>
+          <h3 class="library-shelf-title" :title="app.name">
+            <button type="button" class="focus-ring library-item-open" :data-quick-open="app.uuid" @click.stop="openGameFromCard(app, true)">{{ app.name || 'Untitled App' }}</button>
+          </h3>
+          <p class="quick-entry-meta" :data-quick-status="app.uuid" :title="quickLaunchMeta(app)">
+            <span :class="'is-' + quickLaunchState(app)" :data-quick-pinned="quickLaunchState(app) === 'pinned' ? '' : undefined">{{ quickLaunchReason(app) }}</span>
+            <span v-if="quickLaunchSource(app)" class="library-shelf-source">{{ quickLaunchSource(app) }}</span>
+          </p>
+          <button
+            v-if="quickLaunchDetails(app).running"
+            type="button"
+            class="focus-ring library-item-play library-quick-launch-action is-stop"
+            :class="{ 'is-confirm': pendingStopAppUuid === app.uuid }"
+            :disabled="actionDisabled || !currentAppAvailable"
+            :aria-label="(pendingStopAppUuid === app.uuid ? 'Confirm Stop for ' : 'Stop Stream for ') + app.name"
+            :title="(pendingStopAppUuid === app.uuid ? 'Confirm Stop for ' : 'Stop Stream for ') + app.name"
+            data-quick-stop
+            @click.stop="requestCloseApp(app)"
+          >
+            <span v-if="pendingStopAppUuid === app.uuid">Confirm Stop</span>
+            <svg v-else class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+          <a
+            v-else-if="quickLaunchDetails(app).launchReady"
+            class="focus-ring library-item-play library-quick-launch-action"
+            :href="currentAppAvailable && !actionDisabled ? launchHref(app) : undefined"
+            :aria-disabled="!currentAppAvailable || actionDisabled"
+            :tabindex="currentAppAvailable && !actionDisabled ? 0 : -1"
+            :aria-label="quickLaunchLabel(app)"
+            :title="quickLaunchLabel(app)"
+            data-quick-launch
+            @click.prevent.stop="launchApp($event, app)"
+          >
+            <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.98-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>
+          </a>
+          <button
+            v-else
+            type="button"
+            class="focus-ring library-item-play library-quick-launch-action is-fix"
+            :aria-label="'Fix Entry for ' + app.name"
+            :title="'Fix Entry for ' + app.name"
+            data-quick-fix
+            @click.stop="editApp(app)"
+          >
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14.7 6.3a4 4 0 0 0-5.4 5.2L4 16.8V20h3.2l5.3-5.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6Z"/></svg>
+          </button>
+        </li>
+      </ul>
+    </section>
 
-        <div class="mt-5 grid gap-3 md:grid-cols-3">
-          <article class="stat-tile">
-            <div class="section-title-row">
-              <div class="stat-kicker">Published Apps</div>
-            </div>
-            <div class="stat-value">{{ appCount }}</div>
-          </article>
-          <article class="stat-tile">
-            <div class="section-title-row">
-              <div class="stat-kicker">Running Now</div>
-            </div>
-            <div class="stat-value">{{ activeApp ? 1 : 0 }}</div>
-          </article>
-          <article class="stat-tile">
-            <div class="section-title-row">
-              <div class="stat-kicker">Import Ready</div>
-            </div>
-            <div class="stat-value">{{ availableImportCount }}</div>
-          </article>
+    <!-- The collection. Search, Source, Show and Sort change only this view; the order paired devices
+         see changes only in Arrange for Devices. -->
+    <!-- An empty Library with Add games open shows only that panel; the collection appears with its first game. -->
+    <section v-if="!showEditForm && !arranging && (appCount || !addOpen)" class="section-card min-w-0 library-collection" data-library-body aria-labelledby="library-collection-heading">
+      <!-- Games: the count, the actions that work on games (artwork, the order devices see, selection), then
+           Search, Filters and View. Filters and View only change this browser's view of the collection. -->
+      <div class="library-collection-head">
+        <div class="min-w-0">
+          <h2 id="library-collection-heading" tabindex="-1" class="section-title library-games-heading">Games <span v-if="appCount" class="library-games-count" data-library-count>{{ appCount }}</span></h2>
+          <p class="text-sm text-support library-wide-only" data-library-summary>{{ collectionSummary }}</p>
         </div>
+        <div v-if="appCount" class="library-collection-actions">
+          <button type="button" class="focus-ring library-tool library-text-tool" data-library-artwork-open aria-label="Import Artwork & Details"
+            title="Import Artwork & Details" @click="openBulk(defaultBulkScope, '', $event)">
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.6-4.6a2 2 0 0 1 2.8 0L16 16m-2-2 1.6-1.6a2 2 0 0 1 2.8 0L20 14M14 8h.01M6 20h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z"/></svg>
+            <span><span class="library-wide-only">Import </span>Artwork<span class="library-wide-only"> &amp; Details</span></span>
+          </button>
+          <button type="button" class="focus-ring library-tool library-text-tool" data-library-arrange-open aria-label="Arrange for Devices" title="Arrange for Devices"
+            :disabled="actionDisabled || appCount < 2" @click="startArrange">
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg>
+            <span>Arrange<span class="library-wide-only"> for Devices</span></span>
+          </button>
+          <button type="button" class="focus-ring library-tool library-text-tool" :aria-pressed="selecting" :aria-label="selecting ? 'Done Selecting' : 'Select Games'" data-library-select-toggle @click="toggleSelecting">
+            <span>{{ selecting ? 'Done' : 'Select' }}<span class="library-wide-only">{{ selecting ? ' Selecting' : ' Games' }}</span></span>
+          </button>
+        </div>
+      </div>
 
-        <div class="console-toolbar mt-5">
-          <div class="library-search">
-            <svg class="h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"/></svg>
-            <input
-              v-model="librarySearch"
-              class="library-search-input"
-              type="search"
-              placeholder="Search apps, commands, sources"
-              aria-label="Search library apps"
-            />
-          </div>
-          <div class="library-filter-strip" aria-label="Library filters">
-            <button
-              v-for="filter in libraryFilters"
-              :key="filter.key"
-              type="button"
-              class="focus-ring library-filter-button"
-              :class="{ 'is-active': libraryFilter === filter.key }"
-              @click="libraryFilter = filter.key"
-            >
-              <span>{{ filter.label }}</span>
-              <span>{{ filter.count }}</span>
+      <div v-if="appCount" class="library-collection-toolbar">
+        <div class="library-search">
+          <svg class="h-4 w-4 text-storm" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"/></svg>
+          <input
+            v-model="librarySearch"
+            class="library-search-input"
+            type="search"
+            placeholder="Search games"
+            aria-label="Search Library Apps"
+            data-library-search
+          />
+        </div>
+        <button type="button" class="focus-ring library-tool library-disclosure" data-library-filters-summary :aria-expanded="filtersOpen ? 'true' : 'false'"
+          aria-controls="library-filter-panel" @click="filtersOpen = !filtersOpen">
+          <span>Filters</span>
+          <span v-if="libraryFilterActive" class="library-facet-count" data-library-filters-active>{{ activeFilterSummary }}</span>
+        </button>
+        <button v-if="isPhone" type="button" class="focus-ring library-tool library-disclosure" data-library-view-toggle :aria-expanded="viewOpen ? 'true' : 'false'"
+          aria-controls="library-view-panel" @click="viewOpen = !viewOpen">
+          <span>View</span>
+        </button>
+        <div v-else id="library-view-panel" class="library-view-controls" data-library-view>
+          <label class="library-sort">
+            <span class="library-sort-label">Sort</span>
+            <select v-model="librarySort" class="app-editor-input" data-library-sort>
+              <option v-for="(label, key) in SORTS" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <div class="library-layout-toggle" role="group" aria-label="Layout">
+            <button type="button" class="focus-ring library-layout-button" :aria-pressed="libraryLayout === 'grid'" aria-label="Grid" data-library-layout="grid" @click="setLayout('grid')">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v6H4zM14 15h6v6h-6z"/></svg>
+              <span>Grid</span>
+            </button>
+            <button type="button" class="focus-ring library-layout-button" :aria-pressed="libraryLayout === 'list'" aria-label="List" data-library-layout="list" @click="setLayout('list')">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+              <span>List</span>
             </button>
           </div>
         </div>
-
-        <div id="library-reorder-state" class="console-inline-note mt-3">
-          <span class="font-medium text-silver">Order changes stay local until Save order.</span>
-          <span v-if="libraryViewFiltered" class="meta-pill border-warning/25 bg-warning/10 text-warning-bright">
-            Reorder disabled while filtered
-          </span>
-          <span v-else-if="listReordered" class="meta-pill border-warning/25 bg-warning/10 text-warning-bright">
-            Pending order save
-          </span>
+      </div>
+      <!-- On a phone, View holds the sort and the layout; the choices are the same ones a desktop shows inline. -->
+      <div v-if="appCount && isPhone && viewOpen" id="library-view-panel" class="library-view-panel" data-library-view>
+        <label class="library-sort">
+          <span>Sort</span>
+          <select v-model="librarySort" class="app-editor-input" data-library-sort>
+            <option v-for="(label, key) in SORTS" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <div class="library-layout-toggle" role="group" aria-label="Layout">
+          <button type="button" class="focus-ring library-layout-button" :aria-pressed="libraryLayout === 'grid'" data-library-layout="grid" @click="setLayout('grid')">Grid</button>
+          <button type="button" class="focus-ring library-layout-button" :aria-pressed="libraryLayout === 'list'" data-library-layout="list" @click="setLayout('list')">List</button>
         </div>
+      </div>
+      <div v-if="appCount && filtersOpen" id="library-filter-panel" ref="filtersPanel" class="library-filters" data-library-filters>
+      <div v-if="stateFacets.length > 1" class="library-facets" role="group" aria-label="Show" data-library-state-filter>
+        <button v-for="facet in stateFacets" :key="facet.key" type="button" class="focus-ring library-facet" :aria-pressed="libraryState === facet.key"
+          :data-library-state="facet.key" @click="setLibraryState(facet.key)">
+          <span>{{ facet.label }}</span><span class="library-facet-count">{{ facet.count }}</span>
+        </button>
+      </div>
+      <div ref="sourceFilter" tabindex="-1" class="library-facets" role="group" aria-labelledby="library-source-filter-heading" data-library-source-filter>
+        <span id="library-source-filter-heading" class="library-facets-label">Source</span>
+        <button type="button" class="focus-ring library-facet" :aria-pressed="librarySource === 'all'" data-library-source="all" @click="setLibrarySource('all')">
+          <span>All Sources</span><span class="library-facet-count">{{ appCount }}</span>
+        </button>
+        <button v-for="facet in sourceFacetList" :key="facet.key" type="button" class="focus-ring library-facet" :aria-pressed="librarySource === facet.key"
+          :data-library-source="facet.key" @click="setLibrarySource(facet.key)">
+          <span>{{ facet.label }}</span><span class="library-facet-count">{{ facet.count }}</span>
+        </button>
+      </div>
+      </div>
 
-        <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reorder-status>{{ reorderStatus }}</p>
-        <div v-if="visibleApps.length" class="mt-5 space-y-3">
-          <article
-            v-for="app in visibleApps"
-            :key="app.uuid"
-            :data-library-app="app.uuid"
-            class="library-row rounded-lg border border-storm/20 bg-deep/35 p-3 transition-[border-color,background-color,box-shadow] duration-200"
-            :class="app.dragover ? 'border-ice/40 bg-twilight/35 shadow-[0_12px_30px_rgba(0,0,0,0.18)]' : 'hover:border-storm/35 hover:bg-deep/45'"
-            :draggable="!libraryViewFiltered"
-            @dragstart="onLibraryDragStart($event, app)"
-            @dragenter="onDragEnter($event, app)"
-            @dragover="onDragOver($event)"
-            @dragleave="onDragLeave(app)"
-            @dragend="onDragEnd()"
-            @drop="onLibraryDrop($event, app)"
-          >
-            <div class="library-row-content flex min-w-0 flex-col gap-4">
-              <div class="library-row-identity flex min-w-0 flex-1 flex-wrap items-start gap-3">
-                <div
-                  class="mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-storm/20 bg-void/45 text-storm"
-                  aria-hidden="true"
-                >
-                  <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9h8M8 15h8M5 9h.01M5 15h.01M19 9h.01M19 15h.01"/></svg>
-                </div>
-                <div class="relative shrink-0">
-                  <PosterImage class="w-14" :name="app.name" :src="app['image-path'] ? './api/covers/image?name=' + encodeURIComponent(app.name) : ''" />
-                  <span v-if="currentApp === app.uuid" class="absolute bottom-1 left-1 rounded bg-success/20 px-1.5 py-0.5 text-xs font-semibold text-success-bright">Live</span>
-                </div>
-                <div class="library-row-title min-w-0 flex-1 basis-full">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="min-w-0 max-w-full truncate text-base font-semibold text-silver">{{ app.name || 'Untitled app' }}</h3>
-                    <span v-if="app.source && app.source !== 'manual'" class="rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-eyebrow" :class="sourceBadgeClass(app.source)">
-                      {{ sourceLabel(app.source) }}
-                    </span>
-                    <span v-if="launchAsPinned(app)" class="meta-pill" :class="{ 'text-warning-bright border-warning/25 bg-warning/10': !launchAsChoice(app)?.available }">{{ launchAsPill(app) }}</span>
-                    <span v-if="app['game-category'] && app['game-category'] !== 'unknown'" class="control-chip">
-                      {{ formatCategory(app['game-category']) }}
-                    </span>
-                  </div>
-                  <div class="mt-2 text-xs text-storm">
-                    {{ !currentAppAvailable ? 'Waiting for current app status.' : currentApp === app.uuid ? 'Live for connected clients.' : 'Ready.' }}
-                  </div>
-                  <div class="mt-3 flex flex-wrap gap-2 text-[11px] text-storm">
-                    <span class="meta-pill">Position {{ appPositionLabel(app) }}</span>
-                    <span v-if="app['cmd']" class="meta-pill font-mono">{{ trimCommand(app['cmd']) }}</span>
-                  </div>
-                </div>
+      <div v-if="selecting" class="library-selection-bar" data-library-selection>
+        <span class="text-sm text-silver" data-library-selection-count>{{ selectedCount }} selected</span>
+        <button type="button" class="focus-ring library-layout-button" data-library-select-shown :disabled="!visibleApps.length" @click="selectShown">Select Shown ({{ visibleApps.length }})</button>
+        <button type="button" class="focus-ring library-layout-button" data-library-select-clear :disabled="!selectedCount" @click="clearSelection">Clear Selection</button>
+        <Button variant="primary" data-library-selection-artwork :disabled="!selectedCount" @click="openBulk('selected', '', $event)">Import Artwork &amp; Details</Button>
+      </div>
+
+      <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-library-results>{{ resultsStatus }}</p>
+      <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-pin-status>{{ pinStatus }}</p>
+
+      <template v-if="visibleApps.length">
+        <template v-for="group in renderedGroups" :key="group.key">
+          <h3 v-if="group.label" class="library-group-heading" :data-library-group="group.key">{{ group.label }} <span class="library-facet-count">{{ group.total }}</span></h3>
+          <ul class="library-collection-items" :class="libraryLayout === 'list' ? 'is-list' : 'is-grid'" :aria-label="group.label || 'Games'" :data-library-layout-items="libraryLayout">
+            <li
+              v-for="row in group.rows"
+              :key="row.app.uuid"
+              :data-library-uuid="row.app.uuid"
+              :data-library-app="row.app.uuid"
+              :data-setup-desktop-target="selectedSetupDesktop?.uuid === row.app.uuid ? '' : undefined"
+              :data-library-focus-target="libraryFocusUuid === row.app.uuid ? '' : undefined"
+              :data-selected="selectedSet.has(row.app.uuid) ? '' : undefined"
+              :tabindex="selectedSetupDesktop?.uuid === row.app.uuid || libraryFocusUuid === row.app.uuid ? -1 : undefined"
+              class="library-row library-item"
+              @blur="libraryFocusUuid === row.app.uuid && (libraryFocusUuid = '')"
+              @click="selecting ? toggleCardSelection($event, row.app) : openCardGame($event, row.app)"
+            >
+              <label v-if="selecting" class="library-item-select">
+                <input type="checkbox" class="focus-ring" :checked="selectedSet.has(row.app.uuid)" :data-library-select="row.app.uuid"
+                  :aria-label="'Select ' + gameName(row)" @change="toggleSelected(row.app.uuid, $event.target.checked)" />
+              </label>
+              <div class="library-item-poster">
+                <PosterImage :name="row.app.name" :src="libraryPoster(row.app)" />
+                <span v-if="currentApp === row.app.uuid" class="library-item-live">Live</span>
               </div>
-
-              <div v-if="app.uuid" class="library-row-actions flex shrink-0 flex-wrap items-center justify-end gap-2">
-                <div class="flex gap-1" role="group" :aria-label="'Reorder ' + app.name">
-                  <button type="button" class="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-lg border border-storm/20 text-silver disabled:opacity-40"
-                    :aria-label="'Move ' + app.name + ' up'" :title="'Move ' + app.name + ' up'" aria-describedby="library-reorder-state"
-                    :disabled="!canMoveLibraryApp(app, -1)" data-move-direction="-1" :data-move-up="app.uuid" @click="moveLibraryApp(app, -1, $event)">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 14 6-6 6 6"/></svg>
-                  </button>
-                  <button type="button" class="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-lg border border-storm/20 text-silver disabled:opacity-40"
-                    :aria-label="'Move ' + app.name + ' down'" :title="'Move ' + app.name + ' down'" aria-describedby="library-reorder-state"
-                    :disabled="!canMoveLibraryApp(app, 1)" data-move-direction="1" :data-move-down="app.uuid" @click="moveLibraryApp(app, 1, $event)">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 10 6 6 6-6"/></svg>
-                  </button>
-                </div>
+              <div class="library-item-body">
+                <!-- The title opens the game's page; on a pointer, so does the rest of the card. -->
+                <component :is="group.label ? 'h4' : 'h3'" class="library-item-title" :title="row.app.name">
+                  <button type="button" class="focus-ring library-item-open" :data-library-open="row.app.uuid"
+                    :aria-label="selecting ? 'Open ' + gameName(row) : undefined" @click.stop="openGameFromCard(row.app)">{{ row.app.name || 'Untitled App' }}</button>
+                </component>
+                <p class="library-item-source" :class="sourceTone(row.source.key)" :data-library-source-label="row.app.uuid">{{ sourceText(row.source) }}</p>
+              </div>
+              <div class="library-item-actions">
+                <span class="library-item-status" :data-library-status="row.app.uuid">
+                  <template v-if="!currentAppAvailable">Checking Status</template>
+                  <template v-else-if="currentApp === row.app.uuid">Live</template>
+                  <span v-else-if="!isLaunchReadyApp(row.app)" class="text-warning-bright">Needs Fix</span>
+                  <template v-else-if="missingArtSet?.has(row.app.uuid)">No Cover</template>
+                  <span v-if="launchAsPinned(row.app)" class="meta-pill" :class="{ 'text-warning-bright border-warning/25 bg-warning/10': !launchAsChoice(row.app)?.available }">{{ launchAsPill(row.app) }}</span>
+                </span>
                 <button
-                  v-if="currentApp === app.uuid"
-                  class="focus-ring icon-action-button icon-action-button-warning"
+                  v-if="currentApp === row.app.uuid"
+                  type="button"
+                  class="focus-ring library-item-play is-stop"
                   :disabled="actionDisabled || !currentAppAvailable"
-                  :aria-label="`Terminate ${app.name}`"
-                  :title="`Terminate ${app.name}`"
-                  @click="closeApp()"
+                  :aria-label="`Terminate ${row.app.name}`"
+                  :title="`Terminate ${row.app.name}`"
+                  @click.stop="closeApp()"
                 >
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 10a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4z"/></svg>
+                  <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 </button>
                 <a
-                  v-else
-                  class="focus-ring library-row-launch inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold no-underline"
-                  :aria-label="`Launch ${app.name}`"
-                  :title="`Launch ${app.name}`"
+                  v-else-if="isLaunchReadyApp(row.app)"
+                  class="focus-ring library-item-play"
+                  :aria-label="cardLaunchLabel(row)"
+                  :title="cardLaunchLabel(row)"
                   :aria-disabled="!currentAppAvailable || actionDisabled"
                   :tabindex="currentAppAvailable && !actionDisabled ? 0 : -1"
-                  @click.prevent="launchApp($event, app)"
-                  :href="currentAppAvailable && !actionDisabled ? launchHref(app) : undefined"
+                  :data-library-launch="row.app.uuid"
+                  @click.prevent.stop="launchApp($event, row.app)"
+                  :href="currentAppAvailable && !actionDisabled ? launchHref(row.app) : undefined"
                 >
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0 0 10 9.87v4.263a1 1 0 0 0 1.555.832l3.197-2.132a1 1 0 0 0 0-1.664z"/></svg>
-                  <span>{{ $t('dashboard.launch') }}</span>
+                  <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.98-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14Z"/></svg>
                 </a>
-                <details class="relative" :data-library-more="app.uuid" @toggle="onLibraryMoreToggle">
-                  <summary class="focus-ring flex min-h-11 cursor-pointer items-center rounded-lg border border-storm/20 px-3 text-sm text-silver" :aria-label="'More actions for ' + app.name">More</summary>
-                  <div class="absolute right-0 z-10 mt-2 flex min-w-36 flex-col rounded-lg border border-storm/25 bg-void p-1 shadow-card">
-                <button class="focus-ring inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-silver hover:bg-twilight/30" :disabled="actionDisabled" :aria-label="`Edit ${app.name}`" :title="`Edit ${app.name}`" @click="closeLibraryMore($event); editApp(app)">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5m-1.414-9.414a2 2 0 1 1 2.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span>Edit</span>
-                </button>
-                <button class="focus-ring inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-danger-bright hover:bg-danger/10" :disabled="actionDisabled" :aria-label="`Delete ${app.name}`" :title="`Delete ${app.name}`" @click="closeLibraryMore($event, true); showDeleteForm(app)">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0 1 16.138 21H7.862a2 2 0 0 1-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v3M4 7h16"/></svg><span>Delete</span>
-                </button>
+                <details class="relative" :data-library-more="row.app.uuid" @toggle="onLibraryMoreToggle">
+                  <summary class="focus-ring library-item-more" :aria-label="'More Actions for ' + row.app.name">
+                    <svg class="h-5 w-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+                  </summary>
+                  <div class="library-more-menu absolute right-0 z-10 mt-2 flex min-w-44 flex-col rounded-lg border border-storm/25 bg-void p-1 shadow-card">
+                    <button type="button" class="focus-ring inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm text-silver hover:bg-twilight/30"
+                            :data-media-open="row.app.uuid" :aria-label="'Artwork and Media for ' + row.app.name"
+                            @click="closeLibraryMore($event); openMedia(row.app)">Artwork &amp; Details</button>
+                    <button v-if="!isFavoriteApp(row.app)" type="button" class="focus-ring inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm text-silver hover:bg-twilight/30"
+                            :data-library-pin="row.app.uuid" :data-pinned="isPinned(row.app) ? '' : undefined" :disabled="!hostUUID" @click="togglePin(row.app, $event)">
+                      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 4h6l-1 6 3 3H7l3-3-1-6Zm3 9v7"/></svg><span>{{ isPinned(row.app) ? 'Unpin from Jump Back In' : 'Pin to Jump Back In' }}</span>
+                    </button>
+                    <button class="focus-ring inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-silver hover:bg-twilight/30" :disabled="actionDisabled" :aria-label="`Edit ${row.app.name}`" :title="`Edit ${row.app.name}`" @click="closeLibraryMore($event); editApp(row.app)">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5m-1.414-9.414a2 2 0 1 1 2.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                      <span>Edit</span>
+                    </button>
+                    <button type="button" class="focus-ring inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-silver hover:bg-storm/10"
+                            :data-history-open="row.app.uuid" @click="closeLibraryMore($event); historyApp = row.app">{{ $t('play_history.title') }}</button>
                   </div>
                 </details>
               </div>
-            </div>
-          </article>
+            </li>
+          </ul>
+        </template>
+        <div v-if="renderedCount < visibleApps.length" class="library-window" data-library-window>
+          <p class="text-sm text-support" data-library-shown>Showing {{ renderedCount }} of {{ visibleApps.length }}</p>
+          <Button variant="outline" data-library-show-more @click="showMoreGames">Show {{ Math.min(WINDOW_STEP, visibleApps.length - renderedCount) }} More</Button>
+          <Button variant="ghost" data-library-show-all @click="showAllGames">Show All {{ visibleApps.length }}</Button>
         </div>
+      </template>
 
-        <div v-else-if="appCount" class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center">
-          <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-storm/20 bg-void/60 text-storm">
-            <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"/></svg>
-          </div>
-          <div class="mt-4 flex items-center justify-center gap-2">
-            <h3 class="text-lg font-semibold text-silver">No apps match this view</h3>
-          </div>
-          <button type="button" class="focus-ring dashboard-action-button dashboard-action-button-secondary mt-5" @click="clearLibraryFilters">
-            Clear filters
-          </button>
+      <div v-else-if="appCount" class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center" data-library-empty="filtered">
+        <h3 class="text-lg font-semibold text-silver">No Matching Games</h3>
+        <button type="button" class="focus-ring dashboard-action-button dashboard-action-button-secondary mt-5" data-library-clear-filters @click="clearLibraryFilters">
+          Clear Filters
+        </button>
+      </div>
+
+      <div v-else class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center" data-library-empty="none">
+        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-storm/20 bg-void/60 text-storm">
+          <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         </div>
-
-        <div v-else class="mt-5 rounded-lg border border-storm/20 bg-deep/35 px-5 py-10 text-center">
-          <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-storm/20 bg-void/60 text-storm">
-            <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-          </div>
-          <div class="mt-4 flex items-center justify-center gap-2">
-            <h3 class="text-lg font-semibold text-silver">No applications published yet</h3>
-          </div>
+        <div class="mt-4 flex items-center justify-center gap-2">
+          <h3 class="text-lg font-semibold text-silver">No Games Yet</h3>
         </div>
-      </section>
+        <p class="mt-2 text-sm text-support">Games you add appear here.</p>
+        <button v-if="!addOpen" type="button" class="focus-ring dashboard-action-button dashboard-action-button-secondary mt-4" data-library-empty-add @click="toggleAdd">Add Games</button>
+      </div>
+    </section>
 
-      <section class="section-card">
-        <div class="section-kicker">Library Health</div>
-        <div class="section-title-row">
-          <h2 class="section-title">Coverage and host context</h2>
+    <p v-if="!showEditForm" class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reorder-status>{{ reorderStatus }}</p>
+    <!-- Arrange for Devices: the only place that changes the order paired devices list games in.
+         Nothing is sent until Save Order; Cancel puts the saved order back. -->
+    <section v-if="!showEditForm && arranging" class="section-card library-arrange" data-library-arrange aria-labelledby="library-arrange-heading">
+      <div class="library-collection-head">
+        <div class="min-w-0">
+          <div class="section-kicker">Arrange for Devices</div>
+          <h2 id="library-arrange-heading" ref="arrangeHeading" tabindex="-1" class="section-title">Client Order</h2>
+          <p class="mt-1 text-sm text-support">Paired devices list your games in this order. Use the buttons, or drag on a desktop, then save.</p>
         </div>
-
-        <div class="library-health-strip mt-4">
-          <div class="library-health-chip">
-            <span>Import ready</span>
-            <strong>{{ availableImportCount }}</strong>
+        <Button variant="outline" data-arrange-alphabetize :disabled="actionDisabled" @click="alphabetizeApps">Sort A to Z</Button>
+      </div>
+      <p id="library-reorder-state" class="console-inline-note mt-3" data-arrange-state>
+        <span class="font-medium text-silver">{{ listReordered ? 'Pending order save' : 'Order unchanged' }}</span>
+      </p>
+      <ol class="library-arrange-list" aria-label="Client Order">
+        <li
+          v-for="(app, index) in apps"
+          :key="app.uuid || 'drop-slot'"
+          v-show="app.uuid"
+          :data-library-app="app.uuid"
+          class="library-arrange-row"
+          :class="{ 'is-dragover': app.dragover }"
+          :draggable="Boolean(app.uuid)"
+          @dragstart="onLibraryDragStart($event, app)"
+          @dragenter="onDragEnter($event, app)"
+          @dragover="onDragOver($event)"
+          @dragleave="onDragLeave(app)"
+          @dragend="onDragEnd()"
+          @drop="onLibraryDrop($event, app)"
+        >
+          <span class="library-arrange-position" aria-hidden="true">{{ index + 1 }}</span>
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-sm font-semibold text-silver" :title="app.name">{{ app.name || 'Untitled App' }}</div>
+            <div class="truncate text-xs text-storm">{{ sourceText(gameSourceOf(app)) }}</div>
           </div>
-          <div class="library-health-chip">
-            <span>Platform</span>
-            <strong>{{ platform || 'Unknown' }}</strong>
+          <div class="library-arrange-controls" role="group" :aria-label="'Move ' + app.name">
+            <button type="button" class="focus-ring library-arrange-button" :aria-label="'Move ' + app.name + ' to Top'" :title="'Move ' + app.name + ' to Top'"
+              aria-describedby="library-reorder-state" :disabled="!canMoveLibraryApp(app, -1)" data-move-edge="top" :data-move-top="app.uuid" @click="moveLibraryAppToEdge(app, 'top', $event)">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5h14M7 13l5-5 5 5"/></svg>
+            </button>
+            <button type="button" class="focus-ring library-arrange-button" :aria-label="'Move ' + app.name + ' Up'" :title="'Move ' + app.name + ' Up'"
+              aria-describedby="library-reorder-state" :disabled="!canMoveLibraryApp(app, -1)" data-move-direction="-1" :data-move-up="app.uuid" @click="moveLibraryApp(app, -1, $event)">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 14 6-6 6 6"/></svg>
+            </button>
+            <button type="button" class="focus-ring library-arrange-button" :aria-label="'Move ' + app.name + ' Down'" :title="'Move ' + app.name + ' Down'"
+              aria-describedby="library-reorder-state" :disabled="!canMoveLibraryApp(app, 1)" data-move-direction="1" :data-move-down="app.uuid" @click="moveLibraryApp(app, 1, $event)">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 10 6 6 6-6"/></svg>
+            </button>
+            <button type="button" class="focus-ring library-arrange-button" :aria-label="'Move ' + app.name + ' to Bottom'" :title="'Move ' + app.name + ' to Bottom'"
+              aria-describedby="library-reorder-state" :disabled="!canMoveLibraryApp(app, 1)" data-move-edge="bottom" :data-move-bottom="app.uuid" @click="moveLibraryAppToEdge(app, 'bottom', $event)">
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19h14M7 11l5 5 5-5"/></svg>
+            </button>
           </div>
-          <div class="library-health-chip">
-            <span>Published</span>
-            <strong>{{ appCount }}</strong>
-          </div>
-          <div v-if="romSourceCards.length" class="library-health-chip" data-rom-readiness-chip>
-            <span>Emulators ready</span>
-            <strong>{{ romSourceReadyCount }}/{{ romSourceCards.length }}</strong>
-          </div>
-        </div>
+        </li>
+      </ol>
+      <div class="library-arrange-footer">
+        <Button variant="outline" data-arrange-cancel :disabled="actionDisabled" @click="cancelArrange">Cancel</Button>
+        <Button variant="primary" data-arrange-save :disabled="actionDisabled || !listReordered" @click="saveArrange">Save Order</Button>
+      </div>
+    </section>
 
-        <div class="mt-5 space-y-3">
-          <article class="surface-subtle p-4">
-            <div class="section-title-row">
-              <div class="text-sm font-semibold text-silver">Import coverage</div>
-            </div>
-            <div class="mt-3 grid gap-2 sm:grid-cols-3 xl:grid-cols-1">
-              <div v-for="source in importSources" :key="source.key" class="flex items-center justify-between rounded-xl border border-storm/15 bg-void/40 px-3 py-2">
-                <span class="text-sm text-silver">{{ source.label }}</span>
-                <span class="meta-pill">{{ source.available }}</span>
-              </div>
-              <div v-if="!importSources.length" class="rounded-xl border border-storm/15 bg-void/40 px-3 py-3 text-sm text-support">
-                Scan libraries to see import candidates here.
-              </div>
-            </div>
-          </article>
-
-          <article v-if="romSourceCards.length" class="surface-subtle p-4" data-rom-readiness>
-            <div class="section-title-row">
-              <div class="text-sm font-semibold text-silver">Emulator readiness</div>
-            </div>
-            <!-- A launcher path or a warning can be one long token: the single bounded column, the
-                 shrinkable row and spans keep it inside the card, and a status that cannot fit
-                 beside its label moves to its own line, still at the right. -->
-            <div class="mt-3 grid grid-cols-1 gap-2">
-              <div v-for="source in romSourceCards" :key="source.id" class="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1 rounded-xl border border-storm/15 bg-void/40 px-3 py-2">
-                <span class="min-w-0 max-w-full grow basis-40 break-words text-sm text-silver">{{ romSourceInstallLabel(source) }}</span>
-                <span class="ml-auto min-w-0 max-w-full break-words text-right text-xs" :class="romSourceReady(source) ? 'text-success' : 'text-warning-bright'">{{ romSourceStatus(source) }}</span>
-              </div>
-            </div>
-          </article>
-
-          <article class="surface-subtle p-4">
-            <div class="section-title-row">
-              <div class="text-sm font-semibold text-silver">Library hygiene</div>
-            </div>
-            <div class="mt-3 text-sm text-support">Keep the client-facing surface intentional.</div>
-          </article>
-
-          <details class="library-health-details">
-            <summary class="focus-ring">Host context</summary>
-            <div class="mt-3 space-y-2 text-sm text-support">
-              <div class="flex items-center justify-between gap-3">
-                <span>Host name</span>
-                <span class="font-medium text-silver">{{ hostName || 'Unknown host' }}</span>
-              </div>
-              <div class="flex items-center justify-between gap-3">
-                <span>Host UUID</span>
-                <span class="font-mono text-[11px] text-silver">{{ hostUUID || 'Unavailable' }}</span>
-              </div>
-              <div class="flex items-center justify-between gap-3">
-                <span>Platform</span>
-                <span class="font-medium capitalize text-silver">{{ platform || 'Unknown' }}</span>
-              </div>
-            </div>
-          </details>
-        </div>
-      </section>
-    </div>
-
-    <section v-if="!showEditForm" class="section-card">
+    <!-- Finding covers needs games to find them for. -->
+    <section v-if="!showEditForm && !arranging && appCount" class="section-card">
     <section class="library-cover-sweep-summary">
       <div class="min-w-0" role="status" aria-live="polite" aria-atomic="true">
         <div class="section-kicker">Covers</div>
@@ -781,7 +859,7 @@
           data-sweep-start
           @click="coverSweep.start()"
         >
-          Find covers
+          Find Covers
         </Button>
         <Button
           variant="outline"
@@ -789,7 +867,7 @@
           data-sweep-review-open
           @click="showSweepReview = !showSweepReview"
         >
-          {{ showSweepReview ? 'Hide review' : 'Review proposals' }}
+          {{ showSweepReview ? 'Hide Review' : 'Review Proposals' }}
         </Button>
         <Button
           variant="primary"
@@ -806,8 +884,8 @@
     <section v-if="showSweepReview && sweepRows.length" class="library-cover-sweep-drawer">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <div class="section-kicker">Proposed covers</div>
-          <h3 class="text-base font-semibold text-silver">Keep the matches that are right</h3>
+          <div class="section-kicker">Proposed Covers</div>
+          <h3 class="text-base font-semibold text-silver">Review Cover Matches</h3>
           <p class="mt-1 text-sm text-support">
             A title search is right most of the time rather than always, so nothing is stored until you
             apply. Open a row to see its poster.
@@ -854,7 +932,7 @@
               :data-sweep-row-open="row.uuid"
               @click="coverSweep.loadPosters(row)"
             >
-              Show posters
+              Show Posters
             </Button>
             <label v-if="row.outcome === 'proposed'" class="flex items-center gap-1 text-xs text-storm">
               <input
@@ -871,26 +949,71 @@
       </div>
     </section>
     </section>
+    </div>
+
+    <div v-if="!showEditForm && libraryTab === 'sources'" id="library-sources-tabpanel" role="tabpanel" aria-labelledby="library-tab-sources">
+      <LibrarySources ref="sourcesView" :find-source="findSource || ''" @view="viewFromSources" @changed="loadApps" @imported="onSourceImported"
+        @artwork="openBulk('last')" @sources-changed="reviewSources = null" />
+    </div>
 
     <!-- Edit form -->
     <section v-if="showEditForm" class="app-editor-layout">
       <div class="app-editor-main">
         <section class="section-card app-editor-card app-editor-section">
           <div class="app-editor-section-head">
-            <div>
-              <div class="section-kicker">Profile</div>
-              <h2 class="section-title">Client entry</h2>
-            </div>
+            <h2 class="section-title">Information</h2>
             <span class="data-pill">{{ editForm?.uuid ? 'Published' : 'Draft' }}</span>
           </div>
+          <div class="app-editor-grid">
+            <label class="app-editor-field app-editor-field-wide settings-field-label" for="appName">
+              {{ $t('apps.app_name') }}
+              <input type="text" class="app-editor-input" id="appName" v-model="editForm.name" />
+            </label>
+            <div class="app-editor-field">
+              <div class="settings-field-head">
+                <label for="gameCategory" class="settings-field-label">Game Category</label>
+              </div>
+              <select id="gameCategory" class="app-editor-input" v-model="editForm['game-category']">
+                <option value="">Not Classified</option>
+                <option value="fast_action">Fast Action (FPS, Racing, Fighting)</option>
+                <option value="cinematic">Cinematic (RPG, Adventure, Strategy)</option>
+                <option value="desktop">Desktop (Productivity, Browsing)</option>
+                <option value="vr">VR (Virtual Reality)</option>
+              </select>
+            </div>
 
+            <label class="app-editor-field settings-field-label" for="appPlatform">Platform (Optional)
+              <input id="appPlatform" class="app-editor-input" maxlength="80" v-model="editForm['catalog-platform']" :placeholder="suggestedField('platform')" />
+            </label>
+            <label class="app-editor-field settings-field-label" for="appGenres">Genres (Optional)
+              <input id="appGenres" class="app-editor-input" :placeholder="suggestedField('genres')" :value="metadataText(editForm.genres)" @change="editForm.genres = metadataList($event.target.value)" />
+              <span class="text-xs text-storm">Separate genres with commas.</span>
+            </label>
+            <label class="app-editor-field settings-field-label" for="appRegion">Region (Optional)
+              <input id="appRegion" class="app-editor-input" :placeholder="suggestedField('region')" maxlength="80" v-model="editForm['catalog-region']" />
+            </label>
+            <label class="app-editor-field settings-field-label" for="appPlayers">Players (Optional)
+              <input id="appPlayers" class="app-editor-input" :placeholder="suggestedField('players')" maxlength="40" v-model="editForm['catalog-players']" />
+            </label>
+            <label class="app-editor-field settings-field-label" for="appTags">Tags (Optional)
+              <input id="appTags" class="app-editor-input" :placeholder="suggestedField('tags')" :value="metadataText(editForm['catalog-tags'])"
+                     @change="editForm['catalog-tags'] = metadataList($event.target.value)" />
+              <span class="text-xs text-storm">Separate tags with commas.</span>
+            </label>
+            <p v-for="(field, key) in editForm.catalog_metadata" :key="key" class="text-xs text-storm">
+              {{ pluginDisplayName(field) }} supplies {{ key }} · {{ metadataText(field.value) }}
+            </p>
+            <div class="app-editor-field app-editor-field-wide" data-completion-estimate-help>
+              <span class="settings-field-label">Completion Estimate</span>
+              <p class="text-xs text-storm">Nova shows how long this game takes to finish when an estimate for it is already saved on this host. Without a saved estimate, it shows none.</p>
+            </div>
+          </div>
+        </section>
+        <section class="section-card app-editor-card app-editor-section">
+          <h2 class="section-title">Media</h2>
           <div class="app-editor-grid">
             <div class="app-editor-field app-editor-field-wide">
-              <div class="settings-field-head">
-                <label for="appName" class="settings-field-label">{{ $t('apps.app_name') }}</label>
-              </div>
               <div class="app-editor-inline-control">
-                <input type="text" class="app-editor-input" id="appName" v-model="editForm.name" />
                 <div class="relative shrink-0" ref="coverFinderWrapper">
                   <button class="app-editor-secondary-button whitespace-nowrap" type="button" aria-controls="coverFinder" :aria-expanded="coverFinderOpen ? 'true' : 'false'" @click="showCoverFinder">
                     {{ $t('apps.find_cover') }}
@@ -914,7 +1037,11 @@
                       </div>
                       <div v-if="coverError" class="mb-3 text-sm text-warning-bright" role="alert" data-cover-state="error">
                         <p>{{ coverError }}</p>
-                        <a v-if="coverNeedsKey" href="#/config#steamgriddb_api_key" target="_blank" rel="noopener" class="mt-1 inline-block text-ice hover:underline" data-cover-key-link>{{ $t('apps.find_cover_key_link') }}</a>
+                        <!-- A saved game goes to the Marketplace key form in this tab and comes back to its poster.
+                             An unsaved draft has nothing to come back to, so the key opens in a new tab and the
+                             player's typing stays here. -->
+                        <RouterLink v-if="coverNeedsKey && savedEditUuid" :to="artworkKeyRoute({ return: 'media', game: savedEditUuid, role: 'poster' })" class="mt-1 inline-block text-ice hover:underline" data-cover-key-link>{{ $t('apps.find_cover_key_link') }}</RouterLink>
+                        <a v-else-if="coverNeedsKey" href="#/config#steamgriddb_api_key" target="_blank" rel="noopener" class="mt-1 inline-block text-ice hover:underline" data-cover-key-link>{{ $t('apps.find_cover_key_link') }}</a>
                       </div>
                       <p v-if="!coverGame && !coverSearching && !coverError && coverSearchedQuery && !coverCandidates.length" class="text-sm text-support" data-cover-state="empty">
                         {{ $t('apps.find_cover_empty', { query: coverSearchedQuery }) }}
@@ -969,61 +1096,23 @@
               @changed="onArtworkChanged"
             />
 
-            <div class="app-editor-field">
-              <div class="settings-field-head">
-                <label for="gameCategory" class="settings-field-label">Game Category</label>
-              </div>
-              <select id="gameCategory" class="app-editor-input" v-model="editForm['game-category']">
-                <option value="">Not classified</option>
-                <option value="fast_action">Fast Action (FPS, Racing, Fighting)</option>
-                <option value="cinematic">Cinematic (RPG, Adventure, Strategy)</option>
-                <option value="desktop">Desktop (Productivity, Browsing)</option>
-                <option value="vr">VR (Virtual Reality)</option>
-              </select>
-            </div>
-
-            <div v-if="platform !== 'macos'" class="app-editor-field">
-              <div class="settings-field-head">
-                <label for="gamepad" class="settings-field-label">{{ $t('config.gamepad') }}</label>
-              </div>
-              <select id="gamepad" class="app-editor-input" v-model="editForm.gamepad">
-                <option value="">{{ $t('_common.default_global') }}</option>
-                <option value="disabled">{{ $t('_common.disabled') }}</option>
-                <option value="auto">{{ $t('_common.auto') }}</option>
-                <template v-if="platform === 'linux'">
-                  <option value="ds5">{{ $t("config.gamepad_ds5") }}</option>
-                  <option value="switch">{{ $t("config.gamepad_switch") }}</option>
-                  <option value="xone">{{ $t("config.gamepad_xone") }}</option>
-                </template>
-                <template v-if="platform === 'windows'">
-                  <option value="ds4">{{ $t('config.gamepad_ds4') }}</option>
-                  <option value="x360">{{ $t('config.gamepad_x360') }}</option>
-                </template>
-              </select>
-            </div>
-          </div>
-
-          <div class="app-editor-toggle-row">
-            <div class="section-title-row">
-              <div class="text-sm font-medium text-silver">MangoHud Overlay</div>
-            </div>
-            <label class="relative inline-flex items-center cursor-pointer">
-              <input type="checkbox" v-model="editMangoHud" class="sr-only peer" />
-              <div class="w-9 h-5 bg-storm/40 peer-focus:outline-none rounded-full peer peer-checked:bg-accent transition-colors after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full"></div>
-            </label>
+            <CatalogArtwork v-if="editForm.uuid" :app="editForm" @metadata="editForm.catalog_metadata = $event" :lookup-off="artworkLookupOff.has(editForm.uuid)" />
           </div>
         </section>
-
         <section class="section-card app-editor-card app-editor-section">
           <div class="app-editor-section-head">
             <div>
-              <div class="section-kicker">Launch</div>
-              <h2 class="section-title">Command path</h2>
+              <h2 class="section-title">Launch</h2>
             </div>
             <span v-if="launchAsPinned(editForm)" class="data-pill" :class="{ 'text-warning-bright border-warning/25 bg-warning/10': !editedLaunchAs?.available }">{{ launchAsPill(editForm) }}</span>
             <span v-else class="data-pill">{{ editHasLaunchCommand ? 'Command set' : 'Needs command' }}</span>
           </div>
 
+          <div v-if="editForm['rom-folder']" class="mt-3 mb-3 text-sm text-storm">
+            <strong>Emulator Requirements</strong>
+            <p>{{ editedRomFolder ? romSourceStatus(editedRomFolder) : 'Open the ROM folder in Import Games to check this emulator.' }}</p>
+            <p v-for="check in editedRomFolder?.prerequisites || []" :key="check.id">{{ check.message }} {{ check.action }}</p>
+          </div>
           <div class="app-editor-grid">
             <div class="app-editor-field app-editor-field-wide">
               <div class="settings-field-head">
@@ -1039,7 +1128,7 @@
                   aria-controls="appStreamingTweaks"
                   :aria-expanded="showTweaks"
                   @click="showTweaks = true"
-                >Environment &amp; streaming tweaks</button> instead.
+                >Environment &amp; Streaming Tweaks</button> instead.
               </p>
             </div>
 
@@ -1086,6 +1175,30 @@
             </div>
           </fieldset>
 
+          <div class="app-editor-grid">
+            <div v-if="platform !== 'macos'" class="app-editor-field">
+              <div class="settings-field-head">
+                <label for="gamepad" class="settings-field-label">{{ $t('config.gamepad') }}</label>
+              </div>
+              <select id="gamepad" class="app-editor-input" v-model="editForm.gamepad">
+                <option value="">{{ $t('_common.default_global') }}</option>
+                <option value="disabled">{{ $t('_common.disabled') }}</option>
+                <option value="auto">{{ $t('_common.auto') }}</option>
+                <template v-if="platform === 'linux'">
+                  <option value="ds5">{{ $t("config.gamepad_ds5") }}</option>
+                  <option value="switch">{{ $t("config.gamepad_switch") }}</option>
+                  <option value="xone">{{ $t("config.gamepad_xone") }}</option>
+                </template>
+                <template v-if="platform === 'windows'">
+                  <option value="ds4">{{ $t('config.gamepad_ds4') }}</option>
+                  <option value="x360">{{ $t('config.gamepad_x360') }}</option>
+                </template>
+              </select>
+            </div>
+          </div>
+
+          <MangoHudGames v-if="platform === 'linux' && editForm.uuid" :key="editForm.uuid" :uuid="editForm.uuid" />
+          <GameSaveBackups v-if="platform === 'linux' && editForm.uuid" :key="'save-backups-' + editForm.uuid" :uuid="editForm.uuid" :name="editForm.name" />
           <details class="app-editor-inline-disclosure" :open="editForm.detached.length > 0">
             <summary class="focus-ring">
               <span>{{ $t('apps.detached_cmds') }}</span>
@@ -1097,10 +1210,10 @@
               </div>
               <div v-for="(c,i) in editForm.detached" :key="i" class="app-editor-command-row">
                 <input type="text" v-model="editForm.detached[i]" class="app-editor-input app-editor-input-mono">
-                <button class="icon-action-button icon-action-button-danger" type="button" @click="editForm.detached.splice(i,1)" :aria-label="`Remove detached command ${i + 1}`">
+                <button class="icon-action-button icon-action-button-danger" type="button" @click="editForm.detached.splice(i,1)" :aria-label="`Remove Detached Command ${i + 1}`">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                 </button>
-                <button class="icon-action-button" type="button" @click="editForm.detached.splice(i, 0, '')" :aria-label="`Insert detached command before ${i + 1}`">
+                <button class="icon-action-button" type="button" @click="editForm.detached.splice(i, 0, '')" :aria-label="`Insert Detached Command before ${i + 1}`">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                 </button>
               </div>
@@ -1112,18 +1225,18 @@
 
           <details id="appStreamingTweaks" class="app-editor-inline-disclosure" :open="showTweaks">
             <summary class="focus-ring" @click.prevent="showTweaks = !showTweaks">
-              <span>Environment &amp; streaming tweaks</span>
-              <span class="control-chip">{{ editEnvVars.length + (editMangoHud ? 1 : 0) }}</span>
+              <span>Environment &amp; Streaming Tweaks</span>
+              <span class="control-chip">{{ editEnvVars.length }}</span>
             </summary>
             <div v-if="showTweaks" class="app-editor-disclosure-body">
               <div class="settings-field-head">
-                <span class="settings-field-label">Environment variables</span>
+                <span class="settings-field-label">Environment Variables</span>
               </div>
               <div v-for="(envVar, i) in editEnvVars" :key="i" class="app-editor-env-row">
                 <input type="text" v-model="envVar.key" placeholder="KEY" class="app-editor-input app-editor-input-mono" />
                 <span class="text-storm">=</span>
                 <input type="text" v-model="envVar.value" placeholder="value" class="app-editor-input app-editor-input-mono" />
-                <button type="button" class="icon-action-button icon-action-button-danger" @click="editEnvVars.splice(i, 1)" :aria-label="`Remove environment variable ${i + 1}`">
+                <button type="button" class="icon-action-button icon-action-button-danger" @click="editEnvVars.splice(i, 1)" :aria-label="`Remove Environment Variable ${i + 1}`">
                   <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
               </div>
@@ -1138,7 +1251,7 @@
           <div class="app-editor-section-head">
             <div>
               <div class="section-kicker">Automation</div>
-              <h2 class="section-title">Prep and state commands</h2>
+              <h2 class="section-title">Prep and State Commands</h2>
             </div>
             <span class="data-pill">{{ editForm['prep-cmd'].length + editForm['state-cmd'].length }} commands</span>
           </div>
@@ -1153,7 +1266,7 @@
 
           <div class="app-editor-automation-stack">
             <details
-              v-for="type in ['prep', 'state']"
+              v-for="(commandKind, type) in editorCommandKinds"
               :key="type"
               class="app-editor-inline-disclosure"
               :open="editForm[type + '-cmd'].length > 0"
@@ -1210,10 +1323,10 @@
                           </td>
                           <td>
                             <div class="flex gap-1 justify-end">
-                              <button class="icon-action-button icon-action-button-danger" type="button" @click="editForm[type + '-cmd'].splice(i,1)" :aria-label="`Remove ${type} command ${i + 1}`">
+                              <button class="icon-action-button icon-action-button-danger" type="button" @click="editForm[type + '-cmd'].splice(i,1)" :aria-label="`Remove ${commandKind} Command ${i + 1}`">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                               </button>
-                              <button class="icon-action-button" type="button" @click="addCmd(editForm[type + '-cmd'], i)" :aria-label="`Insert ${type} command before ${i + 1}`">
+                              <button class="icon-action-button" type="button" @click="addCmd(editForm[type + '-cmd'], i)" :aria-label="`Insert ${commandKind} Command before ${i + 1}`">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                               </button>
                             </div>
@@ -1235,7 +1348,7 @@
           <summary class="focus-ring">
             <div>
               <div class="section-kicker">Advanced</div>
-              <h2 class="section-title">Runtime behavior</h2>
+              <h2 class="section-title">Runtime Behavior</h2>
             </div>
             <span class="data-pill">{{ editForm['exit-timeout'] || 5 }}s timeout</span>
           </summary>
@@ -1245,11 +1358,11 @@
               <Checkbox class="app-editor-toggle-card" id="waitAll" label="apps.wait_all" desc="apps.wait_all_desc" v-model="editForm['wait-all']" default="true"></Checkbox>
               <Checkbox class="app-editor-toggle-card" id="terminateOnPause" label="apps.terminate_on_pause" desc="apps.terminate_on_pause_desc" v-model="editForm['terminate-on-pause']" default="false"></Checkbox>
               <div v-if="platform === 'linux'" class="app-editor-field">
-                <label for="desktopSteamLifetime" class="settings-field-label">Steam after End Session</label>
+                <label for="desktopSteamLifetime" class="settings-field-label">Steam After End Session</label>
                 <select id="desktopSteamLifetime" class="app-editor-input" v-model="editForm['desktop-steam-lifetime']">
-                  <option value="inherit">Use host default</option>
-                  <option value="keep">Keep desktop Steam running</option>
-                  <option value="close">Close Steam started for this stream</option>
+                  <option value="inherit">Use Host Default</option>
+                  <option value="keep">Keep Desktop Steam Running</option>
+                  <option value="close">Close Steam Started for This Stream</option>
                 </select>
                 <p class="text-xs text-storm">Host Virtual Display and Mirror Host Desktop only. Private streams still clean up; custom undo scripts still run.</p>
               </div>
@@ -1283,7 +1396,7 @@
           <div class="app-editor-disclosure-body">
             <div class="app-editor-compat-note">
               <svg class="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-              <span>Environment compatibility</span>
+              <span>Environment Compatibility</span>
             </div>
             <div class="app-editor-table-wrap">
               <table class="env-table text-sm">
@@ -1328,16 +1441,28 @@
 
           </div>
         </details>
+
+        <!-- Removing a saved game is the editor's last section, away from Save, behind its own confirmation. -->
+        <section v-if="editingSaved" class="section-card app-editor-card app-editor-remove" data-editor-remove aria-labelledby="editor-remove-heading">
+          <h2 id="editor-remove-heading" class="section-title">Remove from Library</h2>
+          <p class="text-sm text-support">{{ removeCopy.summary }}</p>
+          <button ref="removeButton" type="button" class="focus-ring app-editor-delete" :disabled="actionDisabled" data-editor-delete @click="removeOpen = true">
+            {{ removeCopy.action }}
+          </button>
+        </section>
+        <ConfirmActionDialog v-model="removeOpen" :title="removeCopy.title" :message="removeCopy.message" :confirm-label="removeCopy.action"
+          eyebrow="Remove from Library" impact-label="Polaris Only" pending-label="Removing…" :pending="removing" :error="removeError"
+          @confirm="confirmRemove" @cancel="removeError = ''" />
       </div>
 
       <aside class="app-editor-rail">
         <section class="section-card app-editor-summary-card">
           <div class="section-kicker">Launcher Profile</div>
-          <h2 class="section-title">{{ editForm.name || 'Untitled app' }}</h2>
+          <h2 class="section-title">{{ editForm.name || 'Untitled App' }}</h2>
           <div class="app-editor-summary-list">
             <div class="library-health-chip">
               <span>Platform</span>
-              <strong>{{ platform || 'Unknown' }}</strong>
+              <strong>{{ platformLabel(platform) }}</strong>
             </div>
             <div class="library-health-chip">
               <span>Category</span>
@@ -1349,7 +1474,7 @@
             </div>
             <div class="library-health-chip">
               <span>Tweaks</span>
-              <strong>{{ editEnvVars.length + (editMangoHud ? 1 : 0) }}</strong>
+              <strong>{{ editEnvVars.length }}</strong>
             </div>
           </div>
           <div class="app-editor-action-stack">
@@ -1370,22 +1495,59 @@
       </aside>
     </section>
   </div>
+  <LibraryGamePage v-if="gameApp && !mediaApp && !historyApp && !bulkOpen" :key="'game-' + gameApp.uuid" :app="gameApp"
+    :poster="libraryPoster(gameApp)" :source="gameSourceOf(gameApp)" :running="currentApp === gameApp.uuid"
+    :current-app-available="currentAppAvailable" :action-disabled="actionDisabled" :pending-stop="pendingStopAppUuid === gameApp.uuid"
+    :launch-href="launchHref(gameApp)" :pinned="isPinned(gameApp)" :can-pin="Boolean(hostUUID) && !isFavoriteApp(gameApp)"
+    :missing-art="Boolean(missingArtSet?.has(gameApp.uuid))" :position="appOrderIndex(gameApp) + 1" :total="appCount" :platform="platform"
+    :launch-as="launchAsPinned(gameApp) ? launchAsPill(gameApp) : ''" :art-revision="artRevision(gameApp)" @artwork-revision="rememberMediaRevision"
+    :back-label="gameFromMission ? 'Back to Mission Control' : undefined"
+    @back="closeGame" @launch="launchApp($event, gameApp)" @stop="requestCloseApp(gameApp)" @artwork="openMedia(gameApp)"
+    @edit="editFromGame" @history="historyApp = gameApp" @pin="togglePin(gameApp, $event)" />
+  <div v-if="bulkOpen && !mediaApp && !historyApp" class="page-shell operator-console library-view library-bulk-page" data-library-bulk-host>
+    <LibraryBulkArtwork :games="bulkGames" :last-import="lastImportIds" :visible-ids="bulkVisibleIds" :selected-ids="selectedIdsList"
+      :preferred-source="bulkSource" :initial-scope="bulkScope" @close="closeBulk" @applied="bulkApplied" @scope-change="bulkScope = $event" />
+  </div>
 </template>
 
 <script setup>
-import { computed, ref, inject, onMounted, watch, nextTick, defineAsyncComponent } from 'vue'
+import { computed, ref, inject, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
+import { routerKey } from 'vue-router'
 import Checkbox from '../Checkbox.vue'
 import Button from '../components/Button.vue'
 import PosterImage from '../components/PosterImage.vue'
+import { notifyArtworkChanged, useLibraryArtwork } from '../composables/useLibraryArtwork.js'
 import AppArtworkControls from '../components/AppArtworkControls.vue'
+import MangoHudGames from '../components/MangoHudGames.vue'
+import GameSaveBackups from '../components/GameSaveBackups.vue'
+import LibrarySourceReview from '../components/LibrarySourceReview.vue'
+import LibrarySources from '../components/LibrarySources.vue'
+import LibraryViewTabs from '../components/LibraryViewTabs.vue'
+import { readGamesPlace, saveGamesPlace } from '../library-games-place.js'
+import { focusSelector } from '../route-motion.js'
+import LibraryEmulatorRuntimes from '../components/LibraryEmulatorRuntimes.vue'
+import CatalogArtwork from '../components/CatalogArtwork.vue'
+import GamePlayHistory from '../components/GamePlayHistory.vue'
+import GameArtworkManager from '../components/GameArtworkManager.vue'
+// The collection-wide artwork and details review (the artwork lane's component).
+import LibraryBulkArtwork from '../components/LibraryBulkArtwork.vue'
+import LibraryGamePage from '../components/LibraryGamePage.vue'
+import ConfirmActionDialog from '../components/ConfirmActionDialog.vue'
+import { catalogRequest } from '../library-catalog.js'
 import { artworkLookupOffSet } from '../app-artwork.js'
 import { artLaunchHref, embeddedClient } from '../client-embed.js'
 import { useToast } from '../composables/useToast'
 import { useGameScanner } from '../composables/useGameScanner'
-import { filterLibraryApps } from '../library-filters'
-import { hasLaunchCommand, isLaunchReadyApp, launchPriorityDetails, quickLaunchApps as buildQuickLaunchApps } from '../library-launch-priority'
-import { epicPlatformChip, epicProviderLabel, filterImportGames, summarizeImportGames } from '../library-imports'
+import { hasLaunchCommand, isFavoriteApp, isPublishedDesktop, isLaunchReadyApp, launchPriorityDetails } from '../library-launch-priority'
+import {
+  LAUNCHER_SHORTCUTS, SORTS, WINDOW_START, WINDOW_STEP, clearScope, collectionView, gameSource, groupRows, importReceipt, jumpBackIn,
+  readLayout, readScope, sourceFacets, sourceText, windowFor, writeLayout, writeScope
+} from '../library-collection'
+import { artworkKeyRoute } from '../artwork-key-route.js'
+import { pinStorageKey, readPins, setPinned } from '../library-pins.js'
+import { epicPlatformChip, epicProviderLabel, filterImportGames, platformLabel, summarizeImportGames } from '../library-imports'
 import { sourceLabel } from '../library-source-names'
+import { pluginDisplayName } from '../plugin-presentation.js'
 import { romInstallsPending, useRomSources } from '../composables/useRomSources'
 import { useCoverSweep } from '../composables/useCoverSweep'
 import { readConfigOrNull } from '../config-cache.js'
@@ -1401,8 +1563,205 @@ const {
   scanning: gameScanning, importing: gameImporting, switching: gameSwitching,
   steamGames, lutrisGames, heroicGames, emulatorGames, epicGames, epicWarnings, librarySources,
   error: gameScanError, importedGames,
-  scan: scanGames, importSelected, switchEpicProvider, toggleAll: gameToggleAll
+  scan: scanLibraryGames, importSelected, switchEpicProvider, toggleAll: gameToggleAll
 } = useGameScanner()
+function metadataText(value) { return Array.isArray(value) ? value.join(', ') : typeof value === 'string' ? value : '' }
+function metadataList(value) { return [...new Set(value.split(',').map(item => item.trim()).filter(Boolean))] }
+function suggestedField(key) { return metadataText(editForm.value?.catalog_metadata?.[key]?.value) }
+const historyApp = ref(null)
+async function closeHistory() {
+  const uuid = historyApp.value.uuid
+  historyApp.value = null
+  await nextTick()
+  const target = gameUuid.value ? document.querySelector('[data-game-page-history]')
+    : document.querySelector('[data-library-more="' + CSS.escape(uuid) + '"] > summary')
+  target?.focus()
+}
+const mediaApp = ref(null)
+const mediaVersions = ref({})
+const libraryArtwork = useLibraryArtwork()
+// The artwork role to show first when the player returns from saving a SteamGridDB key.
+const mediaInitialRole = ref('')
+function openMedia(app) {
+  if (!app.uuid || draggingApp.value !== -1) return
+  mediaApp.value = app
+}
+const CARD_CONTROLS = 'a,button,input,select,label,details,summary,[role="button"]'
+// A game's page: what it is, Launch, and everything else the player can do with it. It has its own address,
+// /apps?game=<uuid>, so it can be bookmarked and browser Back, Forward and reload work. The collection stays
+// mounted underneath, so Back returns to the same card with the filters, selection and scroll position.
+const router = inject(routerKey, null)
+const gameUuid = ref('')
+const gameApp = computed(() => gameUuid.value ? publishedApps.value.find(app => app.uuid === gameUuid.value) || null : null)
+let gameScroll = 0
+let gamePushed = false
+let returnToGame = ''
+// A game page Mission Control's shelf opened (its history entry came from "/"): Back returns there,
+// to the same poster, instead of to the collection.
+const gameFromMission = ref(false)
+const cameFromMission = () => window.history.state?.back === '/'
+function openGame(app, { push = true } = {}) {
+  if (!app?.uuid || draggingApp.value !== -1) return
+  for (const menu of document.querySelectorAll('details[data-library-more][open]')) menu.open = false
+  if (!gameUuid.value) gameScroll = document.querySelector('main')?.scrollTop || 0
+  bulkOpen.value = false
+  gameFromMission.value = !push && cameFromMission()
+  gameUuid.value = app.uuid
+  scrollEditorToTop()
+  if (push && router && props.gameTarget !== app.uuid) {
+    gamePushed = true
+    router.push({ path: '/apps', query: { game: app.uuid } })
+  }
+}
+function openCardGame(event, app, shelf = false) {
+  if (event.defaultPrevented || event.target.closest(CARD_CONTROLS)) return
+  openGameFromCard(app, shelf)
+}
+// Where the open game came from: its Jump Back In cover or its collection card. Back returns there.
+let gameOpener = null
+// One short move of the cover between its card and the game page, where the browser has view
+// transitions and the player allows motion. Under reduced motion, or without support, the change is
+// immediate. Only one element carries the shared name at a time: the card's cover on the way in is
+// named just for the snapshot, and on the way back only after the collection is shown again.
+function coverTransition(uuid, update, direction, shelf = false) {
+  const motion = typeof window.matchMedia === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!motion || typeof document.startViewTransition !== 'function') return update()
+  const cardCover = () => document.querySelector(shelf
+    ? '[data-quick-launch-app="' + selectorValue(uuid) + '"] .library-shelf-cover'
+    : '[data-library-uuid="' + selectorValue(uuid) + '"] .library-item-poster')
+  let named = direction === 'open' ? cardCover() : null
+  if (named) named.style.viewTransitionName = 'library-game-cover'
+  const transition = document.startViewTransition(async () => {
+    if (named) { named.style.viewTransitionName = ''; named = null }
+    await update()
+    await nextTick()
+    if (direction === 'close') {
+      named = cardCover()
+      if (named) named.style.viewTransitionName = 'library-game-cover'
+    }
+  })
+  transition.finished.finally(() => { if (named) named.style.viewTransitionName = '' })
+  return transition.updateCallbackDone.catch(() => {})
+}
+function openGameFromCard(app, shelf = false) {
+  if (!app?.uuid) return
+  gameOpener = { uuid: app.uuid, shelf }
+  return coverTransition(app.uuid, () => openGame(app), 'open', shelf)
+}
+// An attribute value for a selector; UUIDs need no escaping, but nothing else should break the query.
+const selectorValue = value => (globalThis.CSS?.escape ? globalThis.CSS.escape(value) : String(value).replace(/["\\]/g, '\\$&'))
+// Back on the collection: the same card, shown even if a filter or the rendered window had hidden it.
+async function revealCard(uuid, restoreScroll) {
+  // Opened from Jump Back In: back to that cover's title, leaving the collection's filters alone.
+  const fromShelf = Boolean(uuid) && gameOpener?.uuid === uuid && gameOpener.shelf
+  gameOpener = null
+  const shelfOpen = () => fromShelf ? document.querySelector('[data-quick-open="' + selectorValue(uuid) + '"]') : null
+  if (!shelfOpen()) {
+    if (uuid && !visibleApps.value.some(app => app.uuid === uuid) && publishedApps.value.some(app => app.uuid === uuid)) clearLibraryFilters()
+    const position = visibleApps.value.findIndex(app => app.uuid === uuid)
+    if (position >= renderedCount.value) libraryWindow.value = position + 1
+  }
+  await nextTick()
+  if (restoreScroll) document.querySelector('main')?.scrollTo?.({ top: gameScroll, left: 0 })
+  const card = shelfOpen() || document.querySelector('[data-library-open="' + selectorValue(uuid) + '"]')
+    || document.querySelector('[data-quick-launch-app="' + selectorValue(uuid) + '"] a, [data-quick-launch-app="' + selectorValue(uuid) + '"] button')
+  card?.focus({ preventScroll: restoreScroll })
+  if (!restoreScroll) card?.scrollIntoView?.({ block: 'center' })
+}
+async function closeGame() {
+  if (gameFromMission.value && router && cameFromMission()) {
+    router.back()
+    return
+  }
+  const uuid = gameUuid.value
+  const pushed = gamePushed
+  const shelf = gameOpener?.uuid === uuid && gameOpener.shelf
+  return coverTransition(uuid, async () => {
+    gameUuid.value = ''
+    gamePushed = false
+    if (router && props.gameTarget) {
+      // Opened from a card: step back in history. Opened from a link: leave the game's address behind.
+      if (pushed && window.history.state?.back) router.back()
+      else router.replace({ path: '/apps' })
+    }
+    await revealCard(uuid, pushed)
+  }, 'close', shelf)
+}
+// The address decides which game page shows: Back and Forward, a reload or a shared link.
+function syncGameRoute() {
+  const target = props.gameTarget
+  if (!target) {
+    if (gameUuid.value && router && !returnToGame) {
+      const uuid = gameUuid.value
+      const pushed = gamePushed
+      gameUuid.value = ''
+      gamePushed = false
+      revealCard(uuid, pushed)
+    }
+    return
+  }
+  // A plain ?media= link for another game keeps its own behavior, and an open editor stays open.
+  if ((props.mediaTarget && props.mediaTarget !== target) || showEditForm.value || returnToGame) return
+  if (gameUuid.value === target) return
+  const app = publishedApps.value.find(entry => entry.uuid === target)
+  if (app) openGame(app, { push: false })
+}
+// Edit from the game page returns to it after Save or Cancel, if the game is still saved.
+function editFromGame() {
+  const app = gameApp.value
+  if (!app) return
+  returnToGame = app.uuid
+  gameUuid.value = ''
+  editApp(app)
+}
+// While selecting, a click anywhere else on a game's card selects it, the way its checkbox does.
+function toggleCardSelection(event, app) {
+  if (event.defaultPrevented || event.target.closest(CARD_CONTROLS)) return
+  toggleSelected(app.uuid, !selectedSet.value.has(app.uuid))
+}
+async function closeMedia() {
+  const id = mediaApp.value.uuid
+  mediaApp.value = null
+  mediaInitialRole.value = ''
+  await nextTick()
+  // Restore focus to the game page or the collection card that opened the editor.
+  if (gameUuid.value) {
+    if (router && props.gameTarget && props.mediaTarget) router.replace({ path: '/apps', query: { game: props.gameTarget } })
+    document.querySelector('[data-game-page-artwork]')?.focus()
+    return
+  }
+  document.querySelector('[data-library-open="' + selectorValue(id) + '"]')?.focus()
+}
+function mediaSaved({ uuid, role, field, revision }) {
+  if (role) rememberMediaRevision(uuid, revision)
+  if (role) notifyArtworkChanged()
+  if (field || role) loadApps()
+}
+function rememberMediaRevision(uuid, revision) {
+  if (uuid && revision && revision !== mediaVersions.value[uuid]) {
+    mediaVersions.value = { ...mediaVersions.value, [uuid]: revision }
+  }
+}
+function artRevision(app) {
+  return [libraryArtwork.revision(app.uuid), mediaVersions.value[app.uuid]].filter(Boolean).join('-')
+}
+const batchReview = ref(false)
+const scanGames = scanLibraryGames
+async function openBatchReview() {
+  batchReview.value = true
+  await scanGames()
+}
+function libraryPoster(app) {
+  return libraryArtwork.poster(app, artRevision(app))
+}
+const props = defineProps({ emulatorManagement: Boolean, setupIntent: String, libraryImport: String, setupSource: String, setupTarget: String, artworkSource: String, mediaTarget: String, mediaRole: String, libraryGroup: String, gameTarget: String, libraryView: String, findSource: String })
+// Library's Add a Source opens the Marketplace on game sources; its Review Games link returns here.
+const addSourceRoute = { path: '/plugins', query: { filter: 'source', from: 'library' } }
+// Both review routes show only the named source, and only while it is connected with access.
+const reviewingSource = computed(() => props.setupIntent === 'review' || props.libraryImport === 'review')
+const sourceReview = ref(null)
+const setupAppsRead = ref(false), setupDesktopAllowed = ref(true)
+const selectedSetupDesktop = computed(() => props.setupIntent === 'desktop' && setupDesktopAllowed.value ? apps.value.find(app => app.uuid === props.setupTarget && isPublishedDesktop(app)) : null)
 const showImport = ref(false)
 const showImportReview = ref(false)
 const importWithCovers = ref(false)
@@ -1480,8 +1839,9 @@ async function removeRomSource(source) {
   await scanGames()
 }
 
-watch(showImport, (open) => {
-  if (open) loadRomSources()
+watch(showImport, open => {
+  if (open && !reviewingSource.value) loadRomSources()
+  else batchReview.value = false
 })
 // An install that was running when the player left the page is read again at once, so its
 // finish is reported now rather than the next time Import Games opens.
@@ -1493,6 +1853,13 @@ async function doImport() {
     showToast(`Imported ${count} game${count > 1 ? 's' : ''}`, 'success')
     showImportReview.value = true
     await loadApps()
+    // The staged import creates every game it returns; its receipt names each one by UUID.
+    rememberImport(importedGames.value.map(game => ({ uuid: game.uuid, isNew: true })))
+    if (lastImportIds.value.length) {
+      await nextTick()
+      lastImportPanel.value?.focus({ preventScroll: true })
+      lastImportPanel.value?.scrollIntoView?.({ block: 'nearest' })
+    }
     if (addCovers && importedGames.value.length) {
       const uuids = importedGames.value.map((game) => game.uuid).filter(Boolean)
       showSweepReview.value = true
@@ -1535,7 +1902,6 @@ const newAppTemplate = {
 const coverFinderWrapper = ref(null)
 const showTweaks = ref(false)
 const editEnvVars = ref([])
-const editMangoHud = ref(false)
 
 // Reactive state
 const apps = ref([])
@@ -1545,6 +1911,7 @@ const showEditForm = ref(false)
 const actionDisabled = ref(false)
 const pendingStopAppUuid = ref("")
 const editForm = ref(null)
+const editedRomFolder = computed(() => romSourceCards.value.find(source => source.id === editForm.value?.['rom-folder']))
 // Find Cover asks the host, which runs Nova's SteamGridDB search and serves the
 // previews itself: the console's CSP loads no images from anywhere else.
 const coverSearching = ref(false)
@@ -1598,27 +1965,328 @@ const hostUUID = ref("")
 const listReordered = ref(false)
 const reorderStatus = ref('')
 const librarySearch = ref("")
-const libraryFilter = ref("all")
+// The collection view. None of these changes the order paired devices see or any saved game.
+const librarySource = ref('all')
+const libraryState = ref('all')
+const librarySort = ref('client')
+const libraryLayout = ref(readLayout())
+const libraryWindow = ref(WINDOW_START)
+const selecting = ref(false)
+const selectedSet = ref(new Set())
+// The games the last finished import saved, from the host's receipts. isNew is known only where the
+// receipt says so: confirm-import and the staged import create games; link and platform saves do not.
+const lastImportIds = ref([])
+const lastImportNewIds = ref([])
+// Saved games without a current poster, when the host reports them; null means unknown.
+const missingArtSet = libraryArtwork.missingPosters
+const arranging = ref(false)
+let arrangeSnapshot = null
+const arrangeHeading = ref(null)
+const sourceFilter = ref(null)
+const lastImportPanel = ref(null)
+// Phones get the filters behind one disclosure so the first games show on the first screen.
+const phoneQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 40rem)') : null
+const isPhone = ref(Boolean(phoneQuery?.matches))
+const filtersPanel = ref(null)
+const filterDisclosure = ref(null)
+const filtersOpen = computed({
+  get: () => filterDisclosure.value ?? !isPhone.value,
+  set: open => { filterDisclosure.value = open },
+})
+function onPhoneChange(event) {
+  if (event.matches && filtersPanel.value?.contains(document.activeElement)) filtersOpen.value = true
+  isPhone.value = event.matches
+}
+onMounted(() => phoneQuery?.addEventListener?.('change', onPhoneChange))
+onBeforeUnmount(() => phoneQuery?.removeEventListener?.('change', onPhoneChange))
+const viewOpen = ref(false)
+// Add games: open for a Library with no games yet, folded behind its button once there are some.
+const addOpen = ref(false)
+const addToggle = ref(null)
+const sourcesHeading = ref(null)
+const emulatorManagementRoute = computed(() => ({ path: '/apps', query: { ...router?.currentRoute?.value?.query, view: 'emulators' } }))
+let reviewAfterSources = false
+function leaveSources(review = false) {
+  if (!router) return
+  reviewAfterSources = review
+  const query = { ...router.currentRoute.value.query }
+  delete query.view
+  const destination = { path: '/apps', query }
+  if (window.history.state?.back === router.resolve(destination).fullPath) router.back()
+  else router.replace(destination)
+}
+watch(() => props.emulatorManagement, async (open, wasOpen) => {
+  if (open) {
+    await nextTick()
+    sourcesHeading.value?.focus()
+  } else if (wasOpen) {
+    if (reviewAfterSources) {
+      reviewAfterSources = false
+      await openSourceReview()
+    } else if (!props.setupIntent && !props.libraryImport && !props.gameTarget && !props.mediaTarget) {
+      addOpen.value = true
+      await nextTick()
+      document.querySelector('[data-library-open-sources]')?.focus()
+    }
+  }
+}, { immediate: true })
+let addOpenedForEmpty = false
+// The connected game sources, read when Add games opens, so Review Games can say where its games come from.
+const reviewSources = ref(null)
+watch(addOpen, async open => {
+  if (!open || reviewSources.value) return
+  try {
+    const sources = await catalogRequest({ action: 'library-sources' })
+    reviewSources.value = (Array.isArray(sources?.connected) ? sources.connected : []).map(source => pluginDisplayName(source)).filter(Boolean)
+  } catch { reviewSources.value = [] }
+})
+const reviewChoiceText = computed(() => {
+  const names = reviewSources.value || []
+  if (!names.length) return 'From sources you have connected.'
+  return `From ${names.length < 3 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`}.`
+})
+// On Sources, Add games returns to Games with its choices open.
+async function toggleAdd() {
+  if (libraryTab.value === 'sources') {
+    await showGames()
+    addOpen.value = true
+    return
+  }
+  addOpen.value = !addOpen.value
+}
+// Review Games opens the connected sources' review here, where its own Review Games reads a source on request.
+async function openSourceReview() {
+  addOpen.value = false
+  showImport.value = true
+  await nextTick()
+  const heading = document.getElementById('import-source-heading')
+  heading?.setAttribute('tabindex', '-1')
+  heading?.scrollIntoView?.({ block: 'start' })
+  heading?.focus({ preventScroll: true })
+}
+async function closeSourceReview() {
+  showImport.value = false
+  await nextTick()
+  ;(addToggle.value?.$el || document.querySelector('[data-library-add]'))?.focus()
+}
+const bulkOpen = ref(false)
+const bulkScope = ref('all')
+const bulkSource = ref('')
+const bulkVisibleIds = ref([])
+let bulkOpener = null
+
+// Jump Back In pins: this browser's, for this host, by game UUID (library-pins.js). Pinning never saves
+// the entry or the published order.
+const pinnedUuids = ref([])
+const pinnedSet = computed(() => new Set(pinnedUuids.value))
+const pinStatus = ref('')
+watch(hostUUID, host => { pinnedUuids.value = readPins(host) }, { immediate: true })
+function onPinStorage(event) {
+  if (hostUUID.value && event.key === pinStorageKey(hostUUID.value)) pinnedUuids.value = readPins(hostUUID.value)
+}
+onMounted(() => window.addEventListener('storage', onPinStorage))
+onBeforeUnmount(() => window.removeEventListener('storage', onPinStorage))
+function isPinned(app) { return pinnedSet.value.has(app.uuid) }
+function togglePin(app, event) {
+  if (!hostUUID.value || !app.uuid) return
+  const pin = !isPinned(app)
+  pinnedUuids.value = setPinned(hostUUID.value, app.uuid, pin)
+  pinStatus.value = pin ? `Pinned ${app.name} to Jump Back In.` : `Unpinned ${app.name} from Jump Back In.`
+  closeLibraryMore(event, true)
+}
+
+// View in Library from the import review: the game the host saved, found by the UUID it returned, so a
+// manual game with the same name is never chosen. Filters that would hide it are cleared first.
+const libraryFocusUuid = ref('')
+async function viewInLibrary(uuid) {
+  if (typeof uuid !== 'string' || !uuid) return
+  await loadApps()
+  if (!apps.value.some(app => app.uuid === uuid)) {
+    showToast('That game is not in the published list. It may be hidden; check Library Visibility.', 'info', 6000)
+    return
+  }
+  if (!visibleApps.value.some(app => app.uuid === uuid)) clearLibraryFilters()
+  // The game may sit past the rendered window; grow it to include the game rather than guess a page.
+  const position = visibleApps.value.findIndex(app => app.uuid === uuid)
+  if (position >= renderedCount.value) libraryWindow.value = position + 1
+  libraryFocusUuid.value = uuid
+  await nextTick()
+  const row = Array.from(document.querySelectorAll('[data-library-uuid]')).find(el => el.dataset.libraryUuid === uuid)
+  row?.scrollIntoView?.({ block: 'center' })
+  row?.focus({ preventScroll: true })
+}
+
+// Games and Sources (#758). Sources has its own address, /apps?view=sources, and mounts only while shown, so each
+// visit reads the catalog again. Games stays mounted behind it, and its place is also written into its own
+// history entry before Sources opens, so Back restores it after a trip through the Marketplace as well.
+const libraryTab = computed(() => props.libraryView === 'sources' ? 'sources' : 'games')
+const sourcesView = ref(null)
+const libraryMain = () => document.getElementById('polaris-main') || document.querySelector('main')
+let gamesFocus = null, gamesPlaceMemory = null, gamesPlaceRead = false
+function noteGamesFocus(event) { gamesFocus = event.target }
+// A keyboard press on the tabs comes back to the Games tab; otherwise to the last control used in Games.
+function gamesPlace(fromTabs) {
+  const anchor = fromTabs ? '#library-tab-games' : gamesFocus?.isConnected ? focusSelector(gamesFocus) : ''
+  return { search: librarySearch.value, source: librarySource.value, state: libraryState.value, sort: librarySort.value, layout: libraryLayout.value,
+    selecting: selecting.value, selected: selectedIdsList.value, window: libraryWindow.value, filters: filtersOpen.value, scroll: libraryMain()?.scrollTop || 0, focus: anchor }
+}
+async function selectView(id, event) {
+  if (id === libraryTab.value) return
+  if (id === 'sources') await openSources(event)
+  else await showGames()
+}
+async function openSources(event, { focusHeading = false } = {}) {
+  if (libraryTab.value === 'games') {
+    gamesPlaceMemory = gamesPlace(event?.detail === 0 && !!event?.currentTarget?.closest?.('[role="tablist"]'))
+    saveGamesPlace(gamesPlaceMemory)
+  }
+  addOpen.value = false
+  if (router) await router.push({ path: '/apps', query: { view: 'sources' } })
+  if (!focusHeading) return
+  await nextTick()
+  sourcesView.value?.focusHeading()
+}
+async function showGames() {
+  if (router) await router.push({ path: '/apps' })
+}
+// Games' place comes back from its history entry (after the Library was unmounted) or from this visit. Filters
+// and selection are applied from the saved entry only; games the host no longer lists are left out. Scroll and
+// focus wait for the games to draw, unless the player scrolls, types or clicks first. Reaching the tabs usually
+// scrolls the page up, so the last control used in Games is the anchor: the saved scroll is kept when that
+// control is in view there, and otherwise the control is brought into view.
+async function restoreGamesPlace() {
+  const saved = readGamesPlace()
+  const place = saved || gamesPlaceMemory
+  if (!place) return
+  if (saved) {
+    const known = new Set(publishedApps.value.map(app => app.uuid))
+    librarySearch.value = saved.search
+    librarySource.value = saved.source
+    libraryState.value = saved.state
+    if (saved.sort) librarySort.value = saved.sort
+    if (saved.layout) libraryLayout.value = saved.layout
+    selectedSet.value = new Set(saved.selected.filter(uuid => known.has(uuid)))
+    selecting.value = saved.selecting
+    filtersOpen.value = saved.filters
+    if (saved.window) libraryWindow.value = Math.max(libraryWindow.value, saved.window)
+  }
+  let moved = false
+  const stop = () => { moved = true }
+  const events = ['wheel', 'touchstart', 'keydown', 'pointerdown']
+  for (const type of events) window.addEventListener(type, stop, { capture: true, passive: true, once: true })
+  const started = Date.now()
+  await nextTick()
+  await new Promise(resolve => {
+    const step = () => {
+      const main = libraryMain()
+      const target = place.focus ? document.querySelector(place.focus) : null
+      const tall = !main || main.scrollHeight - main.clientHeight >= place.scroll
+      if (!moved && ((tall && (target || !place.focus)) || Date.now() - started > 1500)) {
+        if (main) main.scrollTop = place.scroll
+        if (target && main && !inView(target, main)) target.scrollIntoView?.({ block: 'center' })
+        const active = document.activeElement
+        if (!active || active === document.body || active === main || !active.isConnected) (target || document.getElementById('library-tab-games'))?.focus({ preventScroll: true })
+        return resolve()
+      }
+      if (moved) return resolve()
+      requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  })
+  for (const type of events) window.removeEventListener(type, stop, { capture: true })
+}
+function inView(el, main) {
+  const box = el.getBoundingClientRect(), frame = main.getBoundingClientRect()
+  return box.bottom > frame.top && box.top < frame.bottom
+}
+watch(libraryTab, async tab => {
+  if (tab === 'sources') {
+    await nextTick()
+    const main = libraryMain()
+    if (main) main.scrollTop = 0
+    return
+  }
+  if (!setupAppsRead.value) return
+  await restoreGamesPlace()
+})
+// View in Library from a source's review: Games, at the saved game.
+async function viewFromSources(uuid) {
+  gamesPlaceMemory = null
+  await showGames()
+  await viewInLibrary(uuid)
+}
 
 const publishedApps = computed(() => apps.value.filter((app) => app.uuid))
-const visibleApps = computed(() => filterLibraryApps(apps.value, {
-  query: librarySearch.value,
-  filter: libraryFilter.value,
-  currentApp: currentApp.value,
-}))
-const quickLaunchRailApps = computed(() => buildQuickLaunchApps(apps.value, { currentApp: currentApp.value, limit: 6 }))
-const quickLaunchReadyCount = computed(() => quickLaunchRailApps.value.filter((app) => isLaunchReadyApp(app)).length)
+const presetPlatform = id => romPresets.value.find(preset => preset.id === id)?.platform || ''
+const gameSourceOf = app => gameSource(app, presetPlatform)
+// Each well-known source keeps the colour its badge had; any other source reads in the default text colour.
+const SOURCE_TONES = { steam: 'text-info', lutris: 'text-warning', heroic: 'text-accent-bright', 'rom-folders': 'text-success', epic_launcher: 'text-ice' }
+const sourceTone = key => SOURCE_TONES[key] || ''
+const lastImportSet = computed(() => new Set(lastImportIds.value))
+const collectionRows = computed(() => collectionView(apps.value, {
+  query: librarySearch.value, source: librarySource.value, state: libraryState.value, sort: librarySort.value,
+  currentApp: currentApp.value, pinned: pinnedSet.value, lastImport: lastImportSet.value, missingArt: missingArtSet.value,
+}, presetPlatform))
+const visibleApps = computed(() => collectionRows.value.map(row => row.app))
+const visibleIds = computed(() => visibleApps.value.map(app => app.uuid))
+const renderedCount = computed(() => windowFor(collectionRows.value.length, libraryWindow.value))
+// Group totals count every matching game, not only the rendered ones.
+const renderedGroups = computed(() => {
+  const totals = new Map(groupRows(collectionRows.value, librarySort.value).map(group => [group.key, group.rows.length]))
+  return groupRows(collectionRows.value.slice(0, renderedCount.value), librarySort.value)
+    .map(group => ({ ...group, total: totals.get(group.key) || group.rows.length }))
+})
+const sourceFacetList = computed(() => sourceFacets(apps.value, presetPlatform))
+const quickLaunchRailApps = computed(() => jumpBackIn(apps.value, { currentApp: currentApp.value, pinned: pinnedSet.value }))
 const appCount = computed(() => publishedApps.value.length)
-const activeApp = computed(() => apps.value.find((app) => app.uuid === currentApp.value) || null)
-const libraryFilters = computed(() => ([
-  { key: 'all', label: 'All', count: filterLibraryApps(apps.value, { filter: 'all' }).length },
-  { key: 'steam', label: 'Steam', count: filterLibraryApps(apps.value, { filter: 'steam' }).length },
-  { key: 'manual', label: 'Manual', count: filterLibraryApps(apps.value, { filter: 'manual' }).length },
-  { key: 'emulator', label: 'Emulators', count: filterLibraryApps(apps.value, { filter: 'emulator' }).length },
-  { key: 'fast_action', label: 'Fast Action', count: filterLibraryApps(apps.value, { filter: 'fast_action' }).length },
-  { key: 'running', label: 'Running', count: filterLibraryApps(apps.value, { filter: 'running', currentApp: currentApp.value }).length },
-]).filter((filter) => filter.key === 'all' || filter.count > 0))
-const libraryViewFiltered = computed(() => Boolean(librarySearch.value.trim()) || libraryFilter.value !== 'all')
+const libraryViewFiltered = computed(() => Boolean(librarySearch.value.trim()) || librarySource.value !== 'all' || libraryState.value !== 'all')
+// What needs attention, as filters with real counts. A filter the player chose stays visible at zero.
+const stateFacets = computed(() => {
+  const count = state => collectionView(apps.value, { state, currentApp: currentApp.value, pinned: pinnedSet.value,
+    lastImport: lastImportSet.value, missingArt: missingArtSet.value }).length
+  return [
+    { key: 'all', label: 'All Games', count: appCount.value },
+    ...(missingArtSet.value ? [{ key: 'missing-art', label: 'Missing Artwork', count: count('missing-art') }] : []),
+    ...(lastImportIds.value.length ? [{ key: 'last-import', label: 'Last Import', count: count('last-import') }] : []),
+    { key: 'running', label: 'Running', count: count('running') },
+    { key: 'pinned', label: 'Pinned', count: count('pinned') },
+    { key: 'recent', label: 'Recently Played', count: count('recent') },
+    { key: 'needs-fix', label: 'Needs Fix', count: count('needs-fix') },
+  ].filter(facet => facet.key === 'all' || facet.count > 0 || facet.key === libraryState.value)
+})
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
+const collectionSummary = computed(() => {
+  if (!appCount.value) return 'Import games from a source or add one yourself.'
+  const parts = [plural(appCount.value, 'game'), plural(sourceFacetList.value.length, 'source')]
+  if (currentApp.value && apps.value.some(app => app.uuid === currentApp.value)) parts.push('1 running')
+  const missing = missingArtSet.value ? publishedApps.value.filter(app => missingArtSet.value.has(app.uuid)).length : 0
+  if (missing) parts.push(`${missing} missing artwork`)
+  return parts.join(' · ')
+})
+const libraryFilterActive = computed(() => librarySource.value !== 'all' || libraryState.value !== 'all')
+// What the Filters button says is applied, so an active filter is never hidden.
+const activeFilterSummary = computed(() => {
+  const parts = []
+  if (librarySource.value !== 'all') parts.push(sourceFacetList.value.find(facet => facet.key === librarySource.value)?.label || librarySource.value)
+  if (libraryState.value !== 'all') parts.push(stateFacets.value.find(facet => facet.key === libraryState.value)?.label || libraryState.value)
+  return parts.length ? parts.join(' · ') : 'All Games'
+})
+const resultsStatus = computed(() => libraryViewFiltered.value ? `Showing ${visibleApps.value.length} of ${plural(appCount.value, 'game')}.` : '')
+const selectedIdsList = computed(() => publishedApps.value.map(app => app.uuid).filter(uuid => selectedSet.value.has(uuid)))
+const selectedCount = computed(() => selectedIdsList.value.length)
+const defaultBulkScope = computed(() => selectedCount.value ? 'selected' : lastImportIds.value.length ? 'last'
+  : libraryViewFiltered.value ? 'filtered' : 'all')
+const lastImportTitle = computed(() => `${plural(lastImportIds.value.length, 'Game')} Imported`)
+const lastImportCopy = computed(() => {
+  const total = lastImportIds.value.length, fresh = lastImportNewIds.value.length, owned = total - fresh
+  if (!owned) return `${total === 1 ? 'It is' : 'They are'} new in your Library. Add artwork and details to ${total === 1 ? 'it' : 'them'} together.`
+  if (!fresh) return `${total === 1 ? 'It was' : 'They were'} already in your Library and ${total === 1 ? 'is' : 'are'} now linked to the source.`
+  return `${fresh} new, ${owned} already in your Library and now linked to the source.`
+})
+const savedEditUuid = computed(() => {
+  const uuid = editForm.value?.uuid
+  return typeof uuid === 'string' && COVER_UUID.test(uuid) && apps.value.some(app => app.uuid === uuid) ? uuid : ''
+})
 const importPools = computed(() => ({
   steam: steamGames.value,
   lutris: lutrisGames.value,
@@ -1647,7 +2315,7 @@ const importSources = computed(() => ([
   },
   {
     key: 'emulator',
-    label: 'ROM folders',
+    label: 'ROM Folders',
     ...summarizeImportGames(emulatorGames.value),
     activeClass: 'border-success/30 bg-success/10 text-success',
   },
@@ -1679,7 +2347,8 @@ const activeImportSourceKey = computed(() => activeImportSource.value?.key || im
 const activeImportGames = computed(() => importPools.value[activeImportSourceKey.value] || [])
 const activeImportSummary = computed(() => summarizeImportGames(activeImportGames.value))
 const activeImportSelectedCount = computed(() => activeImportSummary.value.selected)
-const importSelectedButtonLabel = computed(() => selectedImportCount.value > 0 ? `Import ${selectedImportCount.value} staged game${selectedImportCount.value === 1 ? '' : 's'}` : 'Import staged games')
+const editorCommandKinds = { prep: 'Prep', state: 'State' }
+const importSelectedButtonLabel = computed(() => selectedImportCount.value > 0 ? `Import ${selectedImportCount.value} Staged Game${selectedImportCount.value === 1 ? '' : 's'}` : 'Import Staged Games')
 const visibleImportGames = computed(() => filterImportGames(activeImportGames.value, {
   query: importSearch.value,
   status: importStatus.value,
@@ -1695,47 +2364,38 @@ const importViewFiltered = computed(() => Boolean(importSearch.value.trim()) || 
 const canSaveEdit = computed(() => Boolean(editForm.value?.name?.trim()))
 const canExportEdit = computed(() => Boolean(editForm.value?.uuid))
 
-function sourceBadgeClass(source) {
-  return {
-    steam: 'bg-info/10 text-info',
-    lutris: 'bg-warning/10 text-warning',
-    heroic: 'bg-accent/10 text-accent-bright',
-    emulator: 'bg-success/10 text-success',
-    epic_launcher: 'bg-ice/10 text-ice',
-  }[source] || 'bg-void/60 text-silver'
-}
 
 function formatCategory(category = '') {
   return String(category || '').replaceAll('_', ' ')
 }
 
-function trimCommand(command = '') {
-  if (command.length <= 44) return command
-  return `${command.slice(0, 41)}...`
-}
 
 function quickLaunchDetails(app) {
-  return launchPriorityDetails(app, { currentApp: currentApp.value })
+  return launchPriorityDetails(app, { currentApp: currentApp.value, pinned: pinnedSet.value })
 }
 
-function quickLaunchStateLabel(app) {
-  if (!currentAppAvailable.value) return 'Checking status'
+// One word for why a game is on the shelf, or what it needs: the status line under its cover.
+function quickLaunchState(app) {
+  if (!currentAppAvailable.value) return 'checking'
   const details = quickLaunchDetails(app)
-  if (details.running) return 'Live'
-  if (details.launchReady) return 'Ready'
-  return 'Needs fix'
+  if (details.running) return 'live'
+  if (!details.launchReady) return 'fix'
+  if (details.pinned) return 'pinned'
+  if (details.favorite) return 'favorite'
+  return 'recent'
 }
-
-function quickLaunchStateCopy(app) {
-  if (!currentAppAvailable.value) return 'Waiting for current app status.'
-  const details = quickLaunchDetails(app)
-  if (details.running) return 'Currently streaming for connected clients.'
-  if (!details.launchReady) return 'Missing a launch command; open the entry before sending it to clients.'
-  if (details.favorite && details.recent) return 'Pinned and recently played, so it stays at the front of the couch flow.'
-  if (details.favorite) return 'Pinned for quick couch launches.'
-  if (details.recent) return 'Recently launched from this host.'
-  return 'Launch-ready and available to paired clients.'
+const QUICK_REASONS = { checking: 'Checking Status', live: 'Live', fix: 'Needs Fix', pinned: 'Pinned', favorite: 'Favorite', recent: 'Recent' }
+function quickLaunchReason(app) { return QUICK_REASONS[quickLaunchState(app)] }
+// The source after the reason: shown beside it on wider screens; on a phone it is read out and shown on
+// hover, and the game's page names it in full.
+function quickLaunchSource(app) {
+  const launcher = LAUNCHER_SHORTCUTS[gameSourceOf(app).launcher]
+  if (launcher) return `${launcher.name} Launcher Shortcut`
+  return app.source && app.source !== 'manual' ? sourceLabel(app.source) : ''
 }
+function quickLaunchMeta(app) { return [quickLaunchReason(app), quickLaunchSource(app)].filter(Boolean).join(' · ') }
+// The same accessible name as the collection card's Play.
+function quickLaunchLabel(app) { return cardLaunchLabel({ app, source: gameSourceOf(app) }) }
 
 function importSourceChip(game) {
   return game.emulator_label || epicProviderLabel(game.provider) || sourceLabel(game.source)
@@ -1787,14 +2447,196 @@ function appOrderIndex(app) {
   return apps.value.findIndex((item) => item.uuid === app?.uuid)
 }
 
-function appPositionLabel(app) {
-  const index = appOrderIndex(app)
-  return index >= 0 ? index + 1 : '--'
-}
-
 function clearLibraryFilters() {
   librarySearch.value = ''
-  libraryFilter.value = 'all'
+  librarySource.value = 'all'
+  libraryState.value = 'all'
+}
+
+// Collection view controls. Each starts the incremental window again from the top.
+watch([librarySearch, librarySource, libraryState, librarySort], () => { libraryWindow.value = WINDOW_START })
+function setLibrarySource(key) { librarySource.value = key }
+function setLibraryState(key) { libraryState.value = libraryState.value === key && key !== 'all' ? 'all' : key }
+function setLayout(layout) {
+  libraryLayout.value = layout
+  writeLayout(layout)
+}
+function showMoreGames() { libraryWindow.value = renderedCount.value + WINDOW_STEP }
+// Focus stays where the player was: on the first newly shown game for Show More, else on the list.
+async function showAllGames() {
+  const first = renderedCount.value
+  libraryWindow.value = visibleApps.value.length
+  await nextTick()
+  document.querySelectorAll('[data-library-uuid]')[first]?.querySelector('a,button')?.focus()
+}
+function gameName(row) { return `${row.app.name || 'Untitled App'} (${sourceText(row.source)})` }
+function cardLaunchLabel(row) {
+  const launcher = LAUNCHER_SHORTCUTS[row.source.launcher]
+  if (!launcher) return `Launch ${row.app.name}`
+  return row.source.launcher === 'steam' ? 'Open Steam Big Picture' : `Open ${launcher.name} Launcher`
+}
+function toggleSelecting() {
+  selecting.value = !selecting.value
+  if (!selecting.value) selectedSet.value = new Set()
+}
+function toggleSelected(uuid, checked) {
+  const next = new Set(selectedSet.value)
+  if (checked) next.add(uuid)
+  else next.delete(uuid)
+  selectedSet.value = next
+}
+function selectShown() { selectedSet.value = new Set([...selectedSet.value, ...visibleIds.value]) }
+function clearSelection() { selectedSet.value = new Set() }
+
+// The last import, from receipts only. A new import replaces it; Dismiss forgets it.
+function rememberImport(saved) {
+  const receipt = importReceipt(saved)
+  if (!receipt.uuids.length) return
+  lastImportIds.value = receipt.uuids
+  lastImportNewIds.value = receipt.newIds
+}
+async function onSourceImported(saved) {
+  await loadApps()
+  rememberImport(saved)
+}
+async function showLastImport() {
+  librarySearch.value = ''
+  librarySource.value = 'all'
+  libraryState.value = 'last-import'
+  await nextTick()
+  document.getElementById('library-collection-heading')?.scrollIntoView?.({ block: 'start' })
+}
+async function dismissLastImport() {
+  lastImportIds.value = []
+  lastImportNewIds.value = []
+  if (libraryState.value === 'last-import') libraryState.value = 'all'
+  await nextTick()
+  document.querySelector('[data-library-artwork-open]')?.focus()
+}
+
+// Collection-wide artwork and details review. It opens as its own page, like Artwork / Media, and
+// returns focus to the control that opened it.
+let bulkScroll = 0
+const bulkGames = computed(() => publishedApps.value)
+function openBulk(scope, source = '', event = null, visible = visibleIds.value) {
+  bulkVisibleIds.value = [...visible]
+  bulkOpener = event?.currentTarget || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  bulkScope.value = ['selected', 'last', 'filtered', 'all'].includes(scope) ? scope : 'all'
+  bulkSource.value = source || props.artworkSource || ''
+  bulkScroll = document.querySelector('main')?.scrollTop || 0
+  bulkOpen.value = true
+  scrollEditorToTop()
+}
+async function closeBulk() {
+  bulkOpen.value = false
+  await nextTick()
+  document.querySelector('main')?.scrollTo?.({ top: bulkScroll, left: 0 })
+  const target = bulkOpener?.isConnected ? bulkOpener : document.querySelector('[data-library-artwork-open]')
+  target?.focus?.({ preventScroll: true })
+  bulkOpener = null
+}
+// The review stays open on its current rows; only the saved games are read again.
+function bulkApplied() {
+  notifyArtworkChanged()
+  return loadApps()
+}
+
+// Same-tab scope for a trip to the Marketplace and back (library-collection.js): UUIDs and fixed keys only.
+const bulkEntrySource = computed(() => props.gameTarget || props.mediaTarget ? '' : props.artworkSource)
+let scopeRead = false
+watch([hostUUID, selectedSet, lastImportIds, librarySource, libraryState, librarySort, libraryLayout, bulkOpen, bulkScope], () => {
+  if (!hostUUID.value || !scopeRead) return
+  if (!bulkOpen.value && !lastImportIds.value.length) { clearScope(hostUUID.value); return }
+  writeScope(hostUUID.value, { scope: bulkScope.value, selectedIds: selectedIdsList.value, filteredIds: bulkVisibleIds.value, lastImport: lastImportIds.value,
+    lastImportNew: lastImportNewIds.value, filter: { source: librarySource.value, state: libraryState.value },
+    sort: librarySort.value, view: libraryLayout.value, bulk: bulkOpen.value })
+})
+function restoreScope() {
+  if (scopeRead || !hostUUID.value) return
+  scopeRead = true
+  const saved = readScope(hostUUID.value)
+  const known = new Set(publishedApps.value.map(app => app.uuid))
+  if (saved) {
+    lastImportIds.value = saved.lastImport.filter(uuid => known.has(uuid))
+    lastImportNewIds.value = saved.lastImportNew.filter(uuid => lastImportIds.value.includes(uuid))
+    // The review reopens only on the way back from the Marketplace, which names the provider; a later
+    // plain visit to the Library keeps the last import and starts the view fresh.
+    if (saved.bulk && bulkEntrySource.value) {
+      selectedSet.value = new Set(saved.selectedIds.filter(uuid => known.has(uuid)))
+      selecting.value = selectedSet.value.size > 0
+      librarySource.value = saved.filter.source
+      libraryState.value = saved.filter.state === 'last-import' && !lastImportIds.value.length ? 'all' : saved.filter.state
+      librarySort.value = saved.sort
+      libraryLayout.value = saved.view
+      openBulk(saved.scope, bulkEntrySource.value, null, saved.filteredIds ?? visibleIds.value)
+    }
+  }
+  // Arriving from a Marketplace artwork card opens the review for that provider, unless a game's own
+  // Artwork / Media page was asked for, which keeps its saved role.
+  if (bulkEntrySource.value && !bulkOpen.value) openBulk(defaultBulkScope.value, bulkEntrySource.value)
+  if (props.libraryGroup === 'source') showSourceGroups()
+}
+watch(bulkEntrySource, source => {
+  if (source && scopeRead && !bulkOpen.value) openBulk(defaultBulkScope.value, source)
+})
+watch(() => props.libraryGroup, group => { if (group === 'source' && scopeRead) showSourceGroups() })
+// Library by Source lands here: games grouped under their sources, with the Source filter focused.
+async function showSourceGroups() {
+  librarySort.value = 'source'
+  filtersOpen.value = true
+  await nextTick()
+  sourceFilter.value?.scrollIntoView?.({ block: 'start' })
+  sourceFilter.value?.focus({ preventScroll: true })
+}
+
+// Arrange for Devices: the one place that writes the published order. Moves are local until Save Order.
+async function startArrange() {
+  if (actionDisabled.value || appCount.value < 2) return
+  arrangeSnapshot = apps.value.filter(app => app.uuid).map(app => app.uuid)
+  listReordered.value = false
+  reorderStatus.value = ''
+  selecting.value = false
+  showImport.value = false
+  arranging.value = true
+  await nextTick()
+  arrangeHeading.value?.focus()
+}
+async function finishArrange(message) {
+  arranging.value = false
+  arrangeSnapshot = null
+  reorderStatus.value = message
+  await nextTick()
+  document.querySelector('[data-library-arrange-open]')?.focus()
+}
+function cancelArrange() {
+  if (arrangeSnapshot) {
+    const position = new Map(arrangeSnapshot.map((uuid, index) => [uuid, index]))
+    apps.value = [...apps.value].sort((a, b) => (position.get(a.uuid) ?? Infinity) - (position.get(b.uuid) ?? Infinity))
+  }
+  listReordered.value = false
+  return finishArrange('Order unchanged.')
+}
+async function saveArrange() {
+  if (!listReordered.value) return finishArrange('Order unchanged.')
+  const saved = await saveOrder()
+  if (saved) return finishArrange('Order saved for paired devices.')
+}
+async function moveLibraryAppToEdge(app, edge, event) {
+  const direction = edge === 'top' ? -1 : 1
+  if (!canMoveLibraryApp(app, direction)) return
+  const control = event?.currentTarget
+  const updated = apps.value.filter(entry => entry !== app)
+  if (edge === 'top') updated.unshift(app)
+  else updated.push(app)
+  apps.value = updated
+  listReordered.value = true
+  reorderStatus.value = app.name + ' moved to position ' + (edge === 'top' ? 1 : appCount.value) + ' of ' + appCount.value + '. Save order to apply.'
+  await nextTick()
+  // The pressed edge button is now disabled; keep focus on this game's row.
+  const row = control?.closest('[data-library-app]')
+  const next = row?.querySelector('button[data-move-direction]:not(:disabled)')
+  next?.focus({ preventScroll: true })
+  row?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function clearImportFilters() {
@@ -1839,7 +2681,7 @@ function scrollEditorToTop() {
 // Work with canonical published order, never the filtered display or an active drag sentinel.
 function canMoveLibraryApp(app, direction) {
   if (!app?.uuid || ![-1, 1].includes(direction) || actionDisabled.value || showEditForm.value ||
-      libraryViewFiltered.value || draggingApp.value >= 0) return false
+      !arranging.value || draggingApp.value >= 0) return false
   const index = appOrderIndex(app)
   return index >= 0 && index + direction >= 0 && index + direction < apps.value.length
 }
@@ -1885,7 +2727,7 @@ function onLibraryMoreToggle(event) {
 }
 
 function onLibraryDragStart(e, app) {
-  if (libraryViewFiltered.value) {
+  if (!arranging.value) {
     e.preventDefault()
     return
   }
@@ -1959,14 +2801,15 @@ function alphabetizeApps() {
   }
 }
 
+// Resolves true when the host saved the order. A refusal keeps Arrange open with the local order.
 function saveOrder() {
   actionDisabled.value = true
   const reorderedUUIDs = apps.value.reduce((reordered, i) => {
     if (i.uuid) reordered.push(i.uuid)
     return reordered
   }, [])
-
-  fetch("./api/apps/reorder", {
+  let saved = false
+  return fetch("./api/apps/reorder", {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     method: 'POST',
@@ -1974,10 +2817,13 @@ function saveOrder() {
   })
   .then(r => r.json())
   .then((r) => {
+    saved = Boolean(r.status)
     if (!r.status) showToast(i18n.t("apps.reorder_failed") + r.error, 'error')
   })
-  .finally(() => loadApps())
+  .catch(() => showToast(i18n.t("apps.reorder_failed"), 'error'))
+  .then(() => saved ? loadApps() : undefined)
   .finally(() => { actionDisabled.value = false })
+  .then(() => saved)
 }
 
 let appsRequestRevision = 0
@@ -1990,17 +2836,35 @@ function loadApps() {
   })
   .then(r => {
     if (revision !== appsRequestRevision) return
-    apps.value = r.apps.filter(i => i.uuid).map(i => ({ ...i, launching: false, dragover: false }))
+    setupAppsRead.value = true
+    setupDesktopAllowed.value = r.desktop_allowed !== false
+    const loaded = r.apps.filter(i => i.uuid).map(i => ({ ...i, launching: false, dragover: false }))
+    // While arranging, a read keeps the player's unsaved local order for the games it still has.
+    if (arranging.value && listReordered.value) {
+      const local = new Map(apps.value.filter(app => app.uuid).map((app, index) => [app.uuid, index]))
+      loaded.sort((a, b) => (local.get(a.uuid) ?? Infinity) - (local.get(b.uuid) ?? Infinity))
+    }
+    apps.value = loaded
     artworkLookupOff.value = artworkLookupOffSet(r)
+    libraryArtwork.accept(r)
     pendingStopAppUuid.value = ""
     currentAppAvailable.value = r.current_app_available !== false && typeof r.current_app === 'string'
     currentApp.value = currentAppAvailable.value ? r.current_app : ''
     hostName.value = r.host_name
     hostUUID.value = r.host_uuid
-    listReordered.value = false
+    if (!arranging.value) listReordered.value = false
+    if (!addOpenedForEmpty && !loaded.length) { addOpenedForEmpty = true; addOpen.value = true }
+    restoreScope()
+    // A Library opened by Back to a Games entry that saved its place.
+    if (!gamesPlaceRead) {
+      gamesPlaceRead = true
+      if (libraryTab.value === 'games' && readGamesPlace()) nextTick(restoreGamesPlace)
+    }
   })
   .catch(() => {
     if (revision !== appsRequestRevision) return
+    setupAppsRead.value = true
+    setupDesktopAllowed.value = false
     currentAppAvailable.value = false
     currentApp.value = ''
     pendingStopAppUuid.value = ''
@@ -2008,6 +2872,8 @@ function loadApps() {
 }
 
 function onArtworkChanged({ uuid, lookupOff }) {
+  notifyArtworkChanged()
+  void loadApps()
   const next = new Set(artworkLookupOff.value)
   if (lookupOff) next.add(uuid)
   else next.delete(uuid)
@@ -2018,7 +2884,6 @@ function newApp() {
   resetCoverFinder()
   editForm.value = Object.assign({}, newAppTemplate)
   editEnvVars.value = []
-  editMangoHud.value = false
   showTweaks.value = false
   showEditForm.value = true
   scrollEditorToTop()
@@ -2029,7 +2894,7 @@ function launchApp(event, app) {
   const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) >= 0
   if (!isLocalHost && confirm(i18n.t('apps.launch_local_client'))) {
     const link = document.createElement('a')
-    link.href = event.target.href
+    link.href = event?.currentTarget?.href || event?.target?.closest?.('a')?.href || launchHref(app)
     link.click()
     return
   }
@@ -2079,14 +2944,12 @@ function closeApp(options = {}) {
 }
 
 function editApp(app) {
+  if (app['rom-folder']) loadRomSources()
   resetCoverFinder()
   editForm.value = Object.assign({}, newAppTemplate, JSON.parse(JSON.stringify(app)))
   // Populate env vars editor from the app's env object
   const envObj = app.env || {}
-  editMangoHud.value = envObj['MANGOHUD'] === '1'
-  // Filter out MANGOHUD from the env vars editor (managed by toggle)
   editEnvVars.value = Object.entries(envObj)
-    .filter(([key]) => key !== 'MANGOHUD')
     .map(([key, value]) => ({ key, value }))
   showTweaks.value = editEnvVars.value.length > 0
   showEditForm.value = true
@@ -2109,19 +2972,57 @@ function exportLauncherFile(app) {
   link.click()
 }
 
-function showDeleteForm(app) {
-  const resp = confirm("Are you sure to delete " + app.name + "?")
-  if (resp) {
-    actionDisabled.value = true
-    fetch("./api/apps/delete", {
+// Removing a saved game: only from its editor, behind a confirmation that says what goes (its Polaris entry and
+// play history) and what stays (the installed game, or the launcher behind a shortcut). Cancel has focus first.
+const removeOpen = ref(false), removing = ref(false), removeError = ref(''), removeButton = ref(null)
+const editingSaved = computed(() => Boolean(editForm.value?.uuid) && publishedApps.value.some(app => app.uuid === editForm.value.uuid))
+const removeCopy = computed(() => {
+  const app = editForm.value || {}
+  const name = app.name || 'Untitled App'
+  const launcher = LAUNCHER_SHORTCUTS[gameSourceOf(app).launcher]
+  if (launcher) return { title: `Remove the ${launcher.name} shortcut?`, action: 'Remove Shortcut',
+    summary: `Removes this shortcut and its play history from Polaris. ${launcher.sourceName} stays installed.`,
+    message: `This removes the shortcut and its play history from Polaris. ${launcher.sourceName} and its games stay installed.` }
+  return { title: `Delete ${name}?`, action: 'Delete Game',
+    summary: 'Removes this game and its play history from Polaris. The installed game stays.',
+    message: 'This removes the game and its play history from Polaris. The game stays installed, and its source can offer it again.' }
+})
+watch(showEditForm, open => { if (!open) { removeOpen.value = false; removeError.value = '' } })
+async function confirmRemove() {
+  const uuid = editForm.value?.uuid
+  if (!uuid || removing.value) return
+  const name = editForm.value.name || 'Untitled App'
+  const shortcut = removeCopy.value.action === 'Remove Shortcut'
+  removing.value = true
+  removeError.value = ''
+  actionDisabled.value = true
+  try {
+    const response = await fetch('./api/apps/delete', {
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
-      body: JSON.stringify({ uuid: app.uuid })
-    }).then((r) => r.json())
-    .then((r) => { if (!r.status) showToast("Delete failed! " + r.error, 'error') })
-    .finally(() => { actionDisabled.value = false; loadApps() })
+      body: JSON.stringify({ uuid, clear_play_history: true }),
+    })
+    let result = null
+    try { result = await response.json() } catch { /* A proxy or sign-in failure may have no JSON body. */ }
+    if (!response.ok || result?.status !== true) throw new Error(typeof result?.error === 'string' && result.error ? result.error : `HTTP ${response.status}`)
+  } catch (error) {
+    removeError.value = `Polaris kept ${name}: ${error.message}`
+    removing.value = false
+    actionDisabled.value = false
+    return
   }
+  removing.value = false
+  actionDisabled.value = false
+  removeOpen.value = false
+  // The game is gone: the editor closes onto the collection, never back onto its page.
+  returnToGame = ''
+  if (router && props.gameTarget) await router.replace({ path: '/apps' })
+  showEditForm.value = false
+  await loadApps()
+  showToast(shortcut ? `Removed the ${name} shortcut.` : `Deleted ${name}.`, 'success')
+  await nextTick()
+  document.getElementById('library-collection-heading')?.focus()
 }
 
 function addCmd(cmdArr, idx) {
@@ -2316,7 +3217,7 @@ async function useCover(cover) {
 }
 
 // --- Covers for the games that have none -----------------------------------------------------------
-const coverSweep = useCoverSweep({ onApplied: () => loadApps() })
+const coverSweep = useCoverSweep({ onApplied: bulkApplied })
 const showSweepReview = ref(false)
 
 const sweepRows = computed(() => coverSweep.rows.value)
@@ -2328,7 +3229,7 @@ const sweepKeptCount = computed(
 const sweepTitle = computed(() => {
   const sweep = coverSweep.sweep.value
   if (coverSweep.nothingToDo.value) return 'No covers to add'
-  if (!sweep || !sweep.total) return 'Find covers for games without one'
+  if (!sweep || !sweep.total) return 'Find Covers for Games without One'
   if (sweep.state === 'searching') return `Looking up ${sweep.total} games`
   return sweep.message || 'Cover search finished'
 })
@@ -2354,7 +3255,7 @@ const sweepApplyLabel = computed(() =>
 function sweepOutcomeLabel(row) {
   if (row.applied) return 'Applied'
   if (row.outcome === 'proposed') return row.title || 'Match'
-  if (row.outcome === 'no_poster') return 'No poster'
+  if (row.outcome === 'no_poster') return 'No Poster'
   if (row.outcome === 'no_match') return 'No match'
   if (row.outcome === 'refused') return 'Refused'
   return 'Not looked up'
@@ -2399,7 +3300,65 @@ async function saveSweepCover(uuid, path) {
 // panel shows it and starts polling rather than offering to start a second one and being refused.
 onMounted(() => {
   coverSweep.load()
+  applySetupIntent()
 })
+watch(() => [props.setupIntent, props.libraryImport, props.setupSource, props.setupTarget], applySetupIntent)
+// Open each linked game's artwork once, including when the player follows another link in the same tab.
+const MEDIA_ROLES = ['poster', 'hero', 'logo', 'icon']
+let mediaTargetOpened = ''
+watch(() => [props.mediaTarget, apps.value], () => {
+  const target = props.mediaTarget
+  if (!target) {
+    if (mediaApp.value?.uuid === mediaTargetOpened) {
+      mediaApp.value = null
+      mediaInitialRole.value = ''
+    }
+    mediaTargetOpened = ''
+    return
+  }
+  if (target === mediaTargetOpened) return
+  const app = apps.value.find(entry => entry.uuid === target)
+  if (!app) {
+    mediaApp.value = null
+    mediaInitialRole.value = ''
+    mediaTargetOpened = ''
+    return
+  }
+  mediaTargetOpened = target
+  mediaInitialRole.value = MEDIA_ROLES.includes(props.mediaRole) ? props.mediaRole : ''
+  openMedia(app)
+})
+watch(() => [props.gameTarget, props.mediaTarget, apps.value], syncGameRoute)
+watch(showEditForm, open => {
+  if (open || !returnToGame) return
+  const uuid = returnToGame
+  returnToGame = ''
+  if (publishedApps.value.some(app => app.uuid === uuid)) gameUuid.value = uuid
+})
+// A deleted game's page closes onto the collection and leaves its address.
+watch(gameApp, async (app, previous) => {
+  if (app || !previous || !gameUuid.value) return
+  gameUuid.value = ''
+  gamePushed = false
+  if (router && props.gameTarget) router.replace({ path: '/apps' })
+  await nextTick()
+  document.getElementById('library-collection-heading')?.focus?.()
+})
+watch(() => selectedSetupDesktop.value?.uuid, async uuid => {
+  if (!uuid) return
+  await nextTick()
+  document.querySelector('[data-setup-desktop-target]')?.focus()
+})
+function applySetupIntent() {
+  if (props.setupIntent === 'manual') newApp()
+  if (props.setupIntent === 'review') { showEditForm.value = false; showImport.value = true }
+  else if (props.libraryImport === 'review') {
+    showEditForm.value = false
+    showImport.value = true
+    // Opening the review reads the connected sources only; finding games still waits for Review Games.
+    nextTick(() => sourceReview.value?.$el?.scrollIntoView?.({ block: 'start' }))
+  }
+}
 
 async function applySweep() {
   showSweepReview.value = true
@@ -2414,9 +3373,8 @@ function save() {
   editForm.value["exit-timeout"] = parseInt(editForm.value["exit-timeout"]) || 5
   editForm.value["scale-factor"] = parseInt(editForm.value["scale-factor"]) || 100
   editForm.value["image-path"] = editForm.value["image-path"].toString().trim().replace(/"/g, '')
-  // Pack env vars from editor + MangoHud toggle into the env object
+  // These are the player's saved values, including any manual overlay settings.
   const env = {}
-  if (editMangoHud.value) env['MANGOHUD'] = '1'
   for (const v of editEnvVars.value) {
     if (v.key.trim()) env[v.key.trim()] = v.value
   }
@@ -2438,6 +3396,7 @@ function save() {
   })
   .then(() => {
     showEditForm.value = false
+    notifyArtworkChanged()
     loadApps()
   })
 }
@@ -2456,36 +3415,307 @@ fetch("./api/config", { credentials: 'include' })
 </script>
 
 <style scoped>
-.library-row, .library-quick-card {
+.library-collection-items {
   container-type: inline-size;
 }
+/* The title row: Library, its guide, and Add games at the far end, on a phone too (the approved sketch). */
+.library-page-header { flex-direction: column; align-items: stretch; }
+.library-head-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; min-width: 0; }
+.library-head-row .page-title { margin: 0; }
+.library-add-toggle { margin-inline-start: auto; min-height: 2.75rem; height: auto; padding-inline: 1rem; }
+.library-add-panel { display: flex; flex-direction: column; gap: .75rem; }
+.library-add-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.library-add-choice {
+  display: flex; width: 100%; height: 100%; min-height: 2.75rem; flex-direction: column; align-items: flex-start; gap: .125rem; padding: .625rem .875rem;
+  border-radius: .625rem; border: 1px solid var(--edge-raised); background: var(--surface-chip); color: var(--color-silver); text-align: start;
+}
+.library-add-choice:hover:not(:disabled) { border-color: var(--edge-raised-hover); }
+.library-add-choice:disabled { opacity: .5; cursor: not-allowed; }
+.library-add-choice-title { font-size: .9375rem; font-weight: 600; color: var(--color-ice); }
+.library-add-choice-text { font-size: .8125rem; color: var(--color-support); overflow-wrap: anywhere; }
+.library-review-bar { display: flex; justify-content: flex-end; }
+/* On a phone the Games and Sources tabs take the title's place in its row (the top bar names the page), so the
+   first row of games still fits the first screen. The title stays the page's heading for assistive technology. */
+@media (max-width: 40rem) {
+  .library-page-header { container: library-header / inline-size; }
+  .library-head-row .library-title { flex-basis: 100%; }
+  /* With enlarged text the shell breadcrumb can truncate. Give the full title
+     its own line when the header has fewer than 16 rem of usable width. */
+  @container library-header (min-width: 16rem) {
+    .library-head-row .library-title { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  }
+}
 
-/* Row containment creates stacking contexts: lift the actual open menu row. */
+/* Toolbar controls: one height, a 44px target, and a chevron on the two that fold a panel open. */
+.library-tool {
+  display: inline-flex; min-height: 2.75rem; min-width: 2.75rem; align-items: center; justify-content: center; gap: .375rem; padding: 0 .75rem;
+  border-radius: .5rem; border: 1px solid var(--edge-raised); background: transparent; color: var(--color-silver); font-size: .875rem; font-weight: 500;
+}
+.library-tool:hover:not(:disabled) { border-color: var(--edge-raised-hover); color: var(--color-ice); }
+.library-tool:disabled { opacity: .5; cursor: not-allowed; }
+.library-tool[aria-pressed="true"] { border-color: var(--color-ice); color: var(--color-ice); }
+.library-text-tool { border-color: transparent; padding-inline: .5rem; }
+.library-disclosure::after {
+  content: ''; width: .4rem; height: .4rem; margin-top: -.2rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.library-disclosure[aria-expanded="true"]::after { margin-top: .2rem; transform: rotate(225deg); }
+.library-disclosure .library-facet-count { max-width: 9rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.library-games-count { margin-inline-start: .375rem; font-size: .875rem; font-weight: 500; color: var(--color-support); font-variant-numeric: tabular-nums; }
+.library-collection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .125rem; margin-inline-start: auto; }
+.library-view-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.library-view-panel { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-top: .75rem; font-size: .875rem; color: var(--color-storm); }
+.library-view-panel .library-sort select { max-width: none; }
+
+/* Removing a saved game: the editor's last section, in the danger colour, never beside Save. */
+.app-editor-remove { display: flex; flex-direction: column; align-items: flex-start; gap: .75rem; }
+.app-editor-delete {
+  display: inline-flex; min-height: 2.75rem; align-items: center; padding: 0 1rem; border-radius: .5rem; font-size: .875rem; font-weight: 600;
+  color: var(--color-danger-bright, #f87171); border: 1px solid color-mix(in srgb, var(--color-danger-bright, #f87171) 40%, transparent);
+}
+.app-editor-delete:hover:not(:disabled) { background: color-mix(in srgb, var(--color-danger-bright, #f87171) 10%, transparent); }
+.app-editor-delete:disabled { opacity: .5; cursor: not-allowed; }
+@media (forced-colors: active) { .library-tool, .library-add-choice, .app-editor-delete { border-color: CanvasText; } }
+
+/* The collection and each game have their own stacking context. Keep an open More menu, including the
+   last game's, above the next section. */
+.library-collection:has([data-library-more][open]) {
+  position: relative;
+  z-index: 30;
+}
 .library-row:has(details[open]) { z-index: 20; }
+/* The game View in Library brought into view keeps a visible mark until focus moves on. */
+.library-row[data-library-focus-target] { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (forced-colors: active) { .library-row[data-library-focus-target] { outline-color: Highlight; } }
 
-@container (min-width: 24rem) {
-  .library-quick-content { flex-direction: row; }
+.library-collection-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; }
+.library-last-import { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; border-inline-start: 2px solid var(--color-accent); }
+.library-last-import:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.library-last-import-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.library-facets { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: 1rem; }
+.library-facets:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 4px; border-radius: .5rem; }
+.library-facets-label { margin-inline-end: .25rem; font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--color-storm); }
+.library-facet, .library-layout-button {
+  display: inline-flex; min-height: 2.75rem; align-items: center; gap: .5rem; padding: 0 .75rem; border-radius: .5rem;
+  border: 1px solid var(--edge-raised); color: var(--color-silver); font-size: .8125rem; background: transparent;
+}
+.library-facet:hover, .library-layout-button:hover:not(:disabled) { border-color: var(--edge-raised-hover); }
+.library-facet[aria-pressed="true"], .library-layout-button[aria-pressed="true"] {
+  border-color: var(--color-ice); color: var(--color-ice); background: color-mix(in srgb, var(--color-ice) 10%, transparent);
+}
+.library-layout-button:disabled { opacity: .5; cursor: not-allowed; }
+.library-facet-count { color: var(--color-storm); font-variant-numeric: tabular-nums; }
+.library-facet[aria-pressed="true"] .library-facet-count { color: inherit; }
+
+.library-collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: 1rem; }
+/* The search field is a whole 44px target: the input fills its frame, not just the line of text. */
+.library-collection-toolbar .library-search { min-height: 2.75rem; padding-block: 0; }
+.library-collection-toolbar .library-search-input { align-self: stretch; min-height: 2.75rem; }
+.library-collection-toolbar .library-search { flex: 1 1 14rem; min-width: 0; }
+.library-sort { display: inline-flex; align-items: center; gap: .5rem; font-size: .875rem; color: var(--color-storm); }
+.library-sort select { width: auto; min-height: 2.75rem; }
+.library-layout-toggle { display: inline-flex; gap: .25rem; }
+.library-selection-bar {
+  position: sticky; top: .5rem; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  margin-top: .75rem; padding: .5rem .75rem; border-radius: .5rem; border: 1px solid var(--edge-raised); background: var(--surface-chip);
 }
 
-.library-row-title .meta-pill {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
+.library-group-heading { display: flex; align-items: baseline; gap: .5rem; margin-top: 1.25rem; font-size: .875rem; font-weight: 600; color: var(--color-silver); }
+.library-collection-items { list-style: none; margin: 1rem 0 0; padding: 0; }
+.library-collection-items.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); gap: .75rem; }
+.library-collection-items.is-list { display: flex; flex-direction: column; gap: .5rem; }
 
-@container (min-width: 26rem) {
-  .library-row-title {
-    flex-basis: 0;
-  }
+.library-item {
+  position: relative; display: flex; min-width: 0; gap: .75rem; padding: .625rem; border-radius: .75rem; overflow-wrap: anywhere;
+  border: 1px solid var(--edge-raised); background: color-mix(in srgb, var(--color-deep) 35%, transparent);
+  transition: border-color .2s ease;
 }
-
+.library-item:hover { border-color: var(--edge-raised-hover); }
+/* A quiet lift of the cover on hover, only when motion is welcome. */
+@media (prefers-reduced-motion: no-preference) {
+  .is-grid .library-item-poster :deep(img) { transition: opacity .3s ease-out, transform .25s ease-out; }
+  .is-grid > .library-item:hover .library-item-poster :deep(img.is-loaded) { transform: scale(1.03); }
+  :is(.is-grid, .library-shelf) .library-item-play { transition: opacity .12s ease, background-color .2s ease; }
+}
+.library-item[data-selected] { border-color: var(--color-ice); }
+/* A grid card is its cover first: Play rides the cover's corner (always shown on touch, on hover or
+   keyboard focus otherwise, like Mission Control's shelf), the title and a quiet More sit below, then
+   the source and any status. The list keeps its rows. */
+.is-grid > .library-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "cover cover" "title more" "source source" "status status";
+  align-items: start; gap: 0; padding: 0 0 .625rem;
+}
+.is-grid > .library-item > .library-item-body, .is-grid > .library-item > .library-item-actions { display: contents; }
+.is-grid .library-item-poster { grid-area: cover; overflow: hidden; border-radius: calc(.75rem - 1px) calc(.75rem - 1px) 0 0; }
+.is-grid .library-item-poster :deep(.poster-image) { border-radius: 0; }
+.is-grid .library-item-title { grid-area: title; min-width: 0; padding: .375rem 0 0 .625rem; }
+.is-grid .library-item-source { grid-area: source; padding: 0 .625rem; }
+.is-grid .library-item-status { grid-area: status; padding: .25rem .625rem 0; }
+/* Play and Stop are a small tab tucked into the cover's lower corner: theme ink on the theme's own dark,
+   translucent and softly blurred, one rounded corner and no ring, so it reads as part of the cover.
+   Jump Back In's shelf uses the same tab. */
+:is(.is-grid, .library-shelf) .library-item-play {
+  grid-area: cover; align-self: end; justify-self: end; z-index: 1; width: 2.75rem; min-width: 0; margin: 0; padding: 0;
+  border: 0; border-radius: .875rem 0 0 0; color: var(--color-ice);
+  background: color-mix(in srgb, var(--color-void) 72%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  opacity: var(--play, 0); pointer-events: var(--play-hit, none);
+}
+:is(.is-grid, .library-shelf) .library-item-play:hover { background: color-mix(in srgb, var(--color-void) 88%, transparent); }
+:is(.is-grid, .library-shelf) .library-item-play.is-stop { --play: 1; --play-hit: auto; color: var(--color-ice); background: color-mix(in srgb, var(--color-void) 72%, transparent); }
+:is(.is-grid, .library-shelf) .library-item-play[aria-disabled="true"], :is(.is-grid, .library-shelf) .library-item-play:disabled { opacity: calc(var(--play, 0) * .5); }
+.is-grid > .library-item:is(:hover, :focus-within) { --play: 1; --play-hit: auto; }
+@media (hover: none), (any-pointer: coarse) { .library-collection-items.is-grid { --play: 1; --play-hit: auto; } }
+.is-grid details[data-library-more] { grid-area: more; align-self: start; margin: .125rem .25rem 0 0; }
+.is-grid .library-item-more { border-color: transparent; color: var(--color-storm); }
+.is-grid .library-item-more:is(:hover, :focus-visible) { border-color: var(--edge-raised-hover); color: var(--color-silver); }
+.is-grid .library-more-menu { bottom: auto; }
+/* A list row is poster, details, then actions; the actions take their own line when the list is narrow. */
+.is-list > .library-item { display: grid; grid-template-columns: 3rem minmax(0, 1fr); align-items: center; column-gap: .75rem; row-gap: .5rem; }
+.is-list > .library-item:has(> .library-item-select) { grid-template-columns: 2.75rem 3rem minmax(0, 1fr); }
+.library-item-select { display: flex; min-width: 2.75rem; min-height: 2.75rem; align-items: center; justify-content: center; cursor: pointer; }
+.is-grid .library-item-select { position: absolute; z-index: 2; top: .75rem; left: .75rem; border-radius: .5rem; background: var(--surface-chip); }
+.library-item-select input { width: 1.25rem; height: 1.25rem; accent-color: var(--color-accent); }
+.library-item-poster { position: relative; flex-shrink: 0; }
+.is-grid .library-item-poster { width: 100%; }
+.is-list .library-item-poster { width: 3rem; }
+.library-item-poster :deep(.poster-image) { width: 100%; }
+.library-item-live {
+  position: absolute; bottom: .25rem; left: .25rem; padding: .125rem .375rem; border-radius: .25rem; font-size: .75rem; font-weight: 600;
+  color: var(--color-success); background: color-mix(in srgb, var(--color-success) 20%, var(--color-deep));
+}
+.library-item-body { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: .125rem; }
+.library-item-title { font-size: .9375rem; font-weight: 600; line-height: 1.3; color: var(--color-silver); }
+/* The title is the card's one keyboard stop for the game page; two lines at most, the full name on hover. */
+.library-item-open {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.75rem; width: 100%;
+  padding: .125rem 0; text-align: start; color: inherit; font: inherit; overflow-wrap: anywhere; border-radius: .25rem;
+}
+.library-item-open:hover { color: var(--color-ice); }
+.library-item { cursor: pointer; }
+.library-item-play, .library-item-more {
+  display: inline-flex; width: 2.75rem; height: 2.75rem; flex: none; align-items: center; justify-content: center; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--edge-raised); color: var(--color-silver); list-style: none;
+}
+.library-item-more::-webkit-details-marker { display: none; }
+.library-item-play { color: var(--color-ice); background: var(--surface-chip); }
+.library-item-play:hover { border-color: var(--edge-raised-hover); }
+.library-item-play[aria-disabled="true"], .library-item-play:disabled { opacity: .5; cursor: not-allowed; }
+.library-item-play.is-stop { border-color: color-mix(in srgb, var(--color-warning-bright, #fbbf24) 40%, transparent); color: var(--color-warning-bright, #fbbf24); background: transparent; }
+.library-item-more:hover, .library-item-more:focus-visible { border-color: var(--edge-raised-hover); }
+.library-item-source { font-size: .75rem; color: var(--color-support); }
+.library-item-status { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: .375rem; font-size: .75rem; color: var(--color-storm); }
+.library-item-status:empty { display: none; }
+.library-item-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .375rem; }
+.is-grid .library-item-actions { margin-top: auto; }
+.is-list .library-item-actions { grid-column: 1 / -1; justify-content: flex-end; }
 @container (min-width: 38rem) {
-  .library-row-content {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-  }
+  .is-list > .library-item { grid-template-columns: 3rem minmax(0, 1fr) auto; }
+  .is-list > .library-item:has(> .library-item-select) { grid-template-columns: 2.75rem 3rem minmax(0, 1fr) auto; }
+  .is-list .library-item-actions { grid-column: auto; }
 }
+.library-filters { margin-top: .25rem; }
+
+/* A phone shows the games on its first screen: the filters fold into one disclosure whose summary names
+   what is applied, the filter rows scroll sideways, and the toolbar keeps short labels with full names. */
+@media (max-width: 40rem) {
+  /* Two equal columns in whatever width the shell leaves, down to a 320px phone; with very large text
+     the 7rem minimum grows with it, so a card falls back to one readable column. */
+  .library-collection-items.is-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: .5rem; }
+  .library-item { padding: .5rem; gap: .5rem; }
+  .library-facets { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding: .25rem; margin-inline: -.25rem; }
+  .library-facets > * { flex: none; }
+  .library-wide-only { display: none; }
+  .library-sort-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .library-sort select { max-width: 9rem; }
+  /* Search, Filters and View share one row (the sketch); enlarged text wraps them. */
+  .library-collection-toolbar .library-search { flex: 1 1 8rem; }
+  .library-collection-toolbar .library-tool { flex: none; }
+  .library-collection-actions .library-text-tool svg { display: none; }
+  /* The collection sits on the page like Jump Back In, under a rule, rather than in a framed card. */
+  .library-collection.section-card { padding: 1rem 0 0; border-width: 1px 0 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; }
+}
+
+.library-window { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; margin-top: 1rem; }
+
+.library-arrange-list { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .375rem; }
+.library-arrange-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .375rem .5rem .375rem .75rem; border-radius: .625rem;
+  border: 1px solid var(--edge-raised); background: color-mix(in srgb, var(--color-deep) 35%, transparent);
+}
+.library-arrange-row.is-dragover { border-color: var(--color-ice); }
+.library-arrange-row > .min-w-0 { flex: 1 1 12rem; }
+.library-arrange-position { min-width: 2rem; font-variant-numeric: tabular-nums; font-size: .875rem; color: var(--color-storm); }
+.library-arrange-controls { display: flex; gap: .25rem; margin-inline-start: auto; }
+.library-arrange-button {
+  display: inline-flex; width: 2.75rem; height: 2.75rem; align-items: center; justify-content: center; border-radius: .5rem;
+  border: 1px solid var(--edge-raised); color: var(--color-silver);
+}
+.library-arrange-button:disabled { opacity: .4; cursor: not-allowed; }
+.library-arrange-footer {
+  position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem;
+  margin-top: 1rem; padding: .75rem 0; border-top: 1px solid var(--edge-raised); background: var(--color-deep);
+}
+
+/* Jump Back In: a band on the page, like Mission Control's shelf: a small heading, then one scrolling
+   row of covers with the next one peeking in, short enough that the collection's first covers still
+   start on a phone's first screen. Play, Stop or Fix is always shown here, in the cover's corner. The
+   title is the keyboard stop and its hit area is the whole cover; one line says why the game is here,
+   or what it needs. */
+.library-quick-launch-rail { min-width: 0; }
+.library-shelf-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .75rem; padding-inline: .25rem; }
+.library-shelf-heading { font-size: 1rem; font-weight: 600; line-height: 1.5; color: var(--color-silver); }
+.library-shelf-scope { font-size: .75rem; color: var(--color-storm); }
+.library-shelf {
+  --play: 1; --play-hit: auto;
+  display: grid; grid-auto-flow: column; grid-auto-columns: 5rem; gap: .75rem;
+  margin-top: .375rem; padding: .25rem; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scroll-padding-inline: .25rem; scrollbar-width: thin;
+}
+@media (min-width: 48rem) { .library-shelf { grid-auto-columns: 7rem; gap: 1rem; } }
+.library-quick-card {
+  position: relative; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); grid-template-areas: "cover" "title" "meta";
+  align-content: start; scroll-snap-align: start; cursor: pointer;
+}
+.library-shelf-cover {
+  --poster-bottom-padding: 3rem;
+  grid-area: cover; overflow: hidden; border-radius: .5rem;
+}
+.library-shelf-cover :deep(.poster-image) { width: 100%; border-radius: 0; }
+.library-shelf .library-item-play { border-radius: .875rem 0 .5rem 0; }
+.library-shelf .library-item-play.is-confirm {
+  justify-self: stretch; width: auto; border-radius: 0 0 .5rem .5rem; font-size: .75rem; font-weight: 600; color: var(--color-warning-bright, #fbbf24);
+}
+.library-shelf-title { grid-area: title; min-width: 0; margin-top: .25rem; font-size: .8125rem; font-weight: 600; line-height: 1.35; color: var(--color-silver); }
+/* One line here; the full name is the button's text and its title. Its ::after covers the whole tile,
+   so a tap anywhere on the cover opens the game, and Play stays above it. */
+.library-shelf-title .library-item-open { display: block; min-height: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.library-shelf-title .library-item-open::after { content: ''; position: absolute; inset: 0; border-radius: .5rem; }
+.library-quick-card .quick-entry-meta {
+  grid-area: meta; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .6875rem; line-height: 1.4; color: var(--color-support);
+}
+@media (min-width: 48rem) {
+  .library-shelf-source { border-inline-start: 1px solid var(--color-storm); margin-inline-start: .375rem; padding-inline-start: .375rem; }
+}
+/* A phone's 5rem cover has room for the reason only; the source stays for screen readers. */
+@media (max-width: 47.99rem) {
+  .library-shelf-source { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+.quick-entry-meta .is-live { font-weight: 600; color: var(--color-success); }
+.quick-entry-meta .is-fix { font-weight: 600; color: var(--color-warning-bright, #fbbf24); }
+.quick-entry-meta .is-pinned, .quick-entry-meta .is-favorite { color: var(--color-ice); }
+@media (prefers-reduced-motion: no-preference) {
+  .library-shelf { scroll-behavior: smooth; }
+  .library-quick-card:hover .library-shelf-cover :deep(img.is-loaded) { transform: scale(1.03); }
+  .library-shelf-cover :deep(img) { transition: opacity .3s ease-out, transform .25s ease-out; }
+}
+
+@media (forced-colors: active) {
+  .library-item, .library-arrange-row, .library-facet, .library-layout-button, .library-arrange-button, .library-selection-bar { border-color: CanvasText; }
+  .library-facet[aria-pressed="true"], .library-layout-button[aria-pressed="true"], .library-item[data-selected] { border-color: Highlight; }
+  /* The cover tab turns solid, with a system edge, so its glyph never sits on the bare art. */
+  :is(.is-grid, .library-shelf) .library-item-play, :is(.is-grid, .library-shelf) .library-item-play:hover, :is(.is-grid, .library-shelf) .library-item-play.is-stop { background: Canvas; border: 1px solid CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) { .library-item { transition: none; } }
 
 .cover-container {
   padding-top: 133.33%;

@@ -28,6 +28,9 @@
 #include <thread>
 #include <stdexcept>
 #include <vector>
+#ifndef _WIN32
+  #include <sys/wait.h>
+#endif
 
 // lib includes
 #include <boost/algorithm/string.hpp>
@@ -79,7 +82,6 @@
 #elif __linux__
   #include "platform/linux/desktop_takeover.h"
   #include "platform/linux/virtual_display.h"
-  #include "platform/linux/session_manager.h"
   #include "platform/linux/stream_display_policy.h"
   #include "platform/linux/stream_runtime.h"
   #include "platform/linux/private_session_attach.h"
@@ -117,6 +119,8 @@
 #include "stream_stats.h"
 #include "game_classifier.h"
 #include "game_library_scanner.h"
+#include "library_catalog_host.h"
+#include "library_catalog_local_games.h"
 #include "generated/polaris_v1_contract.h"
 
 namespace v1 = polaris::contract::v1;
@@ -551,13 +555,14 @@ namespace proc {
         app.heroic_app_name, app.heroic_store, app.heroic_runner, app.heroic_install);
       if (!game) return metadata;
       const auto found = heroic.find({game->install, game->store, game->app_name});
-      if (found == heroic.end()) return metadata;
-      const auto &identity = found->second;
-      if (!identity.platform.empty()) {
+      auto platform = game_library::normalize_heroic_platform(app.heroic_platform, false);
+      if (platform.empty() && found != heroic.end()) platform = found->second.platform;
+      if (!platform.empty()) {
         // Nova's shared contract calls the platform macos; Heroic records mac.
-        metadata[v1::game::platform] = identity.platform == "mac" ? "macos" : identity.platform;
+        metadata[v1::game::platform] = platform == "mac" ? "macos" : platform;
       }
-      if (!identity.runtime.empty()) {
+      if (found != heroic.end() && !found->second.runtime.empty()) {
+        const auto &identity = found->second;
         metadata[v1::game::runtime] = identity.runtime;
         if (!identity.runtime_name.empty()) metadata[v1::game::runtime_label] = identity.runtime_name;
       }
@@ -725,13 +730,13 @@ namespace proc {
      * closed. Nova checked the host after that close, read a live session and relaunched the app
      * the host had just ended (#568, Nova #409). The stream's own end still publishes idle.
      */
-    void publish_host_ending_stream_if_needed() {
+    void publish_host_ending_stream_if_needed(const std::string &reason) {
       if (stream::session::active_host_count() == 0 || confighttp::get_session_state() != "streaming"sv) {
         return;
       }
 
       confighttp::set_session_state(confighttp::session_state_e::tearing_down);
-      confighttp::emit_session_event("stream_stopping", "The host is ending the session");
+      confighttp::emit_session_event("stream_stopping", reason.empty() ? std::string {"The host is ending the session"} : "The host is ending the session because " + reason);
     }
 
     std::string generate_session_token() {
@@ -776,43 +781,6 @@ namespace proc {
       return boost::iequals(boost::trim_copy(name), "Steam Big Picture");
     }
 
-    bool is_lutris_library_app(const nlohmann::json &app) {
-      const auto app_name = json_string_member_or(app, "name");
-      if (boost::iequals(boost::trim_copy(app_name), "Lutris")) {
-        return true;
-      }
-
-      const auto cmd = boost::trim_copy(json_string_member_or(app, "cmd"));
-      if (boost::iequals(cmd, "setsid lutris") || boost::iequals(cmd, "lutris")) {
-        return true;
-      }
-
-      if (!app.contains("detached") || !app["detached"].is_array()) {
-        return false;
-      }
-
-      for (const auto &detached : app["detached"]) {
-        if (!detached.is_string()) {
-          continue;
-        }
-        const auto value = boost::trim_copy(detached.get<std::string>());
-        if (boost::iequals(value, "setsid lutris") || boost::iequals(value, "lutris")) {
-          return true;
-        }
-      }
-
-      return false;
-    }
-
-    bool has_lutris_game_app(const nlohmann::json &app) {
-      const auto source = json_string_member_or(app, "source");
-      if (!boost::iequals(source, "lutris")) {
-        return false;
-      }
-
-      return !json_string_member_or(app, "lutris-slug").empty();
-    }
-
     // The entry that opens Heroic itself, as the import publishes it or as an older build did:
     // a Heroic source, no game identity, and nothing but the launcher as its command.
     bool is_heroic_launcher_app(const nlohmann::json &app) {
@@ -838,19 +806,7 @@ namespace proc {
       });
     }
 
-    nlohmann::json lutris_library_app() {
-      return {
-        {"name", "Lutris"},
-        {"uuid", ""},
-        {"cmd", ""},
-        {"detached", {"setsid lutris"}},
-        {"image-path", "lutris.png"},
-        {"source", "lutris"},
-        {"auto-detach", true},
-        {"wait-all", true},
-        {"exit-timeout", 5}
-      };
-    }
+
 
     bool command_contains_steam_big_picture_open(const std::string &cmd) {
       return boost::icontains(cmd, "steam://open/bigpicture");
@@ -925,8 +881,15 @@ namespace proc {
       return steam_big_picture_command_prefix(reference_cmd) + "steam steam://" + std::string(action);
     }
 
+    bool is_flatpak_steam_command(const std::string &cmd) {
+      return cmd.starts_with("setsid flatpak run com.valvesoftware.Steam ") ||
+             cmd.starts_with("setsid -f flatpak run com.valvesoftware.Steam ") ||
+             cmd.starts_with("flatpak run com.valvesoftware.Steam ");
+    }
+
     std::string canonical_steam_shutdown_command(const std::string &reference_cmd) {
 #ifdef __linux__
+      if (is_flatpak_steam_command(reference_cmd)) return "setsid -f flatpak run com.valvesoftware.Steam -shutdown";
       if (boost::istarts_with(boost::trim_copy(reference_cmd), "setsid ")) {
         return "setsid -f steam -shutdown";
       }
@@ -995,6 +958,15 @@ namespace proc {
       const std::string &appid,
       const std::string &mode = std::string {proc::STEAM_LAUNCH_MODE_DIRECT}
     ) {
+      if (is_flatpak_steam_command(reference_cmd)) {
+        const std::string steam = "flatpak run com.valvesoftware.Steam";
+        if (proc::steam_launch_mode_is_big_picture(mode)) {
+          return {"setsid " + steam + " -gamepadui", "setsid bash -lc \"sleep 6; " + steam +
+                  " steam://rungameid/" + appid + " >/dev/null 2>&1 || true; sleep 4; exec " +
+                  steam + " -applaunch " + appid + " >/dev/null 2>&1 || true\""};
+        }
+        return {"setsid " + steam + " steam://rungameid/" + appid};
+      }
       if (proc::steam_launch_mode_is_big_picture(mode)) {
         return {
           canonical_steam_library_bootstrap_command(reference_cmd),
@@ -1319,13 +1291,17 @@ namespace proc {
       const fs::path rt = (xdg && *xdg) ? fs::path(xdg) : fs::path("/run/user") / std::to_string(getuid());
       const auto marker_path = rt / "polaris-gamescope.pid";
       const auto socket_path = rt / "gamescope-0";
+      gp::lookup_paths_t lookup;
+      lookup.selected_gamescope = platf::gamescope_build::resolve_default().executable;
+      if (lookup.selected_gamescope.empty()) return;
 
       if (const auto marker = gp::validated_marker(marker_path)) {
-        if (marker->role == "nested" || marker->role == "runtime") {
+        if (!platf::gamescope_build::same_build(lookup.selected_gamescope, marker->executable) ||
+            marker->role == "nested" || marker->role == "runtime") {
           // Owned session compositor — not the idle portal path.
           return;
         }
-        if (marker->role == "idle" && gp::process_tree_owns_socket(*marker, socket_path)) {
+        if (marker->role == "idle" && gp::process_tree_owns_socket(*marker, socket_path, lookup)) {
           return;
         }
       }
@@ -5673,14 +5649,46 @@ namespace proc {
       (blank(app.source) || boost::iequals(boost::trim_copy(app.source), "manual"));
   }
 
+  static bool is_builtin_utility_uuid(const std::string &uuid) {
+    return uuid == VIRTUAL_DISPLAY_UUID || uuid == FALLBACK_DESKTOP_UUID ||
+           uuid == REMOTE_INPUT_UUID || uuid == TERMINATE_APP_UUID;
+  }
+
   bool uses_bundled_utility_artwork(const ctx_t &app) {
-    if (app.uuid == VIRTUAL_DISPLAY_UUID ||
-      app.uuid == FALLBACK_DESKTOP_UUID ||
-      app.uuid == REMOTE_INPUT_UUID ||
-      app.uuid == TERMINATE_APP_UUID) return true;
+    if (is_builtin_utility_uuid(app.uuid)) return true;
     // Official Epic games use the desktop display but still have game artwork.
     if (app.source == "epic_launcher" && epic_library::valid_identity(app.epic_identity)) return false;
     return app.desktop_mirror || launches_nothing(app);
+  }
+
+  std::filesystem::path artwork_read_path(const std::filesystem::path &path) {
+    namespace fs = std::filesystem;
+    // The checked reader requires an absolute path. Only discard "." here;
+    // a parent traversal or symbolic link must still reach its normal refusal.
+    if (path.empty() || path.is_absolute() || std::find(path.begin(), path.end(), "..") != path.end()) return path;
+    std::error_code ec;
+    const auto absolute = fs::absolute(path, ec);
+    return ec ? path : absolute.lexically_normal();
+  }
+
+  std::string presentation_image_path(const ctx_t &app) {
+    namespace fs = std::filesystem;
+    const fs::path image(app.image_path);
+    if (!app.desktop_mirror || image.filename() != "desktop.png" ||
+        app.uuid.empty() || is_builtin_utility_uuid(boost::to_upper_copy(app.uuid)) ||
+        !launches_nothing(app) || !app.catalog_record_id.empty() || !app.heroic_app_name.empty() ||
+        !app.lutris_slug.empty() || epic_library::valid_identity(app.epic_identity) ||
+        app.prep_cmds.size() != app.global_prep_cmd_count || app.state_cmds.size() != app.global_state_cmd_count) {
+      return app.image_path;
+    }
+    // Only the supplied asset is a default. A player's own desktop.png is their chosen image.
+    if (image != "desktop.png" && image != "./desktop.png" &&
+        artwork_read_path(image) != artwork_read_path(resolve_bundled_asset("desktop.png"))) {
+      return app.image_path;
+    }
+    const auto curated = artwork_read_path(resolve_bundled_asset("polaris-desktop.png"));
+    std::error_code ec;
+    return fs::is_regular_file(curated, ec) ? curated.string() : app.image_path;
   }
 
   bool is_stock_low_res_desktop(const ctx_t &app) {
@@ -5691,7 +5699,7 @@ namespace proc {
       app.prep_cmds[own].undo_cmd == "xrandr --output HDMI-1 --mode 1920x1200";
   }
 
-  bool is_one_game(const ctx_t &app) {
+  bool is_one_game(const ctx_t &app, bool include_desktop_display) {
     const auto present = [](const std::string &value) {
       return !boost::trim_copy(value).empty();
     };
@@ -5699,7 +5707,7 @@ namespace proc {
       return true;
     }
     if (app.source == "epic_launcher") return epic_library::valid_identity(app.epic_identity);
-    if (app.desktop_mirror || launches_nothing(app) || is_steam_big_picture_launcher(app)) {
+    if ((!include_desktop_display && app.desktop_mirror) || launches_nothing(app) || is_steam_big_picture_launcher(app)) {
       return false;
     }
     const auto source = boost::trim_copy(app.source);
@@ -5713,6 +5721,63 @@ namespace proc {
       return present(app.lutris_slug);
     }
     return true;
+  }
+
+  std::string artwork_launcher_record(const ctx_t &app) {
+    // Identify the program by its saved launch binding. Imported games can have
+    // the same display name as their launcher, and players can rename either.
+    if (app.steam_appid == "250820") return "steamvr";
+    if (app.steam_appid == "4690330" || app.steam_appid == "1070560" ||
+        app.steam_appid == "1391110" || app.steam_appid == "1628350") return "steam-linux-runtime";
+    if (app.source == "lutris" && (app.lutris_slug == "battlenet" || app.lutris_slug == "battle-net")) return "battlenet";
+#ifdef __linux__
+    if (app.source == "catalog" && !app.catalog_file_binding.empty()) {
+      const auto binding = nlohmann::json::parse(app.catalog_file_binding, nullptr, false);
+      if (binding.is_object() && library_catalog::field_text(binding, "source") == "linux-game-shortcuts") {
+        const auto id = library_catalog::field_text(binding, "desktop_id");
+        if (id == "com.epicgames.launcher.desktop" || id == "epic-games-launcher.desktop") return "epic";
+        if (id == "com.moonlight_stream.Moonlight.desktop" || id == "moonlight.desktop") return "moonlight";
+        if (id == "valve-steamvr.desktop" || id == "steam-250820.desktop") return "steamvr";
+        if (id == "com.heroicgameslauncher.hgl.desktop") return "heroic";
+        if (id == "net.lutris.Lutris.desktop" || id == "lutris.desktop") return "lutris";
+        if (id == "com.valvesoftware.Steam.desktop" || id == "steam.desktop") return "steam";
+      }
+    }
+#endif
+    if (!app.steam_appid.empty() || !app.heroic_app_name.empty() || !app.lutris_slug.empty() || !app.rom_path.empty() ||
+        (app.source == "epic_launcher" && epic_library::valid_identity(app.epic_identity))) return {};
+    std::string target = boost::trim_copy(app.cmd);
+    for (const auto &detached : app.detached) {
+      const auto next = boost::trim_copy(detached);
+      if (next.empty()) continue;
+      if (!target.empty()) return {};
+      target = next;
+    }
+    for (const auto prefix : {std::string_view{"setsid "},std::string_view{"/usr/bin/setsid "}}) {
+      if (target.starts_with(prefix)) { target.erase(0,prefix.size()); break; }
+    }
+    if (target.starts_with("/usr/bin/")) target.erase(0,9);
+    if (target == "heroic" || target == "flatpak run com.heroicgameslauncher.hgl") return "heroic";
+    if (target == "lutris" || target == "flatpak run net.lutris.Lutris") return "lutris";
+    if (target == "moonlight" || target == "flatpak run com.moonlight_stream.Moonlight") return "moonlight";
+    if (target == "steam" || target == "flatpak run com.valvesoftware.Steam" || target == "steam -gamepadui" || target == "steam steam://open/bigpicture" ||
+        target == "steam://open/bigpicture" || target == "flatpak run com.valvesoftware.Steam -gamepadui" ||
+        target == "flatpak run com.valvesoftware.Steam steam://open/bigpicture") return "steam";
+    return {};
+  }
+
+  bool records_play_history(const ctx_t &app) {
+    return !app.uuid.empty() && !is_builtin_utility_uuid(app.uuid) &&
+           !is_steam_big_picture_launcher(app) && is_one_game(app, true);
+  }
+
+  bool can_use_mangohud_tool(const ctx_t &app) {
+#ifdef __linux__
+    return !app.uuid.empty() && !is_steam_big_picture_launcher(app) && is_one_game(app) &&
+           !app.env_vars.contains("MANGOHUD");
+#else
+    return false;
+#endif
   }
 
 #ifdef __linux__
@@ -6762,6 +6827,10 @@ namespace proc {
       return std::nullopt;
     }
     return target.appid;
+  }
+
+  bool private_runtime_steam_integration_for_tests(const proc::ctx_t &app) {
+    return context_uses_steam(app);
   }
 
   desktop_launch_safety_policy_t resolve_desktop_launch_safety_policy_for_tests(
@@ -8362,6 +8431,60 @@ namespace proc {
     return cmd_path.parent_path();
   }
 
+  std::string early_exit_reason(int wait_status, std::chrono::milliseconds after_launch) {
+    const auto when = std::format("{:.1f} s after it started", after_launch.count() / 1000.0);
+#ifndef _WIN32
+    if (WIFSIGNALED(wait_status)) {
+      return "the app's program was ended " + when + ", by signal " + std::to_string(WTERMSIG(wait_status));
+    }
+    const int code = WIFEXITED(wait_status) ? WEXITSTATUS(wait_status) : wait_status;
+#else
+    const int code = wait_status;
+#endif
+    auto reason = "the app's program exited " + when + ", with code " + std::to_string(code);
+    if (code == 127) {
+      reason += ", which usually means the command it runs was not found";
+    } else if (code == 126) {
+      reason += ", which usually means the command it runs could not be run";
+    }
+    return reason;
+  }
+
+  std::optional<missing_launch_path_t> missing_launch_path(
+    const std::string &cmd,
+    const std::string &working_dir,
+    const std::function<bool(const std::string &)> &exists
+  ) {
+    std::vector<std::string> words;
+    try {
+#ifdef _WIN32
+      words = boost::program_options::split_winmain(cmd);
+#else
+      words = boost::program_options::split_unix(cmd);
+#endif
+    } catch (const std::exception &) {
+      words.clear();
+    }
+    auto program = words.begin();
+    if (program != words.end() && std::filesystem::path(*program).filename() == "env") {
+      const auto assignment = [](const std::string &word) {
+        const auto equals = word.find('=');
+        return equals != std::string::npos && equals > 0 && word.find('/') > equals && !word.starts_with('-');
+      };
+      program = std::find_if_not(std::next(program), words.end(), assignment);
+      if (program != words.end() && program->starts_with('-')) {
+        program = words.end();
+      }
+    }
+    if (program != words.end() && std::filesystem::path(*program).is_absolute() && !exists(*program)) {
+      return missing_launch_path_t {false, *program};
+    }
+    if (!working_dir.empty() && !exists(working_dir)) {
+      return missing_launch_path_t {true, working_dir};
+    }
+    return std::nullopt;
+  }
+
   void proc_t::launch_input_only(std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     auto capture_owner = std::make_shared<const char>();
     _session_lifecycle_gate->begin_launch([&]() {
@@ -8719,6 +8842,14 @@ namespace proc {
       // A resume/viewer joins the admitted app's effective input route, even
       // when its request has different defaults or capture is already active.
       launch_session->input_capabilities = authoritative_launch->input_capabilities;
+      if (launch_session != authoritative_launch) {
+        // execute_impl already checked the owner's raw request before startup. Its
+        // enable_hdr now includes the paired profile. A reconnect has a new request.
+        launch_session->pyrowave_sdr_source = authoritative_launch->pyrowave_sdr_source;
+        if (const int refusal = launch_session->refuse_declared_pyrowave_hdr(launch_session->enable_hdr)) {
+          return refusal;
+        }
+      }
 #endif
       capture_owner = sync.capture_owner.load();
       sync.metadata_capture_owner = capture_owner;
@@ -9112,7 +9243,7 @@ namespace proc {
         return launch_failure::refuse(409, "epic_preview_mode_unavailable", "Epic Preview requires Mirror Desktop or an explicit labwc Private Stream.",
           "Choose Mirror Desktop or labwc Private Stream. Host Virtual Display, Gamescope, Game Mode and Spaces are unavailable for this provider.");
       }
-      epic_title = epic_library::find(epic_library::scan(game_library::library_home_roots()), app.epic_identity);
+      epic_title = epic_library::resolve_saved(game_library::library_home_roots(), app.epic_identity);
       if (!epic_title) return launch_failure::refuse(503, "epic_installation_unavailable", "This Epic installation is incomplete, changed or unavailable.", "Open Epic on the desktop, finish any update, then scan the library again.");
       std::string reason;
       if (epic_private) {
@@ -9195,6 +9326,35 @@ namespace proc {
     // command saved at import names whatever was installed then, and an emulator that was
     // missing is saved under its bare binary name, which a later Flatpak never provides.
     // Refuse before any session state changes rather than start an empty private session.
+#ifdef __linux__
+    std::string catalog_launch_command;
+    const bool local_game = app.cmd.starts_with("polaris --catalog-local-game ");
+    if (!app.catalog_file_binding.empty()) {
+      const auto target = app.cmd.substr(app.cmd.rfind(' ') + 1);
+      try {
+        const auto binding = nlohmann::json::parse(app.catalog_file_binding);
+        const char *home = std::getenv("HOME");
+        if (!home) throw std::invalid_argument("Player home unavailable");
+        if (local_game) library_catalog::local_games::validate_or_launch(binding,target,home,false);
+        else {
+          (void)library_catalog::eden_saved_arguments(binding,target);
+          if (!library_catalog::installed_source_program(home,binding.at("installation").get<std::string>(),"eden"))
+            throw std::invalid_argument("Eden installation unavailable");
+        }
+      } catch (const std::exception &) {
+        if (local_game) return launch_failure::refuse(503, "catalog_game_unavailable", "The saved game or its launcher is unavailable.",
+            "Check the installation and review this game again in Library.");
+        return launch_failure::refuse(503, "eden_game_unavailable", "Eden or the selected game file is unavailable.",
+                                      "Check the saved installation and review the game in Library.");
+      }
+      try {
+        catalog_launch_command = library_catalog::eden_host_command(target,local_game);
+      } catch (const std::exception &) {
+        return launch_failure::refuse(503, "eden_host_unavailable", "Polaris could not locate its running executable.",
+                                      "Restart Polaris, then try the saved game again.");
+      }
+    }
+#endif
     std::optional<std::string> resolved_emulator_command;
     if (const auto emulator_launch = resolve_emulator_entry_launch(app)) {
       if (emulator_launch->install.kind == emulator_library::install_e::missing) {
@@ -9206,6 +9366,27 @@ namespace proc {
         BOOST_LOG(info) << "process: launching ["sv << app.name << "] with the installed "sv << emulator_launch->preset->label
                         << " ("sv << emulator_library::install_name(emulator_launch->install.kind) << ") instead of the saved command"sv;
         resolved_emulator_command = emulator_launch->command;
+      }
+    }
+
+    // An entry whose program or working folder is gone (a game build replaced by a newer one) used to
+    // start, exit at once inside its wrapper and end the session with nothing naming the cause.
+    if (const auto &command = resolved_emulator_command ? *resolved_emulator_command : app.cmd;
+        app.source != "epic_launcher" && !command.empty()) {
+      const auto on_disk = [](const std::string &path) {
+        std::error_code error;
+        return std::filesystem::status(path, error).type() != std::filesystem::file_type::not_found;
+      };
+      if (const auto missing = missing_launch_path(command, app.working_dir, on_disk)) {
+        const std::string what = missing->working_folder ? "working folder" : "program";
+        BOOST_LOG(error) << "process: refusing launch of ["sv << app.name << "]: its "sv << what << " ["sv << missing->path << "] does not exist"sv;
+        return launch_failure::refuse(
+          503,
+          missing->working_folder ? "app_working_folder_missing" : "app_program_missing",
+          "The " + what + " for \"" + app.name + "\" is not on the host: " + missing->path + ".",
+          missing->working_folder ? "Point the app's working directory at a folder that exists, or clear it, then launch again." :
+                                    "Point the app's command at where the program is now, then launch again."
+        );
       }
     }
 
@@ -9738,6 +9919,28 @@ namespace proc {
       !mirror_desktop_session &&
       (config::video.linux_display.headless_mode || gamescope_stream_session);
 
+    // #777 passes --hdr-enabled only to a +polhdr gamescope, so with any other build this
+    // session's producer is SDR whatever the client asked for (#799). Settle that here, before
+    // the force file, POLARIS_CLIENT_HDR, the Steam HDR variables, --hdr-enabled and the encoder
+    // probe read the request, so every one of them follows the producer: capture then offers the
+    // gamescope 8-bit formats, the encoder streams SDR and tells the client so, and the stream's
+    // hdr_downgrade_reason names the code the pre-launch hdr_expectation gave.
+    if (gamescope_stream_session && !mirror_desktop_session) {
+      const auto build = platf::gamescope_build::resolve_default();
+      if (!build.executable.empty() && !build.hdr_enabled(true)) {
+        launch_session->pyrowave_sdr_source = pyrowave_availability::sdr_source_e::gamescope_build;
+        if (launch_session->enable_hdr) {
+          launch_session->enable_hdr = false;
+          stream_stats::update_hdr_policy(false, "gamescope_build_not_hdr", launch_session->device_name);
+          BOOST_LOG(warning) << "session_manager: HDR was requested, but the selected gamescope ["sv
+                             << build.executable.string() << "] (source="sv << build.source
+                             << " stamp="sv << build.stamp
+                             << ") is not a Polaris HDR build and starts without --hdr-enabled; "
+                                "this session streams SDR (gamescope_build_not_hdr)"sv;
+        }
+      }
+    }
+
     // Portal is_hdr reads this file. Write from final enable_hdr only.
     // Never restart gamescope or rewrite from encoder probe. Session owns restart.
     {
@@ -9994,20 +10197,11 @@ namespace proc {
 #ifdef __linux__
     auto session_state = session_manager::save_state();
 
-    // Inhibit lock screen during streaming
-    if (session_manager::inhibit_lock()) {
-      session_state.lock_inhibited = true;
-    }
-
     // Cage start is deferred — it launches with the game command below
 #endif
 
     // Executed when returning from function
-    auto fg = util::fail_guard([&
-#ifdef __linux__
-      , session_state
-#endif
-    ]() {
+    auto fg = util::fail_guard([&]() {
       // Restore session-scoped config overrides before unwinding.
       config::video.output_name = this->initial_display;
       config::video.color_range = this->initial_color_range;
@@ -10262,9 +10456,12 @@ namespace proc {
                           << virtual_display::backend_name(linux_vdisplay->backend);
           // A KWin virtual screen carries no HDR. Record why, so an HDR request
           // that comes out SDR has an answer in the Doctor.
-          if (linux_vdisplay->backend == virtual_display::backend_e::KWIN_VIRTUAL_OUTPUT && launch_session->enable_hdr) {
-            stream_stats::update_hdr_policy(false, "kwin_virtual_output_sdr", launch_session->device_name);
-            BOOST_LOG(info) << "Virtual Display: HDR was requested, and a KWin virtual screen carries none; streaming SDR"sv;
+          if (linux_vdisplay->backend == virtual_display::backend_e::KWIN_VIRTUAL_OUTPUT) {
+            launch_session->pyrowave_sdr_source = pyrowave_availability::sdr_source_e::kwin_virtual_output;
+            if (launch_session->enable_hdr) {
+              stream_stats::update_hdr_policy(false, "kwin_virtual_output_sdr", launch_session->device_name);
+              BOOST_LOG(info) << "Virtual Display: HDR was requested, and a KWin virtual screen carries none; streaming SDR"sv;
+            }
           }
 
           // Set output_name to the newly created virtual display so the
@@ -10560,6 +10757,12 @@ namespace proc {
       _session_instance_id
     );
     if (nested_wsi_session) {
+      const auto build = platf::gamescope_build::resolve_default();
+      if (build.executable.empty()) {
+        return launch_failure::refuse(503, "gamescope_unavailable", "No gamescope executable is available for this session.",
+                                     build.diagnostic.empty() ? "Check the Gamescope producer in Doctor." : build.diagnostic);
+      }
+      set_child_only_session_env_var(_env, _session_env_keys, "POLARIS_SESSION_GAMESCOPE", build.executable.string());
       // Prep runs before the general session environment is published below.
       // Give the nested compositor the final scaled render geometry before its
       // start helper executes, without leaking it into the daemon environment.
@@ -10708,6 +10911,16 @@ namespace proc {
     }
 
     _env["POLARIS_APP_STATUS"] = "RUNNING";
+
+#ifdef __linux__
+    // The plugin applies to this launch only. Existing per-game and host environment
+    // choices take precedence. The compositor sees the same value as the game.
+    if (can_use_mangohud_tool(_app) && std::getenv("MANGOHUD") == nullptr &&
+        _env.find("MANGOHUD") == _env.end() && library_catalog::host()->snapshot()->requests_mangohud(_app.uuid)) {
+      _app.env_vars.emplace("MANGOHUD", "1");
+      _session_env_keys.insert("MANGOHUD");
+    }
+#endif
 
     // Apply per-app environment variables (e.g., MANGOHUD=1, PROTON_NO_FSYNC=1)
     // Set on both boost _env (for non-cage launches) and real environ (for fork/exec in cage)
@@ -10917,6 +11130,14 @@ namespace proc {
                        << path_policy.selection << "] backend=["sv << path_policy.backend_name << ']';
       return launch_failure::refuse(503, "private_runtime_unavailable", "The private stream runtime (" + std::string {path_policy.backend_name} + ") is not available on this host for " + std::string {path_policy.selection} + ".", "Install labwc on the host, or gamescope for Gamescope Stream, or use Mirror Desktop.");
     }
+    if (private_runtime && private_runtime->backend_id() == stream_display_policy::k_runtime_labwc) {
+      launch_session->pyrowave_sdr_source = pyrowave_availability::sdr_source_e::private_labwc;
+    }
+    // An encoder preset may already have selected SDR. The caller still needs the
+    // capture reason for its explicitly requested PyroWave HDR format.
+    if (const int refusal = launch_session->refuse_declared_pyrowave_hdr(preset_request.hdr_requested)) {
+      return refusal;
+    }
     if (_epic_private_requested && (session_mode != stream_display_policy::k_headless_stream ||
         mirror_desktop_session || !use_cage_compositor_for_session || !requested_headless_for_session ||
         nested_wsi_session || gamescope_stream_session || !private_runtime ||
@@ -10969,6 +11190,9 @@ namespace proc {
         .allow_mangohud = allow_cage_mangohud,
         .session_instance_id = _session_instance_id,
         .requested_refresh_hz = launch_session->requested_fps,
+        .hdr_requested = launch_session->enable_hdr,
+        // Only a Steam launch gets an owned gamescope's --steam focus policy (#800).
+        .steam_integration = context_uses_steam(_app),
       };
       if (!private_runtime->start(start_params)) {
         return false;
@@ -11353,11 +11577,9 @@ namespace proc {
       }
       apply_gamepad_sdl_env(cmd_env);
       if (gamescope_private_runtime) {
-        session_launch_linux::apply_gamescope_attach_env(
-          cmd_env,
-          private_runtime,
-          launch_session->enable_hdr
-        );
+        if (!session_launch_linux::apply_gamescope_attach_env(cmd_env, private_runtime, launch_session->enable_hdr)) {
+          return false;
+        }
       }
       else {
         session_launch_linux::apply_labwc_child_env(cmd_env, private_runtime);
@@ -11382,6 +11604,7 @@ namespace proc {
       else {
         child.detach();
       }
+      return true;
     };
 
     if (use_cage_compositor_for_session && !_app.detached.empty()) {
@@ -11398,7 +11621,9 @@ namespace proc {
         confighttp::emit_session_event("game_launching", "Launching " + _app.name);
 
         for (const auto &raw_cmd : _app.detached) {
-          spawn_detached_into_runtime(raw_cmd);
+          if (!spawn_detached_into_runtime(raw_cmd)) {
+            return launch_failure::refuse(503, "gamescope_layer_unavailable", "The matching private Gamescope WSI layer is unavailable.");
+          }
         }
       }
       else {
@@ -11411,7 +11636,7 @@ namespace proc {
         if (_epic_private_requested) {
           // Revalidate the retained original and both complete sampled admission checks
           // immediately before our one request. Later external launches are not excluded.
-          const auto current = epic_library::find(epic_library::scan(game_library::library_home_roots()), _epic_title->identity);
+          const auto current = epic_library::resolve_saved(game_library::library_home_roots(), _epic_title->identity);
           if (!current || current->install_dir != _epic_title->install_dir || current->launch_executable != _epic_title->launch_executable ||
               current->data_root != _epic_title->data_root || current->platform != _epic_title->platform)
             return launch_failure::refuse(503, "epic_installation_changed", "This Epic installation changed before its private request.", "Finish the update in Epic and scan the library again; no private request was sent.");
@@ -11470,7 +11695,7 @@ namespace proc {
       // No detached commands — start cage empty, game will use _app.cmd
       if (!start_cage_with_runtime_fallback("")) {
         BOOST_LOG(error) << "session_manager: Failed to start cage compositor"sv;
-        return launch_failure::refuse_if_unexplained(503, "private_runtime_start_failed", "The private stream compositor did not start on the host.", "Check that labwc is installed on the host; the host journal has the compositor error, and the Doctor names the private runtime.");
+        return stream_runtime::refuse_start_failure(private_runtime->backend_id());
       }
       _session_used_cage_compositor = true;
     } else if (nested_wsi_session) {
@@ -11594,11 +11819,15 @@ namespace proc {
 #ifdef __linux__
     // Set private-runtime environment for the app command (session_launch_linux).
     std::string effective_cmd = _app.cmd;
-    std::string working_dir_cmd = effective_cmd;
     auto launch_env = _env;
+    if (!catalog_launch_command.empty()) {
+      effective_cmd = std::move(catalog_launch_command);
+      launch_env[local_game ? "POLARIS_SAVED_LOCAL_GAME" : "POLARIS_SAVED_EDEN_FILE"] = _app.catalog_file_binding;
+    }
+    std::string working_dir_cmd = effective_cmd;
     bool app_command_uses_cage_runtime = false;
     if (use_cage_compositor_for_session && private_runtime && private_runtime->is_running() && !_app.cmd.empty()) {
-      effective_cmd = session_launch_linux::sanitize_cage_command(_app.cmd);
+      effective_cmd = session_launch_linux::sanitize_cage_command(effective_cmd);
       working_dir_cmd = effective_cmd;
       app_command_uses_cage_runtime = true;
       if (!allow_cage_mangohud) {
@@ -11606,11 +11835,10 @@ namespace proc {
       }
       apply_gamepad_sdl_env(launch_env);
       if (gamescope_private_runtime) {
-        session_launch_linux::apply_gamescope_attach_env(
-          launch_env,
-          private_runtime,
-          launch_session->enable_hdr
-        );
+        if (!session_launch_linux::apply_gamescope_attach_env(launch_env, private_runtime, launch_session->enable_hdr)) {
+          return launch_failure::refuse(503, "gamescope_layer_unavailable", "The private Gamescope WSI layer is unavailable.",
+                                       "Check the Gamescope companion installation and the manifest named in the host log.");
+        }
       }
       else {
         session_launch_linux::apply_labwc_child_env(launch_env, private_runtime);
@@ -11814,6 +12042,11 @@ namespace proc {
     resetHDRThread.detach();
   #endif
 
+#ifdef __linux__
+    // A paused app is still resumable. Its inhibitor follows the app generation
+    // through reconnect, independent of how many media sessions attach to it.
+    _session_inhibitor = std::move(session_state.inhibitor);
+#endif
     fg.disable();
 
 #if defined POLARIS_TRAY && POLARIS_TRAY >= 1
@@ -11890,7 +12123,7 @@ namespace proc {
       return {false, "private_scope_unavailable", "", "unknown", 0, 0};
     }
     const auto &title = *_epic_title;
-    const auto current = epic_library::find(epic_library::scan(game_library::library_home_roots()), title.identity);
+    const auto current = epic_library::resolve_saved(game_library::library_home_roots(), title.identity);
     if (!current || current->install_dir != title.install_dir || current->launch_executable != title.launch_executable ||
         current->data_root != title.data_root || current->platform != title.platform) {
       _epic_private_grant_retired = true;
@@ -11952,146 +12185,20 @@ namespace proc {
 #endif
   }
 
-  epic_library::snapshot_t proc_t::epic_setup_metadata(const std::vector<std::filesystem::path> &homes) {
-#if defined(POLARIS_TESTS) && defined(__linux__)
-    if (_epic_setup_metadata_reader) return _epic_setup_metadata_reader(homes);
-#endif
-    return epic_library::scan(homes);
+  epic_library::snapshot_t proc_t::epic_setup_metadata(const std::vector<std::filesystem::path> &) {
+    return {};
   }
 
-  epic_scan_result_t proc_t::scan_epic_library(const std::vector<std::filesystem::path> &homes) {
-    epic_scan_result_t out;
-#ifdef __linux__
-    auto &sync = session_lifecycle_sync();
-    platf::epic::setup_history_t::scan_ticket_t ticket;
-    platf::epic::setup_history_t retained;
-    std::shared_ptr<const char> owner;
-    const auto idle_generation = _session_lifecycle_gate->try_idle_generation();
-    bool idle = false;
-    {
-      const auto sessions = rtsp_stream::session_snapshot({});
-      std::lock_guard<std::recursive_mutex> lock(sync.mutex);
-      idle = idle_generation.has_value() && _app_id <= 0 && !_launch_session && sessions.active_sessions == 0 && sessions.pending_sessions == 0;
-      owner = sync.capture_owner.load();
-      retained = _epic_setup; // A changed scan proof may retire a large old snapshot.
-      ticket = _epic_setup.begin_scan();
-    }
-    std::string reason;
-    const auto before = platf::epic::prove_launcher(reason);
-    {
-      std::lock_guard<std::recursive_mutex> lock(sync.mutex);
-      out.capture = {platf::epic::capture_state_t::unavailable, _epic_setup.generation(), reason};
-      if (before) {
-        out.capture = _epic_setup.observe_scan(ticket, *before);
-        if (out.capture.state != platf::epic::capture_state_t::superseded) _epic_launcher_proof = *before;
-      }
-    }
-    // Only the official metadata slice sits between these observations; no other library scan.
-    out.snapshot = epic_setup_metadata(homes);
-    const auto after = platf::epic::prove_launcher(reason);
-    platf::epic::setup_history_t prepared;
-    {
-      std::lock_guard<std::recursive_mutex> lock(sync.mutex);
-      prepared = _epic_setup; // Shared immutable metadata only; no library-sized copy.
-    }
-    const auto history_generation = prepared.generation(), history_revision = prepared.revision();
-    // finish_scan deep-copies metadata. Prepare off-lock, retaining any displaced snapshot
-    // until after publication releases the lifecycle mutex.
-    auto busy_history = prepared;
-    busy_history.finish_scan(ticket, {}, nullptr, false);
-    out.state = prepared.finish_scan(ticket, out.snapshot, after ? &*after : nullptr, true);
-    {
-      const auto current_generation = _session_lifecycle_gate->try_idle_generation();
-      const auto sessions = rtsp_stream::session_snapshot({});
-      std::lock_guard<std::recursive_mutex> lock(sync.mutex);
-      idle = idle && current_generation == idle_generation && owner == sync.capture_owner.load() && _app_id <= 0 && !_launch_session &&
-        sessions.active_sessions == 0 && sessions.pending_sessions == 0;
-      if (history_generation != _epic_setup.generation() || history_revision != _epic_setup.revision() ||
-          out.state == platf::epic::scan_state_t::superseded) {
-        out.state = platf::epic::scan_state_t::superseded;
-      } else {
-        if (!idle) out.state = platf::epic::scan_state_t::session_busy;
-        std::swap(_epic_setup, idle ? prepared : busy_history);
-      }
-      out.receipt_revision = _epic_setup.receipt_revision();
-    }
-#else
-    out.snapshot = epic_library::scan(homes);
-    out.capture = {platf::epic::capture_state_t::unsupported, 0, "epic_linux_only"};
-    out.state = platf::epic::scan_state_t::unsupported;
-#endif
+  epic_scan_result_t proc_t::scan_epic_library(const std::vector<std::filesystem::path> &) {
+    epic_scan_result_t out {};
+    out.snapshot.warnings.emplace_back("No installed package provides official Epic discovery.");
     return out;
   }
 
-  epic_setup_read_t proc_t::read_epic_setup(const std::optional<epic_library::identity_t> &identity,
-                                         platf::epic::prerequisite_state_t prerequisites) {
-    epic_setup_read_t out;
-#ifdef __linux__
-    out.supported = true;
-    out.facts.state = platf::epic::readiness_state_t::busy;
-    out.facts.reason = "session_busy";
-    auto &sync = session_lifecycle_sync();
-    if (sync.epic_setup_reading.exchange(true)) { out.facts.reason = "check_in_progress"; return out; }
-    auto release_read = util::fail_guard([&]() { sync.epic_setup_reading.store(false); });
-    std::optional<platf::epic::launcher_proof_t> proof;
-    platf::epic::setup_history_t history;
-    std::shared_ptr<const char> owner;
-    const auto idle_generation = _session_lifecycle_gate->try_idle_generation();
-    if (!idle_generation) return out;
-    {
-      const auto sessions = rtsp_stream::session_snapshot({});
-      std::unique_lock<std::recursive_mutex> lock(sync.mutex, std::try_to_lock);
-      if (!lock.owns_lock()) return out;
-      if (_app_id > 0 || _launch_session || sessions.active_sessions || sessions.pending_sessions) return out;
-      if (_epic_setup_epoch.empty()) _epic_setup_epoch = uuid_util::uuid_t::generate().string();
-      out.epoch = _epic_setup_epoch;
-      proof = _epic_launcher_proof;
-      history = _epic_setup;
-      owner = sync.capture_owner.load();
-    }
-    // No lifecycle mutex or admission gate is held across filesystem/process inspection.
-    const auto metadata = epic_setup_metadata(game_library::library_home_roots());
-    const auto title = identity ? epic_library::find(metadata, *identity) : std::nullopt;
-    const auto target = title ? std::make_optional(epic_process_title(*title)) : std::nullopt;
-    out.facts = platf::epic::evaluate_setup(proof ? &*proof : nullptr, target ? &*target : nullptr, true, prerequisites);
-    if (identity && !title) {
-      out.facts.state = platf::epic::readiness_state_t::unknown;
-      out.facts.runtime = platf::epic::runtime_state_t::unknown;
-      out.facts.reason = "epic_installation_unavailable";
-    }
-    const auto final_metadata = epic_setup_metadata(game_library::library_home_roots());
-    if (identity && !epic_library::same_snapshot(metadata, final_metadata)) {
-      out.facts.state = platf::epic::readiness_state_t::unknown;
-      out.facts.runtime = platf::epic::runtime_state_t::unknown;
-      out.facts.reason = "epic_installation_changed";
-    }
-    const auto history_generation = history.generation(), history_revision = history.revision();
-    if (out.facts.proof == platf::epic::proof_state_t::changed) history.invalidate_receipt();
-    // receipt compares/copies/sorts metadata; only the local immutable history is used here.
-    out.metadata_available = final_metadata.available;
-    out.receipt = history.receipt(final_metadata, out.facts.proof == platf::epic::proof_state_t::valid);
-    out.last_scan = history.last_scan();
-    out.revision = history.revision();
-    out.receipt_revision = history.receipt_revision();
-    {
-      const auto current_generation = _session_lifecycle_gate->try_idle_generation();
-      const auto sessions = rtsp_stream::session_snapshot({});
-      std::unique_lock<std::recursive_mutex> lock(sync.mutex, std::try_to_lock);
-      if (!current_generation || current_generation != idle_generation || !lock.owns_lock() || owner != sync.capture_owner.load() ||
-          history_generation != _epic_setup.generation() || history_revision != _epic_setup.revision() ||
-          _app_id > 0 || _launch_session || sessions.active_sessions || sessions.pending_sessions) {
-        out.facts = {};
-        out.facts.reason = "setup_generation_changed";
-        out.receipt = platf::epic::receipt_state_t::unknown;
-        return out;
-      }
-      if (out.facts.proof == platf::epic::proof_state_t::changed) std::swap(_epic_setup, history);
-    }
-#else
-    (void) identity;
-    (void) prerequisites;
-    out.facts.reason = "epic_linux_only";
-#endif
+  epic_setup_read_t proc_t::read_epic_setup(const std::optional<epic_library::identity_t> &,
+                                           platf::epic::prerequisite_state_t) {
+    epic_setup_read_t out {};
+    out.facts.reason = "source_unavailable";
     return out;
   }
 
@@ -12151,7 +12258,7 @@ namespace proc {
       } else if (action == "adopt") {
         if (!confirmed) return refused(400, "confirmation_required", "Confirm that Polaris may close this currently observed game.");
         if (_epic_grant) return refused(409, "already_managed", "This game already has your permission.");
-        const auto current = epic_library::find(epic_library::scan(game_library::library_home_roots()), t.identity);
+        const auto current = epic_library::resolve_saved(game_library::library_home_roots(), t.identity);
         if (!current || current->install_dir != t.install_dir || current->launch_executable != t.launch_executable ||
             current->data_root != t.data_root || !observed.available)
           return refused(409, "game_unavailable", "The installation or game observation changed. No permission was granted.");
@@ -12373,6 +12480,13 @@ namespace proc {
 #endif
     // Perform cleanup actions now if needed
     if (_process) {
+      // A program that ends at once, as one whose files are gone does inside its wrapper, used to end
+      // the session with nothing in the log or the client's event saying it had exited, or how.
+      const auto ran_for = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - _app_launch_time);
+      if (ran_for < k_early_exit_window) {
+        _host_end_reason = early_exit_reason(_process.native_exit_code(), ran_for);
+        BOOST_LOG(warning) << "App ["sv << _app.name << "]: "sv << _host_end_reason << "; ending the session"sv;
+      }
       terminate_impl(false, true);
     }
 
@@ -13251,7 +13365,7 @@ namespace proc {
     stream::session::cancel_disconnect_resume_timeout();
     auto &sync = session_lifecycle_sync();
     std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
-    publish_host_ending_stream_if_needed();
+    publish_host_ending_stream_if_needed(std::exchange(_host_end_reason, {}));
     // Retirement can race HTTP publication. Cancel the exact prepared request
     // (which may be a distinct Resume object) before clearing its app record.
     // RTSP handoff/start already share this atomic state, without lock nesting.
@@ -13785,6 +13899,11 @@ namespace proc {
 #endif
     }
 
+#ifdef __linux__
+    // Retained teardown above still owns its app. This is the point where
+    // End, expiry and app exit retire it under the same lifecycle lock as launch.
+    _session_inhibitor.reset();
+#endif
     _app_id = -1;
     _app_name.clear();
     _app = {};
@@ -13880,6 +13999,8 @@ namespace proc {
     std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
     _env = std::move(parsed._env);
     _apps = std::move(parsed._apps);
+    std::atomic_store(&_library_artwork_index, std::move(parsed._library_artwork_index));
+    library_catalog::autofill::notify();
   }
 
 #if defined(POLARIS_TESTS)
@@ -14025,6 +14146,11 @@ namespace proc {
   }
 
 #ifdef __linux__
+  void proc_t::set_session_inhibitor_for_tests(std::unique_ptr<session_manager::lock_inhibitor_t> inhibitor) {
+    std::lock_guard<std::recursive_mutex> lock(session_lifecycle_sync().mutex);
+    _session_inhibitor = std::move(inhibitor);
+  }
+
   void proc_t::set_epic_setup_metadata_for_tests(
       std::function<epic_library::snapshot_t(const std::vector<std::filesystem::path> &)> reader,
       std::function<void()> observer) {
@@ -14064,6 +14190,12 @@ namespace proc {
     placebo = false;
   }
 
+  void proc_t::set_app_launch_time_for_tests(std::chrono::steady_clock::time_point launched) {
+    auto &sync = session_lifecycle_sync();
+    std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
+    _app_launch_time = launched;
+  }
+
   void proc_t::set_stop_before_media_observer_for_tests(std::function<void()> observer) {
     auto &sync = session_lifecycle_sync();
     std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
@@ -14085,23 +14217,51 @@ namespace proc {
   }
 #endif
 
-  std::vector<ctx_t> proc_t::get_apps() const {
-    auto &sync = session_lifecycle_sync();
-    std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
-    return _apps;
+  proc_t::proc_t(boost::process::v1::environment &&env, std::vector<ctx_t> &&apps):
+      _env(std::move(env)), _apps(std::move(apps)) {
+    auto artwork = std::make_shared<library_artwork_index_t>();
+    for (const auto &app : _apps) {
+      const auto launcher = artwork_launcher_record(app);
+      auto identity = library_catalog::digest(nlohmann::json::array({app.name,app.source,app.steam_appid,app.heroic_app_name,
+        app.heroic_store,app.heroic_runner,app.lutris_slug,app.catalog_record_id,app.artwork_rom_system,app.artwork_rom_edition,
+        app.rom_path,app.cmd,app.detached}).dump());
+      artwork->emplace(app.uuid, library_artwork_entry_t {app.name,presentation_image_path(app),app.steam_appid,uses_bundled_utility_artwork(app),
+        launcher.empty() && !uses_bundled_utility_artwork(app) && is_one_game(app,true),launcher,std::move(identity),
+        app.artwork_rom_system,app.artwork_rom_edition});
+    }
+    _library_artwork_index = std::move(artwork);
   }
 
-  // Gets application image from application list.
-  // Returns image from assets directory if found there.
-  // Returns default image if image configuration is not set.
-  // Returns http content-type header compatible image type.
-  std::string proc_t::get_app_image(int app_id) {
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    auto app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+  std::shared_ptr<const library_artwork_index_t> proc_t::library_artwork_index() const {
+    return std::atomic_load(&_library_artwork_index);
+  }
 
-    return validate_app_image_path(app_image_path);
+  std::vector<ctx_t> proc_t::get_apps() const {
+    return get_apps(*library_catalog::host()->snapshot());
+  }
+
+  std::vector<ctx_t> proc_t::get_apps(const library_catalog::state &catalog) const {
+    auto &sync = session_lifecycle_sync();
+    std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
+    // Apply visibility to the published copy, after the host has assigned IDs.
+    // Updates do not reload apps.json or touch the running session.
+    auto published = _apps;
+    if (!catalog.hidden.empty() || !catalog.error.empty())
+      std::erase_if(published, [&](const auto &app) { return !catalog.visible_uuid(app.uuid); });
+    return published;
+  }
+
+  std::optional<ctx_t> proc_t::published_app_for_asset(std::string_view id, const library_catalog::state &catalog) const {
+    auto &sync = session_lifecycle_sync();
+    std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
+    // Match the numeric ID actually published in /applist, never a title, array index
+    // or Steam ID. Copy just this row before the request reads files or renders text.
+    const bool input_only = config::input.enable_input_only_mode && _app_id > 0 && _app_id != input_only_app_id;
+    if (input_only ? (id != std::to_string(_app_id) && id != input_only_app_id_str && id != terminate_app_id_str)
+                   : id == terminate_app_id_str) return {};
+    const auto app = std::find_if(_apps.begin(), _apps.end(), [&](const ctx_t &entry) { return entry.id == id; });
+    if (app == _apps.end() || !catalog.visible_uuid(app->uuid)) return {};
+    return *app;
   }
 
   std::string proc_t::get_last_run_app_name() {
@@ -14231,25 +14391,15 @@ namespace proc {
     return env_flag_enabled(_app, _env, "MANGOHUD");
   }
 
-  void proc_t::set_app_mangohud_configured(const std::string &uuid, bool enabled) {
+  void proc_t::set_app_mangohud_configured(const std::string &uuid, const std::optional<std::string> &value) {
     auto &sync = session_lifecycle_sync();
     std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
-    auto apply = [enabled](ctx_t &app) {
-      if (enabled) {
-        app.env_vars["MANGOHUD"] = "1";
-      } else {
-        app.env_vars.erase("MANGOHUD");
-      }
-    };
-
     for (auto &app : _apps) {
       if (app.uuid == uuid) {
-        apply(app);
+        if (value) app.env_vars["MANGOHUD"] = *value;
+        else app.env_vars.erase("MANGOHUD");
+        break;
       }
-    }
-
-    if (_app.uuid == uuid) {
-      apply(_app);
     }
   }
 
@@ -14960,36 +15110,9 @@ namespace proc {
   }
 
   void migration_v4(nlohmann::json &fileTree) {
-    static const int this_version = 8;
-    int file_version = json_int_member_or(fileTree, "version", 0);
-    if (fileTree.contains("version") && !coerce_json_int(fileTree["version"]).has_value()) {
-      BOOST_LOG(info) << "Cannot parse apps.json version while checking Lutris library migration, treating as v0.";
-    }
-
-    if (file_version >= this_version) {
-      return;
-    }
-
-    if (!fileTree.contains("apps") || !fileTree["apps"].is_array()) {
-      fileTree["version"] = this_version;
-      return;
-    }
-
-    const auto &apps = fileTree["apps"];
-    const bool has_lutris_games = std::any_of(apps.begin(), apps.end(), [](const auto &app) {
-      return has_lutris_game_app(app);
-    });
-    const bool has_lutris_launcher = std::any_of(apps.begin(), apps.end(), [](const auto &app) {
-      return is_lutris_library_app(app);
-    });
-
-    if (has_lutris_games && !has_lutris_launcher) {
-      auto app = lutris_library_app();
-      migrate_apps(&fileTree, &app);
-      BOOST_LOG(info) << "Migrated app list to add Lutris library launcher.";
-    }
-
-    fileTree["version"] = this_version;
+    // Older hosts added a launcher tile when a saved Lutris game existed.
+    // A discovery opt-in must never add an unrelated app during upgrade.
+    if (json_int_member_or(fileTree, "version", 0) < 8) fileTree["version"] = 8;
   }
 
   void migration_v5(nlohmann::json &fileTree) {
@@ -15541,6 +15664,24 @@ namespace proc {
           std::string name = parse_env_val(this_env, app_node.value("name", ""));
           if (app_node.contains("cmd"))
             ctx.cmd = parse_env_val(this_env, app_node.value("cmd", ""));
+#ifdef __linux__
+          if (app_node.value("source","") == "catalog" && app_node.value("catalog-source-id","") == "eden" &&
+              app_node.value("catalog-launch",nlohmann::json::object()).is_object()) {
+            const auto record = app_node.value("catalog-record-id","");
+            const auto target = record.substr(record.rfind(':')+1);
+            if (library_catalog::valid_digest(target) && ctx.cmd == library_catalog::eden_command(target))
+              ctx.catalog_file_binding = app_node.value("catalog-eden-file",nlohmann::json(nullptr)).dump();
+          } else if (app_node.value("source","") == "catalog") {
+            const auto owner = app_node.value("catalog-source-id","");
+            const auto binding = app_node.find("catalog-local-game");
+            const auto launch = app_node.value("catalog-launch",nlohmann::json::object());
+            const auto target = library_catalog::field_text(launch,"target");
+            if ((owner == "rom-folders" || owner == "linux-game-shortcuts") && binding != app_node.end() &&
+                library_catalog::field_text(*binding,"source")==owner && library_catalog::valid_digest(target) &&
+                app_node.value("catalog-record-id","")==owner+":"+target && ctx.cmd==library_catalog::local_games::command(target))
+              ctx.catalog_file_binding = binding->dump();
+          }
+#endif
           if (app_node.contains("working-dir")) {
             ctx.working_dir = parse_env_val(this_env, app_node.value("working-dir", ""));
     #ifdef _WIN32
@@ -15575,6 +15716,15 @@ namespace proc {
           ctx.steam_appid = app_node.value("steam-appid", "");
           ctx.steam_launch_mode = proc::normalize_steam_launch_mode(app_node.value("steam-launch-mode", "direct"));
           ctx.game_category = app_node.value("game-category", "");
+          ctx.catalog_metadata = library_catalog::saved_metadata(app_node);
+          ctx.catalog_record_id = library_catalog::field_text(app_node, "catalog-record-id");
+          if (library_catalog::field_text(app_node, "catalog-source-id") == "rom-folders" && !ctx.catalog_record_id.empty()) {
+            const auto rom = app_node.find("catalog-rom");
+            if (rom != app_node.end() && rom->is_object()) {
+              ctx.artwork_rom_system = library_catalog::field_text(*rom, "system");
+              ctx.artwork_rom_edition = library_catalog::field_text(*rom, "edition");
+            }
+          }
           ctx.source = app_node.value("source", ctx.steam_appid.empty() ? "manual" : "steam");
           ctx.lutris_runner = app_node.value("lutris-runner", "");
           ctx.emulator = app_node.value("emulator", "");
@@ -15584,8 +15734,10 @@ namespace proc {
           ctx.heroic_store = json_string_member_or(app_node, "heroic-store");
           ctx.heroic_runner = json_string_member_or(app_node, "heroic-runner");
           ctx.heroic_install = json_string_member_or(app_node, "heroic-install");
+          ctx.heroic_platform = json_string_member_or(app_node, "heroic-platform");
           ctx.epic_identity = {json_string_member_or(app_node, "epic-namespace"),
             json_string_member_or(app_node, "epic-item-id"), json_string_member_or(app_node, "epic-artifact-id")};
+          ctx.lutris_install = app_node.value("lutris-install", "");
           ctx.lutris_slug = app_node.value("lutris-slug", "");
           ctx.last_launched = app_node.value("last-launched", (int64_t)0);
           if (app_node.contains("genres") && app_node["genres"].is_array()) {
@@ -15610,6 +15762,7 @@ namespace proc {
 
           ctx.name = std::move(name);
           ctx.global_prep_cmd_count = exclude_global_prep ? 0 : config::sunshine.prep_cmds.size();
+          ctx.global_state_cmd_count = exclude_global_state_cmds ? 0 : config::sunshine.state_cmds.size();
           ctx.prep_cmds = std::move(prep_cmds);
           ctx.state_cmds = std::move(state_cmds);
           ctx.detached = std::move(detached);

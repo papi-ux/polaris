@@ -20,7 +20,7 @@ export function presentVirtualDisplayStatus(status = {}) {
   if (PRIVATE_STREAM_MODES.has(status.policy_mode) && pinnedApps === 0) {
     return {
       kind: 'unused',
-      label: 'Not needed for Private Stream',
+      label: 'Not Needed for Private Stream',
       detail: 'Private Stream creates its own compositor output, so host virtual-display creation is intentionally skipped.',
     }
   }
@@ -36,14 +36,14 @@ export function presentVirtualDisplayStatus(status = {}) {
   if (status.backend_detected) {
     return {
       kind: 'unconfigured',
-      label: 'Configuration required',
+      label: 'Configuration Required',
       detail: (status.unavailable_reason || `${status.backend || 'The detected backend'} needs additional configuration.`) + pinnedDetail,
     }
   }
 
   return {
     kind: 'missing',
-    label: 'Not available',
+    label: 'Not Available',
     detail: (status.unavailable_reason || 'No supported host virtual-display backend was detected.') + pinnedDetail,
   }
 }

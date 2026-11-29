@@ -1,4 +1,6 @@
 const SOURCE_NAMES = {
+  catalog: 'Marketplace',
+  manual: 'Manual',
   steam: 'Steam',
   lutris: 'Lutris',
   heroic: 'Heroic',

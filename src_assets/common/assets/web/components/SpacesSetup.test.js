@@ -2,7 +2,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SpacesSetup from './SpacesSetup.vue'
 import SpacesFirstSetup from './SpacesFirstSetup.vue'
-import { dockerAccessCommand, fedoraSecurityPackages, installGuide, installSpacesSecurity, setupSteps, startDocker, validSetup } from '../spaces-setup.js'
+import { dockerAccessCommand, fedoraSecurityPackages, installGuide, installSpacesSecurity, setupCheckTitle, setupSteps, startDocker, validSetup } from '../spaces-setup.js'
 import { spacesGlobal } from './spaces-test-i18n.js'
 import { validHostActionSnapshot } from '../spaces-job.js'
 import { readFileSync } from 'node:fs'
@@ -58,6 +58,25 @@ let wrapper
 afterEach(() => { wrapper?.unmount(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('Spaces setup', () => {
+  it('uses the known check name in the heading and download action, retaining host details', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(snapshot(true))))
+    wrapper = startWithJob()
+    await flushPromises()
+    report()
+    await flushPromises()
+    expect(row('runtime').get('h3').text()).toBe('Gaming Runtime')
+    expect(row('runtime').get('[data-runtime-download]').attributes('aria-label')).toBe('Download: Gaming Runtime')
+    expect(row('input').get('h3').text()).toBe('Controller and Input Access')
+    expect(row('input').text()).toContain('Host check')
+  })
+
+  it('preserves the exact supplied title of an unfamiliar check', () => {
+    const t = vi.fn()
+    const title = 'my EXTENSION check'
+    expect(setupCheckTitle({ id: 'extension_check', title }, t)).toBe(title)
+    expect(t).not.toHaveBeenCalled()
+  })
+
   it('collapses a configured healthy host and reopens setup when a check fails', async () => {
     const ready = snapshot(true, 'ready')
     ready.configured = true; ready.available = true
@@ -145,7 +164,7 @@ describe('Spaces setup', () => {
     expect(spaces.text()).not.toContain('The preview shows whether')
     expect(wrapper.get('.control-chip').text()).toBe('6/8')
     expect(wrapper.get('[role=status]').text()).toContain('Spaces configuration still needs attention.')
-    expect(wrapper.get('summary').text()).toContain('Set up Spaces')
+    expect(wrapper.get('summary').text()).toContain('Set Up Spaces')
     expect(wrapper.emitted('runtime-waiting')).toBeUndefined()
   })
 
@@ -164,7 +183,7 @@ describe('Spaces setup', () => {
     const status = wrapper.get('[role=status]').text()
     expect(status).toContain('Complete the steps below, then recheck setup.')
     expect(status).toContain('Spaces wait for a Polaris build')
-    expect(wrapper.get('summary').text()).toContain('Set up Spaces')
+    expect(wrapper.get('summary').text()).toContain('Set Up Spaces')
     expect(wrapper.get('summary').text()).not.toContain('Host ready')
     expect(wrapper.findAll('details').at(1).element.open).toBe(true)
   })
@@ -189,7 +208,7 @@ describe('Spaces setup', () => {
     await flushPromises()
     const download = row('runtime').get('[data-runtime-download]')
     expect(download.text()).toBe('Download')
-    expect(download.attributes('aria-label')).toBe('Download: Gaming runtime')
+    expect(download.attributes('aria-label')).toBe('Download: Gaming Runtime')
     expect(download.attributes('disabled')).toBeUndefined()
     await download.trigger('click')
     await flushPromises()
@@ -247,7 +266,7 @@ describe('Spaces setup', () => {
     expect(failed.text()).toContain('Polaris could not verify the gaming runtime on this PC.')
     expect(failed.get('[data-runtime-outcome]').text()).toBe('The download did not finish. Retry to reuse verified layers.')
     const retry = failed.get('[data-runtime-download]')
-    expect(retry.text()).toBe('Retry download')
+    expect(retry.text()).toBe('Retry Download')
     await retry.trigger('click')
     await flushPromises()
     expect(firstSetup.methods.download).toHaveBeenCalledWith('steam-nvidia-610')
@@ -434,7 +453,7 @@ describe('Spaces setup', () => {
     wrapper = start()
     await flushPromises()
     expect(wrapper.text()).not.toContain('sudo dnf')
-    expect(wrapper.get('[data-setup-check=docker] a').text()).toBe('Docker setup guide')
+    expect(wrapper.get('[data-setup-check=docker] a').text()).toBe('Docker Setup Guide')
     expect(wrapper.text()).not.toContain('sudo -H /usr/bin/polaris-spaces-setup')
     expect(wrapper.get('[data-setup-check=docker] [data-setup-steps]').text()).toContain(startDocker)
     expect(installGuide({ distribution: 'constructor', immutable_host: false })).toBeNull()
@@ -526,8 +545,8 @@ describe('Spaces host setup approved at the PC', () => {
     wrapper = start()
     await vi.advanceTimersByTimeAsync(0)
     const button = row('security').get('[data-host-action-start]')
-    expect(button.text()).toBe('Install security support')
-    expect(button.attributes('aria-label')).toBe('Install security support: security')
+    expect(button.text()).toBe('Install Security Support')
+    expect(button.attributes('aria-label')).toBe('Install Security Support: Spaces Security Support')
     expect(row('security').text()).toContain("A password prompt opens on this PC's screen, and someone at this PC has to approve it.")
     expect(row('docker_access').find('[data-host-action]').exists()).toBe(false)
     // The terminal steps stay beside the button.
@@ -559,7 +578,7 @@ describe('Spaces host setup approved at the PC', () => {
       action: [hostReply(idle({ available: false, reason: 'no_local_desktop', message: 'Host sentence.' }))] })
     wrapper = start()
     await flushPromises()
-    expect(row('docker_access').get('[data-host-action-start]').text()).toBe('Give Polaris access to Docker')
+    expect(row('docker_access').get('[data-host-action-start]').text()).toBe('Give Polaris Access to Docker')
     expect(row('docker_access').get('[data-host-action-start]').attributes('disabled')).toBeDefined()
     expect(row('docker_access').get('[data-host-action-unavailable]').text())
       .toBe("Someone must be signed in at this PC's desktop to approve the password prompt. Otherwise, use the terminal steps below.")

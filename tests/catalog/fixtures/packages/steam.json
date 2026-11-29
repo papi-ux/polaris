@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "steam",
+  "name": "Steam",
+  "version": "1.0.0",
+  "kind": "source",
+  "publisher": "Polaris",
+  "store": "steam",
+  "installations": ["native"],
+  "recipe": {
+    "files": "steam-appmanifests",
+    "format": "valve-kv1",
+    "id_key": "appid",
+    "name_key": "name",
+    "require_key": "StateFlags",
+    "require_value": "4",
+    "min_id": 10000,
+    "exclude_names_containing": ["Redistributable", "Proton", "Steam Linux Runtime", "Steamworks"]
+  }
+}

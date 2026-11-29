@@ -1,6 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { routerKey } from 'vue-router'
+import english from '../public/assets/locale/en.json'
+import SettingsUnreadableBanner from '../components/SettingsUnreadableBanner.vue'
+import { saveSetupProgress, setupProgress } from '../guided-setup.js'
 import WelcomeView from './WelcomeView.vue'
 import { forgetSettingsRefusal, settingsUnreadable } from '../settings-unreadable.js'
 
@@ -12,17 +16,25 @@ function response(status, body = {}) {
   }
 }
 
+const router = { push: vi.fn(), replace: vi.fn() }
+const t = (key, params) => {
+  if (key.startsWith('guided.')) return english.guided[key.slice(7)]
+  return params?.error ? key + ': ' + params.error : key
+}
+const globalOptions = {
+  provide: { [routerKey]: router },
+  mocks: { $t: t },
+  stubs: { ResourceCard: true, RouterLink: { props: ['to'], template: '<a><slot /></a>' } },
+}
 function mountWelcome() {
-  return mount(WelcomeView, {
-    global: {
-      mocks: {
-        $t: (key) => key,
-      },
-      stubs: {
-        ResourceCard: true,
-      },
-    },
-  })
+  return mount(WelcomeView, { global: globalOptions })
+}
+function mountSecured() {
+  // The protected setup route renders inside the same shell banner as Settings and Library.
+  return mount({
+    components: { WelcomeView, SettingsUnreadableBanner },
+    template: '<div><SettingsUnreadableBanner /><WelcomeView secured /></div>',
+  }, { global: globalOptions })
 }
 
 async function submitCredentials(wrapper) {
@@ -34,6 +46,8 @@ async function submitCredentials(wrapper) {
 
 describe('WelcomeView credential setup', () => {
   beforeEach(() => {
+    localStorage.clear()
+    vi.clearAllMocks()
     vi.stubGlobal('fetch', vi.fn())
     window.history.replaceState(null, '', '/#/welcome')
   })
@@ -78,29 +92,7 @@ describe('WelcomeView credential setup', () => {
   })
 })
 
-describe('WelcomeView optional setup steps', () => {
-  const codexCatalog = {
-    status: true,
-    provider: 'openai',
-    auth_mode: 'subscription',
-    base_url: 'https://api.openai.com/v1',
-    discovered: true,
-    source: 'codex_cli',
-    cli_default_model: 'gpt-5.6-sol',
-    model_count: 2,
-    models: [{ id: 'gpt-6-astra', label: 'GPT-6-Astra' }, { id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol' }],
-    fallback_models: [],
-  }
-  const claudeCatalog = {
-    status: true,
-    provider: 'anthropic',
-    auth_mode: 'subscription',
-    base_url: 'https://api.anthropic.com',
-    discovered: false,
-    models: [],
-    fallback_models: [{ id: 'claude-haiku-4-5-20251001' }],
-  }
-
+describe('WelcomeView signed-in readiness and completion', () => {
   const modeOptions = [
     { value: 'headless_stream', available: true },
     { value: 'windowed_stream', available: true },
@@ -150,10 +142,8 @@ describe('WelcomeView optional setup steps', () => {
         supported: true,
         networks: [{ interface: 'eno2', interfaces: ['eno2'], cidr: '10.0.0.0/24', address: '10.0.0.232' }],
       }),
-      'POST ./api/ai/models': (init) => {
-        const body = JSON.parse(init.body)
-        return response(200, body.ai_provider === 'openai' ? codexCatalog : claudeCatalog)
-      },
+      'GET ./api/apps': () => response(200, { host_uuid: 'setup-test-host', apps: [] }),
+      'GET ./api/support/network-path-probe': () => response(200, { classification: 'lan' }),
     }
   }
 
@@ -185,14 +175,6 @@ describe('WelcomeView optional setup steps', () => {
     await flushPromises()
   }
 
-  async function reachStep(wrapper, index) {
-    await submitCredentials(wrapper)
-    for (let step = 0; step < index; step += 1) {
-      await button(wrapper, 'Next').trigger('click')
-      await settle()
-    }
-  }
-
   async function reachLast(wrapper) {
     while (button(wrapper, 'Next')) {
       await button(wrapper, 'Next').trigger('click')
@@ -201,6 +183,8 @@ describe('WelcomeView optional setup steps', () => {
   }
 
   beforeEach(() => {
+    localStorage.clear()
+    vi.clearAllMocks()
     vi.stubGlobal('fetch', vi.fn())
     window.history.replaceState(null, '', '/#/welcome')
   })
@@ -229,14 +213,8 @@ describe('WelcomeView optional setup steps', () => {
       const routes = baseRoutes()
       routes['PATCH ./api/config'] = () => response(503, refused)
       routeFetch(routes)
-      const wrapper = mount(WelcomeView, {
-        global: {
-          mocks: { $t: (key, params) => (params && 'error' in params ? `${key}: ${params.error}` : key) },
-          stubs: { ResourceCard: true },
-        },
-      })
+      const wrapper = mountSecured()
       await settle()
-      await reachStep(wrapper, 1)
       expect(wrapper.find('[data-settings-unreadable-banner]').exists()).toBe(false)
 
       await wrapper.get('#welcomeEncoder').setValue('nvenc')
@@ -256,39 +234,24 @@ describe('WelcomeView optional setup steps', () => {
       const routes = baseRoutes()
       routes['GET ./api/config'] = () => response(503, refused)
       routeFetch(routes)
-      const wrapper = mountWelcome()
+      const wrapper = mountSecured()
       await settle()
-      await reachStep(wrapper, 1)
 
-      expect(wrapper.text()).toContain('Step 2 of 8')
+      expect(wrapper.get('[aria-current="step"]').text()).toContain('Check This PC')
       expect(wrapper.get('[data-settings-unreadable-banner-reason]').text()).toBe(refused.reason)
       wrapper.unmount()
     })
   })
 
-  it('lists eight steps in order, with First App last', async () => {
-    routeFetch(baseRoutes())
-    const wrapper = mountWelcome()
-    await settle()
-
-    const text = wrapper.text()
-    expect(text).toContain('Step 1 of 8')
-    const titles = ['Credentials', 'welcome.step_gpu', 'welcome.step_launch_mode', 'Network', 'welcome.step_artwork', 'welcome.step_ai', 'Pair Client', 'First App']
-    const order = titles.map(title => text.indexOf(title))
-    expect(order.every(index => index >= 0)).toBe(true)
-    expect([...order].sort((a, b) => a - b)).toEqual(order)
-    wrapper.unmount()
-  })
-
   it('leaves Launch Mode out on a host that is not Linux', async () => {
     routeFetch(baseRoutes({ platform: 'windows' }))
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 1)
 
     const text = wrapper.text()
-    expect(text).toContain('Step 2 of 7')
-    expect(text).not.toContain('welcome.step_launch_mode')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Check This PC')
+    expect(wrapper.find('[data-mode]').exists()).toBe(false)
+    expect(text).toContain('Open Settings')
     wrapper.unmount()
   })
 
@@ -296,12 +259,12 @@ describe('WelcomeView optional setup steps', () => {
     const routes = baseRoutes()
     routes['PATCH ./api/config'] = () => response(200, { status: true, configuration_revision: 'r2', restart_required: true })
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 1)
 
     let text = wrapper.text()
-    expect(text).toContain('Step 2 of 8')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Check This PC')
+    expect(wrapper.get('[data-setup-encoder-value]').text()).toBe('welcome.encoder_nvenc')
     expect(text).toContain('NVIDIA GeForce RTX 4090')
     expect(text).toContain('welcome.gpu_nvidia_floor')
     expect(text).toContain('welcome.gpu_cuda_yes')
@@ -324,7 +287,7 @@ describe('WelcomeView optional setup steps', () => {
     expect(text).toContain('welcome.gpu_choice_saved_restart')
 
     await reachLast(wrapper)
-    expect(wrapper.text()).toContain('welcome.restart_needed_one')
+    expect(wrapper.text()).toContain(english.guided.restart_needed)
     wrapper.unmount()
   })
 
@@ -349,9 +312,8 @@ describe('WelcomeView optional setup steps', () => {
       advice: [],
     })
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 1)
 
     const text = wrapper.text()
     expect(text).toContain('welcome.encoder_vulkan')
@@ -382,9 +344,8 @@ describe('WelcomeView optional setup steps', () => {
       advice: [],
     })
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 1)
 
     const text = wrapper.text()
     expect(text).toContain('welcome.encoder_vaapi')
@@ -427,11 +388,11 @@ describe('WelcomeView optional setup steps', () => {
       ],
     })
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 1)
 
     const advice = wrapper.get('[data-advice="amd_vaapi_encode_missing_fedora"]')
+    expect(wrapper.get('[data-setup-encoder]').element.open).toBe(true)
     expect(advice.text()).toContain('welcome.gpu_advice_amd_vaapi_encode_missing_fedora')
     expect(advice.get('pre').text()).toBe(
       'sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm\n'
@@ -450,12 +411,11 @@ describe('WelcomeView optional setup steps', () => {
     const routes = baseRoutes()
     routes['PATCH ./api/config'] = () => response(200, { status: true, configuration_revision: 'r2', restart_required: true })
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 2)
 
     const text = wrapper.text()
-    expect(text).toContain('Step 3 of 8')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Check This PC')
     expect(text).toContain('welcome.launch_mode_per_game')
     expect(text).toContain('welcome.launch_mode_nvidia_hint')
     const private_stream = wrapper.get('[data-mode="headless_stream"]')
@@ -486,7 +446,7 @@ describe('WelcomeView optional setup steps', () => {
     expect(wrapper.get('[data-mode="windowed_stream"]').text()).toContain('welcome.launch_mode_current')
 
     await reachLast(wrapper)
-    expect(wrapper.text()).toContain('welcome.restart_needed_one')
+    expect(wrapper.text()).toContain(english.guided.restart_needed)
     expect(button(wrapper, 'welcome.restart_now')).toBeTruthy()
     wrapper.unmount()
   })
@@ -497,36 +457,36 @@ describe('WelcomeView optional setup steps', () => {
     { name: 'a missing base', port: undefined, tcp: 'HTTP 47989, HTTPS 47984, RTSP 48010', udp: '47998-48000', consolePort: 47990 },
   ])('renders the client port map for $name without changing settings', async ({ port, tcp, udp, consolePort }) => {
     routeFetch(baseRoutes({ port }))
-    const wrapper = mountWelcome()
-    await reachStep(wrapper, 3)
+    const wrapper = mountSecured()
+    await settle()
 
     const card = wrapper.findAll('.surface-subtle').find(candidate => candidate.text().includes('Streaming Ports'))
     expect(card.text()).toContain(`TCP: ${tcp}`)
     expect(card.text()).toContain(`UDP: ${udp} (video, control, audio)`)
-    expect(card.text()).toContain(`Web console (optional): TCP ${consolePort}`)
+    expect(card.text()).toContain(`Web Console (TCP): ${consolePort}`)
     expect(calls().filter(call => call.method === 'PATCH')).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it('replaces default ports when the delayed configuration loads on the Network step', async () => {
+  it('withholds port details until the host configuration loads', async () => {
     const routes = baseRoutes({ port: 50000 })
     const configResponse = routes['GET ./api/config']()
     let resolveConfig
     routes['GET ./api/config'] = () => new Promise(resolve => { resolveConfig = resolve })
     routeFetch(routes)
-    const wrapper = mountWelcome()
-    await reachStep(wrapper, 3)
+    const wrapper = mountSecured()
+    await settle()
     const card = () => wrapper.findAll('.surface-subtle').find(candidate => candidate.text().includes('Streaming Ports'))
 
-    expect(card().text()).toContain('TCP: HTTP 47989, HTTPS 47984, RTSP 48010')
-    expect(card().text()).toContain('UDP: 47998-48000 (video, control, audio)')
+    expect(card()).toBeUndefined()
+    expect(wrapper.get('[data-setup-checks] [role="status"]').text()).toBe(english.guided.checking)
 
     resolveConfig(configResponse)
     await settle()
 
     expect(card().text()).toContain('TCP: HTTP 50000, HTTPS 49995, RTSP 50021')
     expect(card().text()).toContain('UDP: 50009-50011 (video, control, audio)')
-    expect(card().text()).toContain('Web console (optional): TCP 50001')
+    expect(card().text()).toContain('Web Console (TCP): 50001')
     expect(card().text()).not.toContain('47989')
     expect(calls().filter(call => call.method === 'PATCH')).toHaveLength(0)
     wrapper.unmount()
@@ -540,11 +500,10 @@ describe('WelcomeView optional setup steps', () => {
       return response(200, { status: true, configuration_revision: `r${revision}`, restart_required: false })
     }
     routeFetch(routes)
-    const wrapper = mountWelcome()
+    const wrapper = mountSecured()
     await settle()
-    await reachStep(wrapper, 3)
 
-    expect(wrapper.text()).toContain('Step 4 of 8')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Check This PC')
     expect(wrapper.text()).toContain('UDP: 47998-48000 (video, control, audio)')
     expect(wrapper.text()).toContain('welcome.network_trusted_warning')
     const detected = wrapper.get('[data-network="10.0.0.0/24"]')
@@ -591,192 +550,76 @@ describe('WelcomeView optional setup steps', () => {
     wrapper.unmount()
   })
 
-  it('ends on First App and finishing opens Applications in the same tab', async () => {
+  it('offers Trusted Pair alongside QR and PIN and only enables it for an explicit network choice', async () => {
+    saveSetupProgress('setup-test-host', 'play')
+    const routes = baseRoutes({ trusted_subnets: '192.168.50.0/24' })
+    routes['PATCH ./api/config'] = () => response(200, {
+      status: true, configuration_revision: 'r2', restart_required: false,
+    })
+    routeFetch(routes)
+    const wrapper = mountSecured()
+    await settle()
+
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Choose How to Play')
+    expect(wrapper.get('[data-setup-nova]').text()).toMatch(/QR/)
+    expect(wrapper.get('[data-setup-moonlight]').text()).toMatch(/PIN/)
+    const trustedPair = wrapper.get('[data-setup-trusted]')
+    expect(trustedPair.text()).toMatch(/Trusted Pair/)
+    expect(trustedPair.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.find('[data-trusted-network]').exists()).toBe(false)
+    expect(calls().some(call => call.url === './api/setup/networks')).toBe(false)
+
+    await trustedPair.trigger('click')
+    await settle()
+    expect(trustedPair.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-trusted-network]').text()).toContain('welcome.network_auto_pairing_off')
+    expect(calls().filter(call => call.method !== 'GET')).toEqual([])
+    expect(calls().some(call => /\/api\/(otp|pin)$/.test(call.url))).toBe(false)
+
+    const networkButton = wrapper.get('[data-network="10.0.0.0/24"] button')
+    await networkButton.trigger('click')
+    await settle()
+    expect(calls().filter(call => call.method !== 'GET')).toEqual([expect.objectContaining({
+      method: 'PATCH', url: './api/config', headers: expect.objectContaining({ 'If-Match': '"r1"' }),
+      body: { trusted_subnets: '192.168.50.0/24,10.0.0.0/24', trusted_subnet_auto_pairing: 'enabled' },
+    })])
+    expect(networkButton.element.disabled).toBe(true)
+    expect(wrapper.get('[data-trusted-now]').text()).toContain('welcome.network_trusted_now')
+    expect(wrapper.get('[data-trusted-network]').text()).toContain('welcome.network_trusted_ready')
+
+    await wrapper.get('[data-setup-next]').trigger('click')
+    await settle()
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('Choose What to Play')
+    expect(setupProgress('setup-test-host')).toBe('library')
+    wrapper.unmount()
+  })
+
+  it('can pause without pairing or a plugin and finish on a later visit', async () => {
     routeFetch(baseRoutes())
-    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const wrapper = mountWelcome()
+    const first = mountSecured()
     await settle()
-    await reachStep(wrapper, 7)
-
-    expect(wrapper.text()).toContain('Step 8 of 8')
-    expect(wrapper.get('h2').text()).toBe('First App')
-    expect(wrapper.text()).toContain('welcome.first_app_finish')
-    expect(button(wrapper, 'Next')).toBeFalsy()
-    expect(wrapper.find('a[href="#/apps"]').exists()).toBe(false)
-
-    await button(wrapper, 'Finish Setup').trigger('click')
-    expect(window.location.hash).toBe('#/apps')
-    wrapper.unmount()
-    quiet.mockRestore()
-  })
-
-  it('checks a SteamGridDB key before saving it and uses it without a restart', async () => {
-    const routes = baseRoutes()
-    routes['POST ./api/covers/key/check'] = () => response(200, { status: true, code: 'steamgriddb_ok', matches: 3 })
-    routes['PATCH ./api/config'] = () => response(200, { status: true, configuration_revision: 'r2', restart_required: false })
-    routeFetch(routes)
-    const wrapper = mountWelcome()
+    await first.get('[data-setup-next]').trigger('click')
+    await first.get('[data-setup-later]').trigger('click')
     await settle()
-    await reachStep(wrapper, 4)
-    expect(wrapper.text()).toContain('Step 5 of 8')
+    expect(router.push).toHaveBeenCalledWith('/')
+    expect(setupProgress('setup-test-host')).toBe('play')
+    first.unmount()
 
-    await wrapper.get('#welcomeSteamGridDbKey').setValue('sgdb-test-key')
-    await button(wrapper, 'welcome.artwork_check_and_save').trigger('click')
+    const resumed = mountSecured()
     await settle()
-
-    const made = calls()
-    const check = made.find(call => call.url === './api/covers/key/check')
-    expect(check.method).toBe('POST')
-    expect(check.body).toEqual({ steamgriddb_api_key: 'sgdb-test-key' })
-    const patch = made.find(call => call.method === 'PATCH' && call.url === './api/config')
-    expect(patch.body).toEqual({ steamgriddb_api_key: 'sgdb-test-key' })
-    expect(patch.headers['If-Match']).toBe('"r1"')
-    expect(made.indexOf(check)).toBeLessThan(made.indexOf(patch))
-
-    const text = wrapper.text()
-    expect(text).toContain('welcome.artwork_ok')
-    expect(text).toContain('welcome.artwork_saved')
-    expect(wrapper.get('#welcomeSteamGridDbKey').element.value).toBe('')
-    expect(wrapper.html()).not.toContain('sgdb-test-key')
-
-    await reachLast(wrapper)
-    expect(wrapper.text()).toContain('Step 8 of 8')
-    expect(wrapper.text()).not.toContain('welcome.restart_needed_one')
-    expect(button(wrapper, 'welcome.restart_now')).toBeFalsy()
-    wrapper.unmount()
-  })
-
-  it('still offers the restart when the host says a saved key waits for one', async () => {
-    const routes = baseRoutes()
-    routes['POST ./api/covers/key/check'] = () => response(200, { status: true, code: 'steamgriddb_ok', matches: 1 })
-    routes['PATCH ./api/config'] = () => response(200, { status: true, configuration_revision: 'r2' })
-    routeFetch(routes)
-    const wrapper = mountWelcome()
+    expect(resumed.get('[aria-current="step"]').text()).toContain('Choose How to Play')
+    await resumed.get('[data-setup-next]').trigger('click')
     await settle()
-    await reachStep(wrapper, 4)
-
-    await wrapper.get('#welcomeSteamGridDbKey').setValue('sgdb-test-key')
-    await button(wrapper, 'welcome.artwork_check_and_save').trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('welcome.artwork_saved_restart')
-
-    // The offer is on the last step, First App, not on Pair Client.
-    await button(wrapper, 'Next').trigger('click')
-    await settle()
-    await button(wrapper, 'Next').trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('Step 7 of 8')
-    expect(wrapper.text()).not.toContain('welcome.restart_needed_one')
-    await reachLast(wrapper)
-    expect(wrapper.text()).toContain('Step 8 of 8')
-    expect(wrapper.text()).toContain('welcome.restart_needed_one')
-    expect(button(wrapper, 'welcome.restart_now')).toBeTruthy()
-    wrapper.unmount()
-  })
-
-  it('shows why SteamGridDB rejected a key and saves nothing', async () => {
-    const routes = baseRoutes()
-    routes['POST ./api/covers/key/check'] = () => response(502, {
-      status: false,
-      code: 'steamgriddb_unauthorized',
-      error: "SteamGridDB rejected the host's API key. Update it in Polaris settings.",
-    })
-    routeFetch(routes)
-    const wrapper = mountWelcome()
-    await settle()
-    await reachStep(wrapper, 4)
-
-    await wrapper.get('#welcomeSteamGridDbKey').setValue('bad-key')
-    await button(wrapper, 'welcome.artwork_check_and_save').trigger('click')
-    await settle()
-
-    expect(wrapper.text()).toContain("SteamGridDB rejected the host's API key.")
-    expect(wrapper.text()).toContain('welcome.artwork_hint_unauthorized')
-    expect(calls().some(call => call.method === 'PATCH')).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('adopts the Codex CLI model, gates Save on a passing test and saves the provider', async () => {
-    const routes = baseRoutes()
-    routes['POST ./api/ai/test'] = () => response(200, { status: true, reasoning: 'Evidence explained.' })
-    routes['PATCH ./api/config'] = () => response(200, { status: true, configuration_revision: 'r3' })
-    routeFetch(routes)
-    const wrapper = mountWelcome()
-    await settle()
-    await reachStep(wrapper, 5)
-    expect(wrapper.text()).toContain('Step 6 of 8')
-    expect(button(wrapper, 'welcome.ai_save').attributes('disabled')).toBeDefined()
-
-    await wrapper.get('[data-provider="openai"]').trigger('click')
-    await settle()
-    expect(wrapper.get('#welcomeAiModel').element.value).toBe('gpt-5.6-sol')
-
-    await button(wrapper, 'welcome.ai_test').trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('welcome.ai_test_ok')
-    expect(wrapper.text()).toContain('Evidence explained.')
-    expect(button(wrapper, 'welcome.ai_save').attributes('disabled')).toBeUndefined()
-
-    await button(wrapper, 'welcome.ai_save').trigger('click')
-    await settle()
-    const patch = calls().find(call => call.method === 'PATCH' && call.url === './api/config')
-    expect(patch.body).toMatchObject({
-      ai_enabled: 'enabled',
-      ai_provider: 'openai',
-      ai_auth_mode: 'subscription',
-      ai_model: 'gpt-5.6-sol',
-      ai_use_subscription: 'enabled',
-      ai_base_url: 'https://api.openai.com/v1',
-    })
-    expect(patch.body.ai_api_key).toBeUndefined()
-    expect(wrapper.text()).toContain('welcome.ai_saved')
-    wrapper.unmount()
-  })
-
-  it('keeps Save off and shows the provider reason when the test fails', async () => {
-    const routes = baseRoutes()
-    routes['POST ./api/ai/test'] = () => response(200, {
-      status: false,
-      code: 'codex_cli_rejected',
-      error: 'Codex refused the request',
-      detail: "The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.",
-      action: 'Pick a model from the list, which comes from your Codex CLI, or run codex login, then retry.',
-      retryable: true,
-    })
-    routeFetch(routes)
-    const wrapper = mountWelcome()
-    await settle()
-    await reachStep(wrapper, 5)
-    await wrapper.get('[data-provider="openai"]').trigger('click')
-    await settle()
-
-    await button(wrapper, 'welcome.ai_test').trigger('click')
-    await settle()
-
-    const text = wrapper.text()
-    expect(text).toContain('Codex refused the request')
-    expect(text).toContain("The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.")
-    expect(text).toContain('Pick a model from the list')
-    expect(button(wrapper, 'welcome.ai_save').attributes('disabled')).toBeDefined()
-    expect(calls().some(call => call.method === 'PATCH')).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('skips both optional steps without writing anything', async () => {
-    routeFetch(baseRoutes())
-    const wrapper = mountWelcome()
-    await settle()
-    await reachStep(wrapper, 4)
-
-    await button(wrapper, 'welcome.skip_for_now').trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('Step 6 of 8')
-    await button(wrapper, 'welcome.skip_for_now').trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('Step 7 of 8')
-    await reachLast(wrapper)
-    expect(wrapper.text()).not.toContain('welcome.restart_now')
-    expect(calls().some(call => call.method === 'PATCH')).toBe(false)
-    wrapper.unmount()
+    expect(resumed.get('[data-setup-manual]').text()).toBe('Add a Game Manually')
+    expect(resumed.get('[data-setup-source]').text()).toBe('Connect a Game Source')
+    expect(resumed.find('[data-setup-desktop]').exists()).toBe(false)
+    expect(resumed.get('[data-guided-step="library"]').text()).toContain('Once you pair a device, open Nova or Moonlight and choose what to play from your Library.')
+    expect(resumed.get('[data-guided-step="library"]').text()).not.toContain('published Desktop')
+    await resumed.get('[data-setup-finish]').trigger('click')
+    expect(setupProgress('setup-test-host')).toBe('done')
+    // Choose What to Play reads the catalog for suggestions; those reads are POSTs that change nothing.
+    const reads = call => call.method === 'GET' || (call.method === 'POST' && call.url === './api/library/catalog' && ['browse', 'inspect'].includes(call.body?.action))
+    expect(calls().filter(call => !reads(call))).toEqual([])
+    resumed.unmount()
   })
 })

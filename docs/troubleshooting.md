@@ -438,6 +438,55 @@ use KMS at all, and where it would, whether Polaris holds the capability or whic
 missing, with the command for it. A host set to `capture = portal` or `kwin` runs without the
 capability on purpose, and the row calls that KMS not in use rather than a fault.
 
+## rpm-ostree: Could not find group 'polaris-kms' in group file
+
+On Bazzite, Fedora CoreOS and other rpm-ostree hosts with `polaris-kms` layered, every rpm-ostree
+change fails with this, whether it updates Polaris, installs an unrelated package, or updates or
+rebases the system:
+
+```text
+error: While applying overrides for pkg polaris-kms: Could not find group 'polaris-kms' in group file
+```
+
+The cause is a `polaris-kms` line in `/etc/group`, with or without members. `--enable-kms` in
+Polaris 1.5.0 copied it there, and so do the usual steps for joining a group that lives in
+`/usr/lib/group`, such as Bazzite's own add-user-to-group page. That is fine for a group the image
+ships, like `input`, but do not use it for `polaris-kms`: that group comes with a layered package,
+rpm-ostree creates it again on every change, and it skips a group `/etc/group` already has, so the
+helper is left without its group and the change stops. It happens to any layered package's group
+the same way; rpm-ostree tracks it as
+[rpm-ostree #5639](https://github.com/coreos/rpm-ostree/issues/5639).
+
+Give the account the group through systemd's userdb, then take the line out. Run these as the
+account that streams, not in a root shell, since `$USER` names it:
+
+```bash
+sudo install -m 0644 -o root -g root /dev/null "/etc/userdb/$USER:polaris-kms.membership"
+sudo cp -a /etc/group /etc/group.before-polaris
+sudo groupdel polaris-kms
+systemctl reboot
+```
+
+If `/etc/userdb` does not exist, create it first with `sudo install -d -m 0755 /etc/userdb`. If
+`/etc/group.before-polaris` is already there, give the copy another name, such as
+`/etc/group.before-polaris.1`, so the earlier one stays. `groupdel` takes out only the line in
+`/etc/group`; the group stays in `/usr/lib/group`, where the
+package keeps it. If it prints `cannot remove entry 'polaris-kms' from /etc/group`, there was no
+line to take out. If the line named other accounts too, make the same file for each of them before
+`groupdel`. After
+the reboot `id -nG` lists `polaris-kms` again, and rpm-ostree applies changes again. With 1.5.0
+installed, do not run `--enable-kms` again after this, because it copies the line back.
+
+From 1.5.1, `sudo -H polaris --setup-host --enable-kms` gives the account the group with that file
+and never writes `/etc/group` on these hosts. When it finds the line, it keeps copies of
+`/etc/group` and `/etc/gshadow` as `/etc/group.before-polaris` and `/etc/gshadow.before-polaris`
+(with `.1`, `.2` and so on when those names are taken), gives every account on the line its own
+membership file (names with no account, and `root`, are left out), and takes the line out with
+`groupdel`; if login then still lacks the group, it puts the line back exactly as it was. Plain `sudo -H polaris --setup-host` changes nobody's groups: it says when
+the line is there and names that command. Where `/etc/nsswitch.conf` would not let login ask
+systemd (no `systemd` or no `altfiles` on the `group:` line, or an `initgroups:` line that stops
+first), `--enable-kms` stops before it changes anything and names the line that decided.
+
 ## NVIDIA KMS capture issues
 
 If KMS capture gives a black screen on NVIDIA, confirm the kernel is using:
@@ -797,6 +846,7 @@ below are stable, so they can be searched for here and in support threads.
 | `desktop_takeover_failed`, `desktop_takeover_recovery_pending` | Desktop Takeover could not start, or the previous one is still restoring the display | Wait for the host display to return; the Doctor's display warning names the reason |
 | `session_stopping`, `session_state_changed`, `launch_cancelled`, `previous_session_cleanup_pending`, `steam_shutdown_pending`, `virtual_display_recovery_pending` | The previous session, Steam, or a display is still being torn down | Wait a few seconds and launch again; restart Polaris if it persists |
 | `emulator_not_installed` | A game imported from a ROM folder names an emulator this host does not have, or the emulator file the folder points at is gone | Install the emulator from **ROM folders** under **Import Games** (Flathub emulators have an install button), or put the folder's emulator file back |
+| `app_program_missing`, `app_working_folder_missing` | The app's command names its program by a full path, or the app sets a working directory, and that path is not on the host, as when a game's build folder was replaced by a newer one | Point the app's command or working directory at where the game is now, under **Applications**, or clear the working directory |
 | `child_tracking_failed`, `no_active_session` | The app started but could not be tracked, or a resume found nothing to resume | Launch again; send a support bundle if it repeats |
 
 Moonlight clients see the same message in their own error dialog; only the code and action

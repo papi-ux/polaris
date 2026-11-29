@@ -1,0 +1,17 @@
+{
+  "api": 6,
+  "id": "eden",
+  "kind": "source",
+  "name": "Eden",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "store": "eden",
+  "installations": [
+    "native",
+    "flatpak"
+  ],
+  "recipe": {
+    "files": "eden-configured-game-folders",
+    "format": "eden-qt-gamedirs-v1"
+  }
+}

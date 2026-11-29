@@ -70,7 +70,8 @@ namespace platf::input_access {
    * usermod writes /etc/group only, so a group an ostree image defines in /usr/lib/group has to be
    * copied over before anyone can be added to it. The match is anchored on the whole name and its
    * colon, so it copies that group's line and nothing that merely starts with or contains the name.
-   * Host setup runs it for polaris-kms, and the input group's remedy prints it.
+   * The input group's remedy prints it. It is harmless for a group the image ships, and never used
+   * for polaris-kms, whose line in /etc/group stops rpm-ostree from applying any change.
    *
    * @param group The group to copy.
    */

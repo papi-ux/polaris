@@ -16,7 +16,7 @@ describe('Vulkan Video settings contract', () => {
     const advanced = webSource('configs/tabs/Advanced.vue')
     const encoder = webSource('configs/tabs/encoders/VulkanEncoder.vue')
 
-    expect(advanced).toContain('<option value="vulkan">Vulkan Video (experimental)</option>')
+    expect(advanced).toContain('<option value="vulkan">Vulkan Video (Experimental)</option>')
     expect(encoder).toContain('Auto can prefer Vulkan Video on AMD for Private Stream, after Polaris verifies the exact live GPU-native frame path, and for Gamescope Stream')
     expect(encoder).toContain('where frames reach it through system memory and it offers no AV1 or HDR')
     expect(encoder).toContain('keeps VA-API on Gamescope Stream')
@@ -41,9 +41,9 @@ describe('Vulkan Video settings contract', () => {
     const encoder = webSource('configs/tabs/encoders/VulkanEncoder.vue')
     const locale = JSON.parse(webSource('public/assets/locale/en.json')).config
 
-    expect(locale.vk_quality_default).toBe('Level 0 (default, fastest encode)')
+    expect(locale.vk_quality_default).toBe('Level 0 (Default, Fastest Encode)')
     // Every level above 0 costs encode time on each frame, and the labels say so.
-    expect(locale.vk_quality_level).toBe('Quality level {level} (more encode time)')
+    expect(locale.vk_quality_level).toBe('Quality Level {level} (More Encode Time)')
     expect(locale.vk_quality_desc).toContain('adds that time to stream latency')
     expect(locale.vk_quality_desc).toContain("one less than the driver's reported maximum")
     // The description must explain that Polaris clamps out-of-range saved values.
@@ -67,7 +67,7 @@ describe('Vulkan Video settings contract', () => {
   it('keeps the AMD tuning note in the description, not in an option every GPU sees', () => {
     const locale = JSON.parse(webSource('public/assets/locale/en.json')).config
 
-    expect(locale.vk_tune_ull).toBe('Ultra-low latency')
+    expect(locale.vk_tune_ull).toBe('Ultra-Low Latency')
     for (const key of ['vk_tune_default', 'vk_tune_hq', 'vk_tune_ll', 'vk_tune_ull']) {
       expect(locale[key]).not.toContain('AMD')
     }
@@ -100,12 +100,12 @@ describe('Vulkan Video settings contract', () => {
 
     expect(troubleshooting).toContain('doctor.advanced_evidence?.encoder_selection')
     for (const [key, label] of Object.entries({
-      doctor_detected_gpu_driver: 'Detected GPU driver',
-      doctor_encoder_policy: 'Encoder policy',
-      doctor_preferred_encoder: 'Preferred encoder',
-      doctor_fallback_encoder: 'Fallback encoder',
-      doctor_fallback_used: 'Fallback used',
-      doctor_selection_reason: 'Selection reason',
+      doctor_detected_gpu_driver: 'Detected GPU Driver',
+      doctor_encoder_policy: 'Encoder Policy',
+      doctor_preferred_encoder: 'Preferred Encoder',
+      doctor_fallback_encoder: 'Fallback Encoder',
+      doctor_fallback_used: 'Fallback Used',
+      doctor_selection_reason: 'Selection Reason',
     })) {
       expect(troubleshooting).toContain(`i18n.t('troubleshooting.${key}')`)
       expect(locale[key]).toBe(label)

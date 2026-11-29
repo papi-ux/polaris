@@ -23,6 +23,7 @@ extern "C" {
 }
 
 // local includes
+#include "play_history.h"
 #include "adaptive_bitrate.h"
 #include "config.h"
 #include "control_messages.h"
@@ -628,6 +629,13 @@ namespace stream {
     std::uint64_t launch_lifecycle_generation = 0;
     std::string device_name;
     std::string device_uuid;
+    std::string history_game_uuid;
+    std::mutex history_mutex;
+    std::atomic_bool history_started {false};
+    bool media_retired = false;
+#ifdef POLARIS_TESTS
+    play_history::journal_t *history_fixture = nullptr;
+#endif
     // The launching device's pairing-record client_family, "nova" or empty; see launch_session_t.
     std::string client_family;
     std::string session_token;
@@ -694,6 +702,37 @@ namespace stream {
     stream_packets::owner_t packet_owner {this};
   };
 
+  namespace {
+    play_history::journal_t &history_journal(session_t &session) {
+#ifdef POLARIS_TESTS
+      if (session.history_fixture) return *session.history_fixture;
+#endif
+      return play_history::host();
+    }
+
+    void note_sent_frame(session_t &session, const video::packet_raw_t &packet,
+                         stream_frame_feedback::send_disposition_e disposition) {
+      using disposition_e = stream_frame_feedback::send_disposition_e;
+      if (!packet.contains_captured_content || session.history_game_uuid.empty() ||
+          session.history_started.load(std::memory_order_relaxed) ||
+          (disposition != disposition_e::sent && disposition != disposition_e::batch_fallback)) return;
+      std::lock_guard lock(session.history_mutex);
+      if (session.media_retired || session.history_started.load(std::memory_order_relaxed)) return;
+      history_journal(session).start(session.session_generation, session.history_game_uuid, session.device_uuid, session.device_name);
+      session.history_started.store(true, std::memory_order_relaxed);
+    }
+
+    void retire_media(session_t &session) {
+      std::lock_guard lock(session.history_mutex);
+      if (session.media_retired) return;
+      session.packet_owner.close();
+      session.media_retired = true;
+      if (session.history_started.load(std::memory_order_relaxed)) {
+        history_journal(session).retire(session.session_generation);
+      }
+    }
+  }  // namespace
+
   namespace session {
     bool uses_host_process(const session_t &session) {
 #ifdef __linux__
@@ -725,7 +764,7 @@ namespace stream {
     }
 
     void close_multiseat_input(session_t &session) noexcept {
-      session.packet_owner.close();
+      retire_media(session);
       bool finish_launch = false;
       {
         std::scoped_lock lock {session.multiseat_input_binding_mutex};
@@ -2615,6 +2654,7 @@ namespace stream {
         trace_published_lowseq = lowseq;
         // Retirement is sticky, so any cancelled return above is still visible here.
         submission_record.path_finished(delivery.cancelled());
+        note_sent_frame(*session, *packet, submission_record.disposition());
         if (!delivery.cancelled()) trace_disposition = "send_loop_returned_lowseq_published";
       } catch (const std::exception &e) {
         submission_record.exception();
@@ -2854,6 +2894,11 @@ namespace stream {
     broadcast_shutdown_event->reset();
   }
 
+  /// How long the wait for a first ping blocks before it looks again at whether the host is ending the session.
+  constexpr std::chrono::milliseconds k_first_ping_stop_check {100};
+
+  int await_first_ping(session_t *session, const message_queue_t &messages, socket_e type, std::string_view expected_payload, udp::endpoint &peer);
+
   int recv_ping(session_t *session, decltype(broadcast)::ptr_t ref, socket_e type, std::string_view expected_payload, udp::endpoint &peer, std::chrono::milliseconds timeout) {
     auto messages = std::make_shared<message_queue_t::element_type>(30);
     av_session_id_t session_id = std::string {expected_payload};
@@ -2874,15 +2919,46 @@ namespace stream {
       ref->message_queue_queue->raise(type, session_id, nullptr);
     });
 
+    return await_first_ping(session, messages, type, expected_payload, peer);
+  }
+
+  /**
+   * Wait out ping_timeout for a socket's first ping, a slice at a time, and stop as soon as the host has
+   * asked the session to end. The host ends a session it is still starting when the app it launched exits
+   * at once; the wait used to sit out the whole timeout and then log a ping timeout that blamed the network.
+   * A client that leaves during setup stops the session without that request, and keeps its own report.
+   */
+  int await_first_ping(session_t *session, const message_queue_t &messages, socket_e type, std::string_view expected_payload, udp::endpoint &peer) {
+    const std::string_view socket_name = type == socket_e::video ? "video"sv : "audio"sv;
+    const auto host_ending = [session]() {
+      return session->graceful_stop_requested.load(std::memory_order_acquire);
+    };
+    const auto ended_by_host = [&]() {
+      if (!session->start_watch.timeout_reported.exchange(true)) {
+        BOOST_LOG(info) << "The host ended the stream for ["sv << session->device_name << "] before the client's first "sv
+                        << socket_name << " ping arrived"sv;
+      } else {
+        BOOST_LOG(debug) << "No "sv << socket_name << " ping either; the host had already ended the stream"sv;
+      }
+      return -1;
+    };
+
     auto start_time = std::chrono::steady_clock::now();
     auto current_time = start_time;
 
     while (current_time - start_time < config::stream.ping_timeout) {
+      if (host_ending()) {
+        return ended_by_host();
+      }
       auto delta_time = current_time - start_time;
 
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
+      auto msg_opt = messages->pop(std::min<std::chrono::steady_clock::duration>(k_first_ping_stop_check, config::stream.ping_timeout - delta_time));
       if (!msg_opt) {
-        break;
+        if (!messages->running()) {
+          break;
+        }
+        current_time = std::chrono::steady_clock::now();
+        continue;
       }
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
@@ -2906,6 +2982,9 @@ namespace stream {
       return 0;
     }
 
+    if (host_ending()) {
+      return ended_by_host();
+    }
     // Both sockets wait out the same timeout, so a client that left during its own setup would log
     // two ping timeouts that read as a network fault. That start is named once instead, and a client
     // that stayed, left only after waiting for video, or never connected still gets a real ping
@@ -2913,7 +2992,6 @@ namespace stream {
     const auto timeline = start_timeline(*session);
     const auto outcome = stream_start::classify_ping_timeout(timeline);
     const bool first_timeout = !session->start_watch.timeout_reported.exchange(true);
-    const std::string_view socket_name = type == socket_e::video ? "video"sv : "audio"sv;
     if (outcome == stream_start::k_client_left_during_setup) {
       if (first_timeout) {
         BOOST_LOG(warning) << stream_start::client_left_during_setup_message(
@@ -3169,8 +3247,26 @@ namespace stream {
       return server._sessions->front()->pingTimeout;
     }
 
+    void set_history_journal_for_tests(session_t &session, play_history::journal_t &journal) {
+      session.history_fixture = &journal;
+    }
+
+    void complete_history_frame_for_tests(session_t &session, const video::packet_raw_t &packet,
+                                          stream_frame_feedback::send_disposition_e disposition) {
+      note_sent_frame(session, packet, disposition);
+    }
+
     void set_state_for_tests(session_t &session, state_e state) {
       session.state.store(state, std::memory_order_relaxed);
+    }
+
+    int await_first_ping_for_tests(session_t &session, std::optional<std::string> ping) {
+      auto messages = std::make_shared<message_queue_t::element_type>(30);
+      if (ping) {
+        messages->raise(udp::endpoint {}, std::move(*ping));
+      }
+      udp::endpoint peer;
+      return await_first_ping(&session, messages, socket_e::video, session.video.ping_payload, peer);
     }
 
     bool control_connected_for_tests(const session_t &session) {
@@ -3433,7 +3529,7 @@ namespace stream {
     void stop(session_t &session) {
       while_starting_do_nothing(session.state);
       if (session.native_reception) session.native_reception->retire();
-      session.packet_owner.close();
+      retire_media(session);
       auto expected = state_e::RUNNING;
       const auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
       // Raised before the Space's input and its worker connection are let go. Letting go closes the
@@ -3456,7 +3552,11 @@ namespace stream {
     }
 
     void join(session_t &session) {
-      session.packet_owner.close();
+      retire_media(session);
+      // Declared before the teardown guards so disk work runs after the watchdog and locks are released.
+      auto flush_history = util::fail_guard([&session]() {
+        if (session.history_started.load(std::memory_order_relaxed)) history_journal(session).flush();
+      });
 #ifdef __linux__
       close_multiseat_input(session);
 #endif
@@ -3893,6 +3993,7 @@ namespace stream {
         launch_session.lifecycle_generation.value_or(0);
       session->device_name = launch_session.device_name;
       session->device_uuid = launch_session.unique_id;
+      if (!launch_session.watch_only && !launch_session.input_only) session->history_game_uuid = launch_session.history_game_uuid;
       session->client_family = launch_session.client_family;
       session->session_token = launch_session.session_token;
       session->frame_submission_launch_nonce = launch_session.frame_submission_launch_nonce;

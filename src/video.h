@@ -317,10 +317,11 @@ namespace video {
    * @param can_encode Whether this host has a device that can run the codec at all.
    * @param can_hdr Whether it can carry HDR10, which is the narrower question: that needs the path
    *   that hands the codec a picture on the GPU.
+   * @param sdr_source An SDR-only producer bound to this app, if known.
    * @return A sentence naming what is wrong, ready to log, or nothing when the request is servable.
    */
   std::optional<std::string> pyrowave_announce_refusal(const config_t &config, bool can_encode,
-                                                       bool can_hdr);
+                                                       bool can_hdr, pyrowave_availability::sdr_source_e sdr_source = pyrowave_availability::sdr_source_e::none);
 
   struct encoder_platform_formats_t {
     virtual ~encoder_platform_formats_t() = default;
@@ -556,6 +557,7 @@ namespace video {
     encode_session_t() = default;
     encode_session_t(encode_session_t &&other) noexcept:
         capture_display_owner {std::move(other.capture_display_owner)},
+        first_captured_frame {other.first_captured_frame},
         trace_encoder {std::exchange(other.trace_encoder, 0)},
         trace_session_generation {other.trace_session_generation},
         trace_generation_present {other.trace_generation_present},
@@ -577,6 +579,21 @@ namespace video {
 
     // Base members are destroyed after derived codec and converter resources.
     std::shared_ptr<platf::display_t> capture_display_owner;
+
+  private:
+    // One encoder instance primes its surface once. After a real conversion, repeats retain that image.
+    std::optional<int64_t> first_captured_frame;
+
+  public:
+    int convert_captured_frame(frame_t &frame, int64_t next_frame) {
+      const int result = convert(frame);
+      if (result == 0 && !first_captured_frame) first_captured_frame = next_frame;
+      return result;
+    }
+
+    bool output_contains_capture(int64_t output_frame, int64_t submitted_frame) const {
+      return first_captured_frame && *first_captured_frame <= output_frame && output_frame <= submitted_frame;
+    }
 
     // Private passive trace identities; never read by codec, pacing, capture or transport policy.
     std::uint64_t trace_encoder = 0;
@@ -689,6 +706,7 @@ namespace video {
     std::shared_ptr<const std::vector<replace_t>> replacements;
     stream_packets::destination_t channel_data = nullptr;
     bool after_ref_frame_invalidation = false;
+    bool contains_captured_content = false;  // Local provenance for this output frame.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
 
     // T1 (encode-done): stamped by encode_avcodec()/encode_nvenc() right after
@@ -1189,6 +1207,10 @@ namespace video {
   void capture_thread_for_tests(const std::vector<capture_subscriber_for_tests_t> &subscribers,
     const std::function<std::shared_ptr<platf::display_t>(platf::mem_type_e, const std::string &, const config_t &, platf::capture_failure_t &)> &open,
     const std::function<void()> &before_shutdown = {});
+
+  /// Run the synchronized encoder with the supplied capture device and normal session queues.
+  void encode_synchronized_display_for_tests(const safe::mail_t &mail, config_t config,
+                                              const std::shared_ptr<platf::display_t> &display);
 
   /**
    * The synchronized capture worker's owner retirement over sessions in this order, each a mail and

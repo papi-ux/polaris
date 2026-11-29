@@ -92,7 +92,7 @@ TEST(LinuxStreamContractTests, GamescopeOwnershipTransitionsUseOneCrossProcessLo
   EXPECT_NE(runtime.find("polaris-gamescope.lock"), std::string::npos);
   EXPECT_NE(runtime.find("POLARIS_GAMESCOPE_EXECUTABLE"), std::string::npos);
   const auto child_branch = runtime.find("if (child == 0)");
-  const auto child_exec = runtime.find("execv(gamescope_executable.c_str()", child_branch);
+  const auto child_exec = runtime.find("execve(gamescope_executable.c_str()", child_branch);
   ASSERT_NE(child_branch, std::string::npos);
   ASSERT_NE(child_exec, std::string::npos);
   const auto child_body = runtime.substr(child_branch, child_exec - child_branch);

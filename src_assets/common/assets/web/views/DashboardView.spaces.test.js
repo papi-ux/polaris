@@ -1,4 +1,5 @@
 import { mount, flushPromises } from '@vue/test-utils'
+import { routerKey } from 'vue-router'
 import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +25,8 @@ const snapshot = extra => ({ enabled: true, available: true, changing: false, fa
 const active = state => snapshot({ activity: [{ profile_id: 'a', client_id: 'device', state }] })
 const reply = data => ({ ok: true, json: async () => data })
 let wrapper, toastWrapper, spaces, platform, appPayload, pairedCerts
+const router = { push: vi.fn() }
+const routeHref = to => typeof to === 'string' ? to : to.path + (to.query ? '?' + new URLSearchParams(to.query) : '')
 beforeEach(() => {
   vi.useFakeTimers()
   shared.stats = ref(null)
@@ -50,8 +53,9 @@ afterEach(() => {
 })
 async function render(streaming = true, { attach = false, dialogs = false, stats = {} } = {}) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: messages } })
-  wrapper = mount(DashboardView, { attachTo: attach ? document.body : undefined, global: { plugins: [i18n], provide: { i18n: i18n.global },
-    stubs: { 'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' },
+  router.push.mockClear()
+  wrapper = mount(DashboardView, { attachTo: attach ? document.body : undefined, global: { plugins: [i18n], provide: { i18n: i18n.global, [routerKey]: router },
+    stubs: { 'router-link': { props: ['to'], computed: { href() { return routeHref(this.to) } }, template: '<a :href="href"><slot /></a>' },
       GaugeArc: true, QuickControls: true, ConfirmActionDialog: !dialogs } } })
   await flushPromises()
   shared.stats.value = { streaming, fps: 60, bitrate_kbps: 10000, encode_time_ms: 2, latency_ms: 5, packet_loss: 0, ...stats }
@@ -79,7 +83,7 @@ describe('Mission Control with Space sessions', () => {
     const alert = document.body.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain(message)
     expect(alert?.querySelector('img')).toBeNull()
-    expect(alert?.querySelector('button')?.getAttribute('aria-label')).toBe('Dismiss notification')
+    expect(alert?.querySelector('button')?.getAttribute('aria-label')).toBe('Dismiss Notification')
     expect(fetch.mock.calls.filter(([url]) => url === './api/apps/launch')).toHaveLength(1)
     expect(fetch.mock.calls.filter(([url]) => url === './api/epic/session')).toHaveLength(0)
   })
@@ -308,64 +312,59 @@ describe('Mission Control header, Spaces and shelf', () => {
     expect(wrapper.find('[data-dashboard-idle-hero]').exists()).toBe(false)
   })
 
-  it('features a poster on the stage without launching it, and launches only from Play', async () => {
-    appPayload = { apps: shelf, current_app: '' }
+  it('opens a poster or its title on that saved game\'s Library page by UUID, and launches only from Play', async () => {
+    // Two saved games share a name: each poster still opens its own page.
+    const twin = { uuid: 'b-2', name: 'Bravo', 'image-path': 'b2.png', 'last-launched': 10 }
+    appPayload = { apps: [...shelf, twin], current_app: '' }
     await render(false)
+    // The stage features the most recent title; posters no longer replace it.
     expect(stage().get('.mc-stage-title').text()).toBe('Alpha')
-    expect(wrapper.get('[data-dashboard-feature-app="a"]').attributes('aria-pressed')).toBe('true')
-
-    await wrapper.get('[data-dashboard-feature-app="b"]').trigger('click')
-    expect(stage().get('.mc-stage-title').text()).toBe('Bravo')
-    expect(stage().get('[data-stage-artwork] img').attributes('src')).toBe('./api/covers/image?name=Bravo')
-    expect(stage().get('[data-stage-launch]').attributes('aria-label')).toBe('Launch Bravo')
-    expect(wrapper.get('[data-dashboard-feature-app="b"]').attributes('aria-pressed')).toBe('true')
-    expect(wrapper.get('[data-dashboard-feature-app="a"]').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.find('[data-dashboard-feature-app]').exists()).toBe(false)
+    for (const uuid of ['a', 'b', 'b-2', 'c']) {
+      const poster = wrapper.get(`[data-dashboard-open-app="${uuid}"]`)
+      expect(poster.element.tagName).toBe('A')
+      expect(poster.attributes('href')).toBe(`/apps?game=${uuid}`)
+      const title = wrapper.get(`[data-dashboard-open-title="${uuid}"]`)
+      expect(title.attributes('href')).toBe(`/apps?game=${uuid}`)
+      // The poster is the one keyboard and screen reader stop; the name repeats it for a pointer.
+      expect(title.attributes('tabindex')).toBe('-1')
+      expect(title.attributes('aria-hidden')).toBe('true')
+    }
+    expect(wrapper.get('[data-dashboard-open-app="b-2"]').attributes('aria-label')).toBe('Open Bravo')
+    expect(wrapper.get('[data-dashboard-open-title="b-2"]').text()).toBe('Bravo')
+    await wrapper.get('[data-dashboard-open-app="b"]').trigger('click')
     expect(launches()).toHaveLength(0)
-
-    // A pick with no launch record is still next up; without a cover or a Steam background the
-    // stage is typographic.
-    await wrapper.get('[data-dashboard-feature-app="c"]').trigger('click')
-    expect(stage().get('.mc-kicker').text()).toBe(messages.mission_control.next_up)
-    expect(stage().find('[data-stage-artwork]').exists()).toBe(false)
-    await stage().get('[data-stage-hero]').trigger('error')
-    expect(stage().find('.mc-stage-backdrop').exists()).toBe(false)
-
-    // A refresh that drops the pick returns the stage to the most recent title.
-    appPayload = { apps: shelf.slice(0, 2), current_app: '' }
-    await wrapper.vm.refreshApps(); await flushPromises()
     expect(stage().get('.mc-stage-title').text()).toBe('Alpha')
-    expect(launches()).toHaveLength(0)
 
-    // Play launches its own title; afterwards the stage follows the launch record, not the old pick.
+    // Play launches its own title; afterwards the stage follows the launch record.
     const base = fetch.getMockImplementation()
     fetch.mockImplementation(async (url, options) => (url === './api/apps/launch' ? reply({ status: true }) : base(url, options)))
-    appPayload = { apps: shelf, current_app: '' }
-    await wrapper.vm.refreshApps(); await flushPromises()
-    await wrapper.get('[data-dashboard-feature-app="b"]').trigger('click')
-    appPayload = { apps: [{ ...shelf[2], 'last-launched': 40 }, ...shelf.slice(0, 2)], current_app: '' }
+    appPayload = { apps: [{ ...shelf[2], 'last-launched': 40 }, ...shelf.slice(0, 2), twin], current_app: '' }
     await wrapper.get('[data-dashboard-launch-app="c"]').trigger('click'); await flushPromises()
     expect(launches().map(([, options]) => JSON.parse(options.body).uuid)).toEqual(['c'])
     expect(stage().get('.mc-stage-title').text()).toBe('Charlie')
-    expect(wrapper.get('[data-dashboard-feature-app="c"]').attributes('aria-pressed')).toBe('true')
   })
 
-  it('features the poster for a tap that began while Play was hidden, even when its click lands on Play', async () => {
+  it('opens the game page for a tap that began while Play was hidden, even when its click lands on Play', async () => {
     appPayload = { apps: shelf, current_app: '' }
     await render(false)
     // The finger went down on the poster; the browser then delivers the click to the revealed Play.
     // test-utils cannot set a click's detail, so these pointer clicks are dispatched directly.
     const pointerClick = async selector => { wrapper.get(selector).element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })); await flushPromises() }
-    await wrapper.get('[data-dashboard-feature-app="b"]').trigger('pointerdown')
+    await wrapper.get('[data-dashboard-open-app="b"]').trigger('pointerdown')
     await pointerClick('[data-dashboard-launch-app="b"]')
     expect(launches()).toHaveLength(0)
-    expect(stage().get('.mc-stage-title').text()).toBe('Bravo')
+    expect(router.push).toHaveBeenLastCalledWith({ path: '/apps', query: { game: 'b' } })
+    expect(stage().get('.mc-stage-title').text()).toBe('Alpha')
     // A press that began on the shown Play launches, and so does keyboard activation (detail 0).
+    router.push.mockClear()
     const base = fetch.getMockImplementation()
     fetch.mockImplementation(async (url, options) => (url === './api/apps/launch' ? reply({ status: true }) : base(url, options)))
     await wrapper.get('[data-dashboard-launch-app="b"]').trigger('pointerdown')
     await pointerClick('[data-dashboard-launch-app="b"]')
     await wrapper.get('[data-dashboard-launch-app="c"]').trigger('click'); await flushPromises()
     expect(launches().map(([, options]) => JSON.parse(options.body).uuid)).toEqual(['b', 'c'])
+    expect(router.push).not.toHaveBeenCalled()
   })
 
   it('inside Nova\'s Host Console hands Play to Nova, hides the guide link and starts nothing on the host', async () => {
@@ -497,17 +496,32 @@ describe('Mission Control stage', () => {
     await render()
     const stage = wrapper.get('[data-mission-stage]')
     expect(stage.get('.mc-stage-title').text()).toBe('Control Ultimate Edition')
-    expect(stage.get('[data-stage-artwork] img').attributes('src')).toBe('./api/covers/image?name=Control%20Ultimate%20Edition')
+    expect(stage.get('[data-stage-artwork] img').attributes('src')).toBe('./api/apps/app-6/artwork/poster?media=current')
     expect(stage.get('[data-stage-hero]').attributes('src')).toBe('./api/apps/app-6/artwork/hero')
     expect(stage.get('[data-stage-logo]').attributes('src')).toBe('./api/apps/app-6/artwork/logo')
     expect(stage.get('.mc-stage-title').attributes('data-title-step')).toBe('medium')
     // Without a Steam background the softened cover stands in; a cover that fails as well leaves a
     // typographic stage: no backdrop, no key art.
     await stage.get('[data-stage-hero]').trigger('error')
-    expect(stage.get('.mc-stage-backdrop').attributes('src')).toBe('./api/covers/image?name=Control%20Ultimate%20Edition')
+    expect(stage.get('.mc-stage-backdrop').attributes('src')).toBe('./api/apps/app-6/artwork/poster?media=current')
     await stage.get('.mc-stage-backdrop').trigger('error')
     expect(stage.find('.mc-stage-backdrop').exists()).toBe(false)
     expect(stage.find('[data-stage-artwork]').exists()).toBe(false)
+  })
+
+  it('updates an open shelf and stage after a namesake poster is replaced in another tab', async () => {
+    appPayload = { apps: [{ uuid: 'one', name: 'Twin' }, { uuid: 'two', name: 'Twin', 'last-launched': 7 }],
+      current_app: '', artwork_revisions: { one: 'unchanged', two: 'before' } }
+    await render(false)
+    const stagePoster = () => wrapper.get('[data-stage-artwork] img').attributes('src')
+    expect(stagePoster()).toBe('./api/apps/two/artwork/poster?media=current&v=before')
+    appPayload.artwork_revisions = { one: 'unchanged', two: 'after' }
+    window.dispatchEvent(new StorageEvent('storage', { key: 'polaris-library-artwork-changed' }))
+    await flushPromises()
+    expect(stagePoster()).toBe('./api/apps/two/artwork/poster?media=current&v=after')
+    const shelf = wrapper.findAll('[data-poster-image] img').map(img => img.attributes('src'))
+    expect(shelf).toContain('./api/apps/one/artwork/poster?media=current&v=unchanged')
+    expect(shelf).toContain('./api/apps/two/artwork/poster?media=current&v=after')
   })
 
   it('renders an unreported GPU temperature and power as dashes in the idle reading', async () => {
@@ -520,7 +534,7 @@ describe('Mission Control stage', () => {
   })
 
   it('keeps a title without a cover typographic', async () => {
-    appPayload = { apps: [{ uuid: 'plain', name: 'Plain Game', 'last-launched': 5 }], current_app: '' }
+    appPayload = { apps: [{ uuid: 'plain', name: 'Plain Game', 'last-launched': 5 }], current_app: '', artwork_missing_poster: ['plain'] }
     await render(false)
     const stage = wrapper.get('[data-dashboard-idle-hero]')
     expect(stage.get('.mc-stage-title').text()).toBe('Plain Game')
@@ -588,7 +602,7 @@ describe('Mission Control live session card', () => {
     appPayload = running
     await render(true, { stats: { ...live, session_elapsed_s: 720 } })
     expect(card().get('[data-session-title]').text()).toBe('Hades')
-    expect(card().get('[data-session-art]').attributes('src')).toBe('./api/covers/image?name=Hades')
+    expect(card().get('[data-session-art]').attributes('src')).toBe('./api/apps/game/artwork/poster?media=current')
     expect(card().get('[data-session-device] dd').text()).toBe('Handheld · Moonlight / Artemis')
     expect(card().get('[data-session-elapsed] dd').text()).toBe('12 min')
     shared.stats.value = { streaming: false }
@@ -642,8 +656,9 @@ describe('Mission Control Steam launch note', () => {
     appPayload = { apps: [hades, control], current_app: '' }
     await render(false)
     expect(wrapper.get('[data-steam-launch-note]').text()).toBe(note)
-    await wrapper.get('[data-dashboard-feature-app="control"]').trigger('click')
-    await flushPromises()
+    // Opening another poster leaves the stage; once Control is the most recent, the note goes.
+    appPayload = { apps: [{ ...control, 'last-launched': 3 }, hades], current_app: '' }
+    await wrapper.vm.refreshApps(); await flushPromises()
     expect(wrapper.find('[data-steam-launch-note]').exists()).toBe(false)
   })
 

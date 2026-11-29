@@ -12,6 +12,8 @@
 #ifdef __linux__
 
   #include "cage_display_router.h"
+  #include "input/inputtino_wayland_virtual_input.h"
+  #include "src/config.h"
 
   #include <optional>
   #include <string>
@@ -32,7 +34,7 @@ namespace stream_runtime {
       const std::string &session_instance_id,
       int requested_refresh_hz
     ) {
-      return cage_display_router::start(
+      const bool started = cage_display_router::start(
         width,
         height,
         refresh_hz,
@@ -42,6 +44,12 @@ namespace stream_runtime {
         session_instance_id,
         requested_refresh_hz
       );
+      if (started && config::input.keyboard) {
+        // Clients bind wl_keyboard when the seat gains this capability. Creating it on key-down
+        // can leave the first press only in wl_keyboard.enter's array of already-held keys.
+        platf::labwc_input().prepare_keyboard();
+      }
+      return started;
     }
 
     bool is_running() {
@@ -58,10 +66,14 @@ namespace stream_runtime {
 
     void stop() {
       cage_display_router::stop();
+      if (!is_running()) {
+        platf::labwc_input().reset();
+      }
     }
 
     void reset_after_external_stop() {
       cage_display_router::reset_after_external_stop();
+      platf::labwc_input().reset();
     }
 
     std::string wayland_socket() {

@@ -632,17 +632,16 @@ TEST(EmulatorLibraryResolve, OnlyACommandPolarisWroteIsReplaced) {
   EXPECT_FALSE(emulator_library::single_quoted_token("/opt/Eden.AppImage"));
 }
 
-TEST(EmulatorInstall, FlatpakRunsForTheAccountFromFlathubWithoutAShell) {
-  EXPECT_EQ(emulator_install::remotes_argv("/usr/bin/flatpak"), (std::vector<std::string> {"/usr/bin/flatpak", "remotes", "--user", "--columns=name"}));
-  EXPECT_EQ(emulator_install::remote_add_argv("/usr/bin/flatpak"),
-            (std::vector<std::string> {"/usr/bin/flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"}));
-  EXPECT_EQ(emulator_install::install_argv("/usr/bin/flatpak", "dev.eden_emu.eden"),
-            (std::vector<std::string> {"/usr/bin/flatpak", "install", "--user", "--noninteractive", "-y", "flathub", "dev.eden_emu.eden"}));
-
-  EXPECT_TRUE(emulator_install::remote_listed("fedora\nflathub\n", "flathub"));
-  EXPECT_TRUE(emulator_install::remote_listed("  flathub  ", "flathub"));
-  EXPECT_FALSE(emulator_install::remote_listed("flathub-beta\nfedora\n", "flathub"));
-  EXPECT_FALSE(emulator_install::remote_listed("", "flathub"));
+TEST(EmulatorInstall, OnlyTheStableUserRefFromTheVerifiedFlathubRemoteIsInstallable) {
+  using namespace emulator_install;
+  EXPECT_EQ(remotes_argv("/usr/bin/flatpak"), (std::vector<std::string>{"/usr/bin/flatpak","remotes","--user","--show-disabled","--columns=name,url,options"}));
+  EXPECT_EQ(remote_add_argv("/usr/bin/flatpak"), (std::vector<std::string>{"/usr/bin/flatpak","remote-add","--user","--if-not-exists","flathub","https://dl.flathub.org/repo/flathub.flatpakrepo"}));
+  EXPECT_EQ(install_argv("/usr/bin/flatpak"), (std::vector<std::string>{"/usr/bin/flatpak","install","--user","--noninteractive","-y","--app","flathub","io.mgba.mGBA//stable"}));
+  EXPECT_EQ(flathub_state("flathub-beta\thttps://dl.flathub.org/beta-repo\n"),remote_e::missing);
+  EXPECT_EQ(flathub_state("flathub\thttps://dl.flathub.org/repo/\n"),remote_e::trusted);
+  EXPECT_EQ(flathub_state("flathub\thttps://example.invalid/repo/\n"),remote_e::unsuitable);
+  EXPECT_EQ(flathub_state("flathub\thttps://dl.flathub.org/repo/\tno-gpg-verify\n"),remote_e::unsuitable);
+  EXPECT_EQ(flathub_state("flathub\thttps://dl.flathub.org/repo/\tdisabled\n"),remote_e::unsuitable);
 }
 
 TEST(EmulatorInstall, AFailureSaysWhatWasTriedAndWhatFlatpakSaid) {
@@ -661,87 +660,69 @@ TEST(EmulatorInstall, AFailureSaysWhatWasTriedAndWhatFlatpakSaid) {
             "Installing Eden from Flathub failed (exit status 1).");
 }
 
-TEST(EmulatorInstall, AJobAddsFlathubOnlyWhenMissingAndOneRunsPerEmulator) {
-  const auto *eden = emulator_library::find_preset("eden");
-  const auto *dolphin = emulator_library::find_preset("dolphin");
-  ASSERT_NE(eden, nullptr);
-  ASSERT_NE(dolphin, nullptr);
-
-  std::mutex calls_mutex;
+TEST(EmulatorInstall, ChecksTheRemoteRedetectsAndRetainsIndependentTerminalOutcomes) {
+  using namespace emulator_install;
+  const auto &mgba = *emulator_library::find_preset("mgba");
+  bool present = false, committed = false, fail = false, unsigned_remote = false;
   std::vector<std::string> calls;
-  std::string remotes_output = "fedora\n";
-  std::promise<void> release_install;
-  auto released = release_install.get_future().share();
-  std::atomic<bool> hold_install {false};
-  emulator_install::runner_t runner = [&](const std::vector<std::string> &argv, std::chrono::milliseconds) {
-    {
-      std::lock_guard lock(calls_mutex);
-      calls.push_back(argv.at(1) + (argv.size() > 1 ? " " + argv.back() : ""));
-    }
-    if (argv.at(1) == "remotes") {
-      return emulator_install::run_result_t {0, false, remotes_output};
-    }
-    if (argv.at(1) == "install" && hold_install) {
-      released.wait();
-    }
-    if (argv.at(1) == "install" && argv.back() == "org.DolphinEmu.dolphin-emu") {
-      return emulator_install::run_result_t {1, false, "error: Unable to load summary from remote flathub\n"};
-    }
-    return emulator_install::run_result_t {0, false, ""};
+  runner_t run = [&](const auto &args, auto, std::stop_token) -> run_result_t {
+    calls.push_back(args.at(1));
+    if (args.at(1) == "remotes")
+      return {0,false,present ? std::string("flathub\thttps://dl.flathub.org/repo/") + (unsigned_remote ? "\tno-gpg-verify" : "") : ""};
+    if (args.at(1) == "remote-add") present = true;
+    if (fail && args.at(1) == "install") return {1,false,"error: The download failed."};
+    return {0,false,{}};
   };
-  std::optional<std::string> flatpak = "/usr/bin/flatpak";
-  emulator_install::installer_t installer {runner, [&]() {
-                                             return flatpak;
-                                           }};
-
-  // Nothing to install without Flatpak, or for a preset with no Flatpak id.
-  flatpak.reset();
-  EXPECT_FALSE(installer.installable(*eden));
-  EXPECT_EQ(installer.start(*eden, {}), emulator_install::start_e::not_installable);
-  flatpak = "/usr/bin/flatpak";
-  auto no_flatpak_id = *eden;
-  no_flatpak_id.flatpak_id = {};
-  EXPECT_FALSE(installer.installable(no_flatpak_id));
-  EXPECT_TRUE(installer.installable(*eden));
-  EXPECT_FALSE(installer.job("eden").has_value());
-
-  // Flathub is added for the account first, then the emulator installs and its entries follow.
-  std::vector<std::string> installed;
-  const auto on_installed = [&](const emulator_library::preset_t &preset) {
-    std::lock_guard lock(calls_mutex);
-    installed.emplace_back(preset.id);
+  std::optional<std::string> tool;
+  installer_t installer(run,[&] { return tool; });
+  auto detect = [&] { return committed; };
+  EXPECT_EQ(installer.start(mgba,detect), start_e::not_installable);
+  tool = "/usr/bin/flatpak";
+  EXPECT_EQ(installer.start(*emulator_library::find_preset("eden"),detect), start_e::not_installable);
+  auto wrong_package = mgba; wrong_package.flatpak_id = "other.application";
+  EXPECT_FALSE(installer.installable(wrong_package));
+  auto finish = [&] {
+    ASSERT_EQ(installer.start(mgba,detect),start_e::started);
+    ASSERT_TRUE(installer.wait_idle_for_tests(std::chrono::seconds(5)));
   };
-  hold_install = true;
-  ASSERT_EQ(installer.start(*eden, on_installed), emulator_install::start_e::started);
-  ASSERT_TRUE(installer.job("eden").has_value());
-  EXPECT_EQ(installer.job("eden")->state, emulator_install::state_e::installing);
-  EXPECT_GT(installer.job("eden")->started_at, 0);
-  EXPECT_EQ(installer.job("eden")->finished_at, 0);
-  EXPECT_EQ(installer.start(*eden, on_installed), emulator_install::start_e::already_running);
-  release_install.set_value();
-  ASSERT_TRUE(installer.wait_idle_for_tests(std::chrono::seconds {10}));
-  hold_install = false;
-  EXPECT_EQ(calls, (std::vector<std::string> {"remotes --columns=name", "remote-add https://dl.flathub.org/repo/flathub.flatpakrepo", "install dev.eden_emu.eden"}));
-  EXPECT_EQ(installed, (std::vector<std::string> {"eden"}));
-  auto job = installer.job("eden");
-  ASSERT_TRUE(job.has_value());
-  EXPECT_EQ(job->state, emulator_install::state_e::installed);
-  EXPECT_EQ(job->message, "Eden is installed.");
-  EXPECT_GE(job->finished_at, job->started_at);
+  committed = true; finish();
+  EXPECT_EQ(calls,(std::vector<std::string>{"remotes","remote-add","remotes","install"}));
+  auto job = installer.job("mgba").value();
+  EXPECT_EQ(job.state,state_e::installed);
+  EXPECT_GE(job.finished_at,job.started_at);
+  committed = false; fail = true; calls.clear(); finish();
+  EXPECT_EQ(calls,(std::vector<std::string>{"remotes","install"}));
+  EXPECT_EQ(installer.job("mgba")->message,"Installing mGBA from Flathub failed: The download failed.");
+  fail = false; finish();
+  EXPECT_EQ(installer.job("mgba")->state,state_e::failed);
+  EXPECT_NE(installer.job("mgba")->message.find("could not detect"),std::string::npos);
+  unsigned_remote = true; calls.clear(); finish();
+  EXPECT_EQ(calls,(std::vector<std::string>{"remotes"}));
+  EXPECT_EQ(installer.job("mgba")->state,state_e::failed);
+}
 
-  // With Flathub listed nothing is added, and a failure keeps Flatpak's reason and skips the entries.
-  calls.clear();
-  remotes_output = "fedora\nflathub\n";
-  ASSERT_EQ(installer.start(*dolphin, on_installed), emulator_install::start_e::started);
-  ASSERT_TRUE(installer.wait_idle_for_tests(std::chrono::seconds {10}));
-  EXPECT_EQ(calls, (std::vector<std::string> {"remotes --columns=name", "install org.DolphinEmu.dolphin-emu"}));
-  EXPECT_EQ(installed, (std::vector<std::string> {"eden"}));
-  job = installer.job("dolphin");
-  ASSERT_TRUE(job.has_value());
-  EXPECT_EQ(job->state, emulator_install::state_e::failed);
-  EXPECT_EQ(job->message, "Installing Dolphin from Flathub failed: Unable to load summary from remote flathub");
-
-  // A finished job does not block trying again.
-  EXPECT_EQ(installer.start(*dolphin, {}), emulator_install::start_e::started);
-  ASSERT_TRUE(installer.wait_idle_for_tests(std::chrono::seconds {10}));
+TEST(EmulatorInstall, CancellationIsBoundToTheRunningGenerationAndWaitsForTheChild) {
+  using namespace emulator_install;
+  std::promise<void> entered;
+  auto ready = entered.get_future();
+  runner_t run = [&](const auto &args, auto, std::stop_token stop) -> run_result_t {
+    if (args.at(1) == "remotes") return {0,false,"flathub\thttps://dl.flathub.org/repo/\n"};
+    entered.set_value();
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    std::condition_variable_any signal;
+    signal.wait(lock,stop,[] { return false; });
+    return {1,false,{}};
+  };
+  installer_t installer(run,[] { return std::optional<std::string>{"/usr/bin/flatpak"}; });
+  const auto &mgba = *emulator_library::find_preset("mgba");
+  ASSERT_EQ(installer.start(mgba,[] { return false; }), start_e::started);
+  ASSERT_EQ(ready.wait_for(std::chrono::seconds(5)),std::future_status::ready);
+  const auto generation = installer.job("mgba")->generation;
+  EXPECT_EQ(installer.start(mgba,[] { return false; }), start_e::already_running);
+  EXPECT_FALSE(installer.cancel(generation-1));
+  EXPECT_TRUE(installer.cancel(generation));
+  ASSERT_TRUE(installer.wait_idle_for_tests(std::chrono::seconds(5)));
+  EXPECT_EQ(installer.job("mgba")->state,state_e::cancelled);
+  EXPECT_FALSE(installer.cancel(generation));
 }

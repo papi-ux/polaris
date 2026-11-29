@@ -525,7 +525,8 @@ namespace confighttp::validation {
     return merged;
   }
 
-  bool validate_app_payload(const nlohmann::json &payload, std::string &error) {
+  static bool validate_app_fields(const nlohmann::json &payload, std::string &error,
+                                  bool saved_catalog_source, bool saved_game_category) {
     if (!payload.is_object()) {
       error = "App payload must be a JSON object";
       return false;
@@ -693,7 +694,8 @@ namespace confighttp::validation {
           return false;
         }
 
-        if (!contains(source_values, std::string_view {value.get<std::string>()})) {
+        if (!contains(source_values, std::string_view {value.get_ref<const std::string &>()}) &&
+            !(saved_catalog_source && value == "catalog")) {
           error = "source must be one of manual, steam, lutris, heroic, emulator, or epic_launcher";
           return false;
         }
@@ -705,7 +707,8 @@ namespace confighttp::validation {
           return false;
         }
 
-        if (!contains(category_values, std::string_view {value.get<std::string>()})) {
+        if (!contains(category_values, std::string_view {value.get_ref<const std::string &>()}) &&
+            !(saved_game_category && value == "game")) {
           error = "game-category is not recognized";
           return false;
         }
@@ -717,6 +720,72 @@ namespace confighttp::validation {
       }
     }
 
+    return true;
+  }
+
+  bool validate_app_payload(const nlohmann::json &payload, std::string &error) {
+    return validate_app_fields(payload, error, false, false);
+  }
+
+  bool prepare_app_payload_for_save(nlohmann::json &payload, const nlohmann::json &saved_apps, std::string &error) {
+    const auto uuid = payload.find("uuid");
+    const nlohmann::json *saved = nullptr;
+    if (uuid != payload.end() && uuid->is_string() && !uuid->get_ref<const std::string &>().empty()) {
+      for (const auto &row : saved_apps) {
+        const auto id = row.find("uuid");
+        if (id == row.end() || *id != *uuid) continue;
+        if (saved) {
+          error = "More than one saved application has this UUID";
+          return false;
+        }
+        saved = &row;
+      }
+    }
+    if (!saved) return validate_app_payload(payload, error);
+
+    const bool saved_game = saved->value("game-category", nlohmann::json(nullptr)) == "game";
+    const bool catalog = saved->value("source", nlohmann::json(nullptr)) == "catalog";
+    if (catalog) {
+      for (const auto *key : {"catalog-source-id", "catalog-record-id"}) {
+        const auto id = saved->find(key);
+        if (id == saved->end() || !id->is_string() || id->get_ref<const std::string &>().empty()) {
+          error = "The saved catalog source binding is incomplete";
+          return false;
+        }
+      }
+      if (!saved->contains("catalog-launch") || !saved->at("catalog-launch").is_object()) {
+        error = "The saved catalog launch binding is incomplete";
+        return false;
+      }
+    }
+    if (!validate_app_fields(payload, error, catalog, saved_game)) return false;
+
+    // An API 2 import owns both the typed target and its executable projection.
+    // Older editors can omit these fields. A stale or changed route needs a new review.
+    if (catalog) {
+      // The editor initializes unused command controls even when the importer
+      // saved only the other form. Preserve the original field presence.
+      if (!saved->contains("cmd") && payload.contains("cmd") && payload.at("cmd") == "") {
+        payload.erase("cmd");
+      }
+      const auto detached = payload.find("detached");
+      if (!saved->contains("detached") && detached != payload.end() && detached->is_array() && detached->empty()) {
+        payload.erase(detached);
+      }
+      constexpr std::array binding_keys {"source", "catalog-source-id", "catalog-record-id", "catalog-launch", "cmd", "detached"};
+      for (const auto *key : binding_keys) {
+        const auto submitted = payload.find(key);
+        const auto original = saved->find(key);
+        if (submitted != payload.end() && (original == saved->end() || *submitted != *original)) {
+          error = "The saved catalog binding changed. Reopen the game and review its launch target.";
+          return false;
+        }
+      }
+      for (const auto *key : binding_keys) {
+        if (saved->contains(key) && !payload.contains(key)) payload[key] = saved->at(key);
+      }
+    }
+    if (saved_game && !payload.contains("game-category")) payload["game-category"] = "game";
     return true;
   }
 

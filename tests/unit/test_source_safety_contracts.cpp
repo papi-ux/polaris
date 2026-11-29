@@ -16,6 +16,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1763,26 +1764,44 @@ TEST(SourceSafetyContracts, BothParsedDoorsUseOwnedAppContextAndResumeRefusesPin
   const auto resume = source.find("  void resume(bool &host_audio,");
   ASSERT_NE(launch, std::string::npos);
   ASSERT_NE(resume, std::string::npos);
-  for (const auto door : {launch, resume}) {
-    const auto parsed = source.find("auto launch_session = make_launch_session(", door);
-    const auto verified = source.find("auto named_cert_p = get_verified_cert(request);", door);
-    const auto profile = source.find("if (handle_profile_launch(", door);
-    const auto owned = source.find("std::optional<proc::ctx_t> topology_app;", door);
-    ASSERT_NE(parsed, std::string::npos);
-    ASSERT_NE(owned, std::string::npos);
+  const auto cancel = source.find("  void cancel(", resume);
+  ASSERT_NE(cancel, std::string::npos);
+  ASSERT_LT(launch, resume);
+  const auto text = std::string_view {source};
+  const auto launch_body = text.substr(launch, resume - launch);
+  const auto resume_body = text.substr(resume, cancel - resume);
+  const auto expect_owned_context = [](std::string_view body, std::string_view declaration) {
+    const auto verified = body.find("auto named_cert_p = get_verified_cert(request);");
+    const auto profile = body.find("if (handle_profile_launch(");
+    const auto owned = body.find(declaration);
+    const auto running = body.find("topology_app = proc::proc.running_app_context();");
+    const auto parsed = body.find("auto launch_session = make_launch_session(");
+    ASSERT_NE(verified, std::string_view::npos);
+    ASSERT_NE(profile, std::string_view::npos);
+    ASSERT_NE(owned, std::string_view::npos);
+    ASSERT_NE(running, std::string_view::npos);
+    ASSERT_NE(parsed, std::string_view::npos);
     EXPECT_LT(verified, owned);
     EXPECT_LT(profile, owned);
-    EXPECT_LT(owned, parsed);
-    const auto parse_end = source.find(";", parsed);
-    EXPECT_LT(source.find("topology_app ? &*topology_app : nullptr", parsed), parse_end);
-  }
-  const auto resume_guard = source.find("proc::refuse_app_launch_as_before_launch(", resume);
-  const auto owner_gate = source.find("!proc::proc.is_session_owner(named_cert_p->uuid)", resume);
-  const auto token_gate = source.find("!session_token_matches_request(", resume);
-  const auto codec = source.find("if (refuse_declared_codec(*launch_session))", resume);
-  const auto capture = source.find("display_device::configure_display(", resume);
-  ASSERT_NE(resume_guard, std::string::npos);
-  EXPECT_LT(resume_guard, source.find("  void cancel(", resume));
+    EXPECT_LE(owned, running);
+    EXPECT_LT(running, parsed);
+    const auto parse_end = body.find(';', parsed);
+    ASSERT_NE(parse_end, std::string_view::npos);
+    EXPECT_NE(body.substr(parsed, parse_end - parsed).find("topology_app ? &*topology_app : nullptr"), std::string_view::npos);
+  };
+  expect_owned_context(launch_body, "std::optional<proc::ctx_t> topology_app;");
+  expect_owned_context(resume_body, "const auto topology_app = proc::proc.running_app_context();");
+
+  const auto resume_guard = resume_body.find("proc::refuse_app_launch_as_before_launch(");
+  const auto owner_gate = resume_body.find("!proc::proc.is_session_owner(named_cert_p->uuid)");
+  const auto token_gate = resume_body.find("!session_token_matches_request(");
+  const auto codec = resume_body.find("if (refuse_declared_codec(*launch_session))");
+  const auto capture = resume_body.find("display_device::configure_display(");
+  ASSERT_NE(resume_guard, std::string_view::npos);
+  ASSERT_NE(owner_gate, std::string_view::npos);
+  ASSERT_NE(token_gate, std::string_view::npos);
+  ASSERT_NE(codec, std::string_view::npos);
+  ASSERT_NE(capture, std::string_view::npos);
   EXPECT_LT(owner_gate, resume_guard);
   EXPECT_LT(token_gate, resume_guard);
   EXPECT_LT(resume_guard, codec);

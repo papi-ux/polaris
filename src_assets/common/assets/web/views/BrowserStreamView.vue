@@ -10,8 +10,8 @@
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <span class="meta-pill">LAN only</span>
-          <span class="meta-pill">Zero install</span>
+          <span class="meta-pill">LAN Only</span>
+          <span class="meta-pill">Zero Install</span>
           <span class="meta-pill border-warning/30 bg-warning/10 text-warning-bright">Controller via Nova</span>
         </div>
       </div>
@@ -20,19 +20,19 @@
         <article class="surface-subtle p-4">
           <div class="text-xs font-semibold uppercase text-storm">Best for</div>
           <div class="mt-3 grid gap-2 text-sm text-silver sm:grid-cols-2">
-            <span class="data-pill">Touch-first checks</span>
-            <span class="data-pill">Desktop and launchers</span>
-            <span class="data-pill">Strategy or card games</span>
-            <span class="data-pill">Quick host smoke tests</span>
+            <span class="data-pill">Touch-First Checks</span>
+            <span class="data-pill">Desktop and Launchers</span>
+            <span class="data-pill">Strategy or Card Games</span>
+            <span class="data-pill">Quick Host Smoke Tests</span>
           </div>
         </article>
         <article class="surface-subtle border-warning/20 bg-warning/5 p-4">
           <div class="text-xs font-semibold uppercase text-warning-bright">Use Nova or Moonlight for</div>
           <div class="mt-3 grid gap-2 text-sm text-silver sm:grid-cols-2">
-            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Retroid controls</span>
-            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Controller-first games</span>
-            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Competitive action</span>
-            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">WAN streaming</span>
+            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Retroid Controls</span>
+            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Controller-First Games</span>
+            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">Competitive Action</span>
+            <span class="data-pill border-warning/20 bg-warning/10 text-warning-bright">WAN Streaming</span>
           </div>
         </article>
       </div>
@@ -85,7 +85,7 @@
               class="mt-2 w-full rounded-lg border border-storm/25 bg-void px-3 py-2 text-sm text-silver focus:border-ice focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               :disabled="Boolean(session) || connecting || appsLoading"
             >
-              <option value="">{{ appsLoading ? 'Loading apps' : 'Choose an app' }}</option>
+              <option value="">{{ appsLoading ? 'Loading apps' : 'Choose an App' }}</option>
               <option v-for="app in apps" :key="app.uuid" :value="app.uuid">
                 {{ formatBrowserStreamAppOption(app) }}
               </option>
@@ -95,7 +95,7 @@
             to="/pin?method=OTP"
             class="focus-ring inline-flex h-10 items-center justify-center rounded-lg border border-warning/25 bg-warning/10 px-3 text-sm font-medium text-warning-bright transition-colors hover:border-warning-bright/50 hover:text-warning-bright"
           >
-            Nova/Moonlight setup
+            Nova/Moonlight Setup
           </router-link>
         </div>
         <div v-if="selectedAppFit" class="mt-3 flex flex-col gap-2 rounded-lg border border-storm/20 bg-void/40 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -112,7 +112,7 @@
       <div class="mt-4 rounded-lg border border-storm/20 bg-deep/40 p-4">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <div class="text-xs font-semibold uppercase text-storm">Stream profile</div>
+            <div class="text-xs font-semibold uppercase text-storm">Stream Profile</div>
             <div class="mt-1 text-sm text-silver">{{ selectedProfile.description }}</div>
           </div>
           <span class="meta-pill whitespace-nowrap">{{ selectedProfile.detail }}</span>
@@ -173,7 +173,7 @@
                   class="focus-ring rounded-lg border border-white/20 bg-black/70 px-4 py-3 text-sm font-semibold text-silver shadow-lg backdrop-blur transition-colors hover:border-ice/60 hover:text-ice sm:px-3 sm:py-2 sm:text-xs"
                   @click="toggleGameModeStats"
                 >
-                  {{ showGameModeStats ? 'Hide stats' : 'Stats' }}
+                  {{ showGameModeStats ? 'Hide Stats' : 'Stats' }}
                 </button>
                 <button
                   type="button"
@@ -219,7 +219,7 @@
             <div class="mt-2 text-sm text-silver">{{ status.codecs?.audio?.label || 'Opus' }}</div>
           </div>
           <div class="surface-subtle p-4">
-            <div class="text-xs font-semibold uppercase text-storm">Live stats</div>
+            <div class="text-xs font-semibold uppercase text-storm">Live Stats</div>
             <dl class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm text-silver">
               <dt class="text-storm">FPS</dt><dd class="text-right">{{ stats.fps }}</dd>
               <dt class="text-storm">Bitrate</dt><dd class="text-right">{{ stats.bitrateKbps }} kbps</dd>
@@ -243,7 +243,7 @@
           :disabled="!canStart || connecting"
           @click="start"
         >
-          {{ connecting ? 'Starting' : 'Start browser stream' }}
+          {{ connecting ? 'Starting' : 'Start Browser Stream' }}
         </button>
         <button
           type="button"
@@ -354,7 +354,7 @@ const stats = reactive({
 const runtimeLabel = computed(() => {
   if (status.value.available) return 'Ready'
   if (status.value.state === 'disabled') return 'Disabled'
-  if (status.value.state === 'not_built') return 'Not built'
+  if (status.value.state === 'not_built') return 'Not Built'
   if (status.value.state === 'backend_pending') return 'Standby'
   return 'Pending'
 })
@@ -404,7 +404,7 @@ const supportMessage = computed(() => {
     return appsLoading.value ? 'Loading applications.' : 'Choose an app to start an instant LAN browser session.'
   }
   if (selectedAppFit.value) {
-    return `${selectedApp.value?.name || 'Selected app'}: ${selectedAppFit.value.description}`
+    return `${selectedApp.value?.name || 'Selected App'}: ${selectedAppFit.value.description}`
   }
   return readiness.value.message
 })

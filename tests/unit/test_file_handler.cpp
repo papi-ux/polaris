@@ -274,6 +274,49 @@ TEST_F(FileHandlerSeedTests, MissingTemplateDoesNotCreateAFile) {
   EXPECT_FALSE(std::filesystem::exists(destination));
 }
 
+TEST(FileHandlerUnwritableReason, NamesEachCaseWithItsPath) {
+  using file_handler::unwritable_file_reason;
+  const std::filesystem::path library {"/srv/player/.config/polaris/apps.json"};
+  EXPECT_EQ(unwritable_file_reason(library, {}), "");
+  EXPECT_EQ(unwritable_file_reason(library, {.owner_writable = false}),
+    "/srv/player/.config/polaris/apps.json is a read-only file, so Polaris cannot change it. "
+    "Make it writable, for example with chmod u+w /srv/player/.config/polaris/apps.json.");
+  EXPECT_EQ(unwritable_file_reason(library, {.is_link = true, .link_target = "/nix/store/abc-home-manager-files/apps.json", .owner_writable = false}),
+    "/srv/player/.config/polaris/apps.json is a link into the read-only store at /nix/store/abc-home-manager-files/apps.json, "
+    "so Polaris cannot change it. Replace the link with a regular copy of the file.");
+  EXPECT_EQ(unwritable_file_reason(library, {.is_link = true, .link_target = "/srv/shared/apps.json", .owner_writable = false}),
+    "/srv/player/.config/polaris/apps.json is a link to the read-only file /srv/shared/apps.json, "
+    "so Polaris cannot change it. Replace the link with a regular copy of the file.");
+  EXPECT_EQ(unwritable_file_reason(library, {.is_link = true, .link_target = "/srv/shared/apps.json", .owner_writable = true}), "");
+}
+
+TEST_F(FileHandlerSeedTests, UnwritableReasonReadsTheFileOnDisk) {
+  ASSERT_EQ(file_handler::write_file(destination.string().c_str(), R"({"apps":[]})"), 0);
+  EXPECT_EQ(file_handler::unwritable_file_reason(destination), "");
+  std::filesystem::permissions(destination, std::filesystem::perms::owner_read | std::filesystem::perms::group_read | std::filesystem::perms::others_read);
+  const auto reason = file_handler::unwritable_file_reason(destination);
+  EXPECT_NE(reason.find(destination.string() + " is a read-only file"), std::string::npos) << reason;
+  EXPECT_NE(reason.find("chmod u+w " + destination.string()), std::string::npos) << reason;
+  // The file itself is left as it was: reading why does not repair anything.
+  EXPECT_EQ(std::filesystem::status(destination).permissions() & std::filesystem::perms::owner_write, std::filesystem::perms::none);
+  std::filesystem::permissions(destination, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+}
+
+#ifndef _WIN32
+TEST_F(FileHandlerSeedTests, UnwritableReasonFollowsALinkToItsTarget) {
+  const auto link = directory / "linked-apps.json";
+  std::filesystem::create_symlink(source.filename(), link);  // relative; the reason names the absolute target
+  const auto reason = file_handler::unwritable_file_reason(link);
+  EXPECT_NE(reason.find(link.string() + " is a link to the read-only file " + std::filesystem::weakly_canonical(source).string()), std::string::npos) << reason;
+  EXPECT_TRUE(std::filesystem::is_symlink(link));
+  std::filesystem::permissions(source, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+  EXPECT_EQ(file_handler::unwritable_file_reason(link), "");
+  const auto dangling = directory / "dangling.json";
+  std::filesystem::create_symlink(directory / "missing.json", dangling);
+  EXPECT_EQ(file_handler::unwritable_file_reason(dangling), "");
+}
+#endif
+
 TEST_F(FileHandlerSeedTests, PrivateTemplateDoesNotGainPublicPermissions) {
   const auto private_mode = std::filesystem::perms::owner_read | std::filesystem::perms::owner_write;
   std::filesystem::permissions(source, private_mode);

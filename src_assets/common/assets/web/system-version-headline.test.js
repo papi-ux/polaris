@@ -93,7 +93,7 @@ describe('System page version headline', () => {
   it('calls the release itself current', async () => {
     const page = await systemPage({ running: '1.4.14', stable: 'v1.4.14' })
     expect(page.headline).toBe('Current public release')
-    expect(page.updateCenter).toBe('Current release')
+    expect(page.updateCenter).toBe('Current Release')
   })
 
   // The published 1.4.13 betas report 1.4.13 itself, so nothing on the page can tell them from the
@@ -101,7 +101,7 @@ describe('System page version headline', () => {
   it('cannot tell a 1.4.13 beta from 1.4.13, and offers it 1.4.14', async () => {
     const same = await systemPage({ running: '1.4.13', stable: 'v1.4.13' })
     expect(same.headline).toBe('Current public release')
-    expect(same.updateCenter).toBe('Current release')
+    expect(same.updateCenter).toBe('Current Release')
 
     const next = await systemPage({ running: '1.4.13', stable: 'v1.4.14' })
     expect(next.headline).toBe('New stable release available')

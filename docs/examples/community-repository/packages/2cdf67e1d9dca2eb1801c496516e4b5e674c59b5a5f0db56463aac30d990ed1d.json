@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "id": "my-library-categories",
+  "name": "My Library Categories",
+  "version": "1.0.0",
+  "kind": "tool",
+  "publisher": "My Games Club",
+  "group_by": "game-category"
+}

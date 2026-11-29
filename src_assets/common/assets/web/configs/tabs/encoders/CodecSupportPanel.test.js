@@ -193,7 +193,7 @@ describe('CodecSupportPanel 4:4:4 and PyroWave rows', () => {
     expect(yuv444.status).toBe('PyroWave only')
     expect(yuv444.detail).toContain('The active encoder streams 4:2:0 only, so it offers clients no 4:4:4.')
     expect(yuv444.detail).toContain('only H.264 from the software encoder on the CPU can deliver 4:4:4. NVENC, Vulkan Video and VA-API stream 4:2:0.')
-    expect(yuv444.detail).toContain('PyroWave also carries 4:4:4 on this host, on the GPU, and streams only to Nova.')
+    expect(yuv444.detail).toContain('This host can encode PyroWave in 4:4:4 on the GPU for Nova Beta on Android.')
     wrapper.unmount()
   })
 
@@ -229,7 +229,7 @@ describe('CodecSupportPanel 4:4:4 and PyroWave rows', () => {
     expect(wrapper.find('[data-pyrowave-refusal]').exists()).toBe(false)
     expect(streamStatsUsers.count).toBe(0)
     // The 4:4:4 row still says what PyroWave adds, since that is a fact about 4:4:4 on this host.
-    expect(row(wrapper, 'yuv444').detail).toContain('PyroWave also carries 4:4:4 on this host')
+    expect(row(wrapper, 'yuv444').detail).toContain('PyroWave in 4:4:4 on the GPU for Nova Beta on Android')
     wrapper.unmount()
   })
 
@@ -239,7 +239,7 @@ describe('CodecSupportPanel 4:4:4 and PyroWave rows', () => {
     })
     expect(row(wrapper, 'yuv444')).toBeNull()
     expect(row(wrapper, 'pyrowave')).toBeNull()
-    expect(wrapper.text()).toContain('Advertised codec support')
+    expect(wrapper.text()).toContain('Advertised Codec Support')
     wrapper.unmount()
   })
 })
@@ -255,13 +255,13 @@ describe('Encoder tabs that carry the codec readout', () => {
         global: { provide: { i18n }, mocks: { $t: i18n.t }, stubs: { Checkbox: true } },
       })
       const linux = mountTab('linux')
-      expect(linux.text()).toContain('Advertised codec support')
+      expect(linux.text()).toContain('Advertised Codec Support')
       expect(row(linux, 'yuv444').status).toBe('PyroWave only')
       expect(row(linux, 'pyrowave')).toBeNull()
       linux.unmount()
 
       const windows = mountTab('windows')
-      expect(windows.text()).not.toContain('Advertised codec support')
+      expect(windows.text()).not.toContain('Advertised Codec Support')
       expect(row(windows, 'pyrowave')).toBeNull()
       windows.unmount()
     })

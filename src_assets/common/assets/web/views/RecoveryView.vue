@@ -4,7 +4,7 @@
       <div class="glass rounded-2xl p-8 w-full shadow-2xl animate-[scale-in_0.3s_ease-out]">
         <header class="flex items-center gap-3 mb-6">
           <div class="flex items-center gap-3">
-            <img :src="polarisWordmarkSrc" class="h-10 w-auto" alt="Polaris">
+            <PolarisWordmark class="h-10 w-auto max-w-full" />
           </div>
           <div>
             <h1 class="text-2xl font-bold text-silver">{{ $t('recovery.title') }}</h1>
@@ -78,6 +78,7 @@
 </template>
 
 <script setup>
+import PolarisWordmark from '../components/PolarisWordmark.vue'
 
 
 import { computed, ref } from 'vue'
@@ -122,5 +123,4 @@ async function copyCommand(id, command) {
   }
 }
 
-const polarisWordmarkSrc = "/images/polaris-wordmark.svg?v=20260726"
 </script>

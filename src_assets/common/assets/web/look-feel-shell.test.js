@@ -88,7 +88,7 @@ describe('look and feel shell (#366)', () => {
 
     expect(header).toContain('aria-controls="polaris-sidebar"')
     expect(header).toContain(':aria-expanded="sidebarOpen"')
-    expect(header).toMatch(/aria-label="Toggle navigation"[^>]*class="[^"]*\bh-11 w-11\b/)
+    expect(header).toMatch(/aria-label="Toggle Navigation"[^>]*class="[^"]*\bh-11 w-11\b/)
     expect(header).toContain('{{ currentPageLabel }}')
     expect(app).not.toContain('currentPageSection')
     // Route headings stay the page's own: the page name is not inside the shell <h1>.
@@ -111,10 +111,10 @@ const messages = {
   'config.command_unsaved_restart_note': 'Save writes your edits. Save and restart Polaris also restarts it, which disconnects any active streams, so wait until you are ready.',
   'config.command_saved_restart_note': 'Search or choose a section. Save writes changes; Save and restart Polaris restarts it so they take effect.',
   'config.save_and_restart_disclosure': disconnect,
-  'config.save_and_restart': 'Save and restart Polaris',
+  'config.save_and_restart': 'Save and Restart Polaris',
   '_common.save': 'Save',
   'config.reset_local': 'Reset Local Changes',
-  'config.pending_badge': 'Pending save',
+  'config.pending_badge': 'Pending Save',
   'config.saved_badge': 'Saved',
   'config.saved_restart_needed_badge': 'Saved · restart needed',
   'config.saved_restart_needed_note': 'Saved. Polaris uses these settings after it restarts; Save and restart Polaris disconnects any active streams.',
@@ -181,9 +181,9 @@ describe('settings action center restart consequence', () => {
     const bar = wrapper.find('.settings-command-bar')
     expect(bar.text()).toContain('You have pending host changes.')
     expectOneDisclosedConsequence(bar)
-    expect(bar.find('[data-save-and-restart]').text()).toBe('Save and restart Polaris')
+    expect(bar.find('[data-save-and-restart]').text()).toBe('Save and Restart Polaris')
     // Save stays its own action next to the restart.
-    expect(bar.findAll('button').map((button) => button.text())).toEqual(['Reset Local Changes', 'Save', 'Save and restart Polaris'])
+    expect(bar.findAll('button').map((button) => button.text())).toEqual(['Reset Local Changes', 'Save', 'Save and Restart Polaris'])
     expect(bar.find('[data-command-note]').exists()).toBe(false)
     wrapper.unmount()
   })

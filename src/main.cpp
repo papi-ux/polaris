@@ -206,8 +206,15 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
   }
 }
 
+#include "library_catalog_host.h"
+#ifdef __linux__
+#include "library_catalog_local_games.h"
+#endif
+
 int main(int argc, char *argv[]) {
 #ifdef __linux__
+  if (argc == 3 && std::string_view(argv[1]) == "--catalog-local-game") return library_catalog::local_games::dispatch(argv[2]);
+  if (argc == 3 && std::string_view(argv[1]) == "--catalog-eden") return library_catalog::run_saved_eden(argv[2]);
   if (const auto result = labwc_supervisor::dispatch(argc, argv)) return *result;
 #endif
 
@@ -311,6 +318,14 @@ int main(int argc, char *argv[]) {
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
   BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+
+  if (config::created_default_library) {
+    try {
+      library_catalog::host()->initialize_fresh_library();
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "Could not initialize included Library plugins: " << e.what();
+    }
+  }
 
   // Classify how the previous run ended and record that this one is live, then
   // arm the handlers that leave evidence if it is not. This has to happen after

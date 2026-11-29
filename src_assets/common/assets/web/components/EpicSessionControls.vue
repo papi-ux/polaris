@@ -62,7 +62,7 @@ async function leaveRunning() { await release() }
     <template v-if="state.available">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
-          <div class="text-sm font-semibold text-silver truncate" data-epic-app-name>{{ state.app_name || 'Epic game' }}</div>
+          <div class="text-sm font-semibold text-silver truncate" data-epic-app-name>{{ state.app_name || 'Epic Game' }}</div>
           <div class="mt-1 flex flex-wrap items-center gap-1.5">
             <span class="control-chip">Epic (Preview)</span>
             <span class="control-chip">{{ isPrivate ? 'Private Stream' : 'Mirror Desktop' }}</span>
@@ -95,7 +95,7 @@ async function leaveRunning() { await release() }
         </p>
         <p class="mt-1 text-xs text-support">Disconnect and Resume keep it running.</p>
         <details v-if="state.message" class="mt-3 text-xs text-support" data-epic-private-details>
-          <summary class="cursor-pointer text-silver">How ending this session works</summary>
+          <summary class="cursor-pointer text-silver">How Ending This Session Works</summary>
           <p class="mt-2">{{ state.message }}</p>
         </details>
       </template>
@@ -117,7 +117,7 @@ async function leaveRunning() { await release() }
           End Session asks this game to close. Disconnect and Resume in your streaming client keep it running.
         </p>
         <details class="mt-3 text-xs text-support">
-          <summary class="cursor-pointer text-silver">How close permission works</summary>
+          <summary class="cursor-pointer text-silver">How Close Permission Works</summary>
           <p class="mt-2">
             Polaris will ask this exact game to close when the session ends: End Session in your streaming client,
             or Disconnect Client here in Mission Control. Disconnect and Resume in your streaming client keep it
@@ -127,7 +127,7 @@ async function leaveRunning() { await release() }
         </details>
         <div class="mt-3">
           <Button variant="ghost" size="sm" :loading="acting" :disabled="acting" data-epic-release @click="leaveRunning">
-            Turn off close on End
+            Turn Off Close on End
           </Button>
         </div>
       </template>
@@ -142,7 +142,7 @@ async function leaveRunning() { await release() }
 
         <div v-if="canAdopt && !confirming" class="mt-3">
           <Button variant="outline" size="sm" data-epic-adopt-start @click="startConfirm">
-            Allow close on End Session
+            Allow Close on End Session
           </Button>
         </div>
       </template>
@@ -167,7 +167,7 @@ async function leaveRunning() { await release() }
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
           <Button variant="primary" size="sm" :loading="acting" :disabled="acting || consentPaused" data-epic-adopt-confirm @click="confirmAdopt">
-            Yes, allow close on End Session
+            Yes, Allow Close on End Session
           </Button>
           <Button variant="outline" size="sm" :disabled="acting" data-epic-adopt-cancel @click="cancelConfirm">
             Cancel
@@ -177,7 +177,7 @@ async function leaveRunning() { await release() }
 
       <Button v-if="state.state === 'unavailable' && state.can_release" class="mt-3" variant="outline" size="sm"
         :loading="acting" :disabled="acting" data-epic-release @click="leaveRunning">
-        Turn off close on End
+        Turn Off Close on End
       </Button>
 
       <!-- An adopt/release that was refused or went stale: surfaced once, never auto-retried. -->

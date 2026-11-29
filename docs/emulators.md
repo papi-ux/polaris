@@ -1,10 +1,10 @@
-# Emulators and ROM folders
+# Emulators and ROM Folders
 
-Polaris can fill your library from a folder of games and launch the emulator
-straight into each one. This guide is the whole path: what the emulator needs
-before a game boots, how the folder becomes entries with covers, and what to
-expect once you press Play. The import mechanics themselves, the preset table
-and the custom command form, are in [Add and edit apps](apps.md#rom-folders).
+For new imports in the current Marketplace, configure the game folders in Eden or add games to Lutris, then open **Library → Add a Source**. The **Eden** and **Lutris** cards describe what each plugin reads. [Eden and Lutris Game Sources](library-eden-lutris.md)
+
+## Legacy Folder Imports
+
+The following instructions describe the folder registration and emulator installation screens in earlier builds. Use them as a reference for an existing game created with those screens. Its saved route and artwork carry forward.
 
 ## Before you import
 

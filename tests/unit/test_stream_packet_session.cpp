@@ -8,6 +8,8 @@
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/play_history.h"
+#include "src/stream_frame_feedback.h"
 #include "src/video.h"
 
 #include <boost/core/null_deleter.hpp>
@@ -35,15 +37,107 @@
 using namespace std::chrono_literals;
 
 namespace {
-  std::shared_ptr<stream::session_t> make_session() {
+  std::shared_ptr<stream::session_t> make_session(std::string game = {}) {
     stream::config_t config {};
     rtsp_stream::launch_session_t launch {};
     launch.id = 1;
     launch.gcm_key.resize(16);
     launch.iv.resize(16);
     launch.unique_id = "packet-owner-client";
+    launch.history_game_uuid = std::move(game);
     return stream::session::alloc(config, launch);
   }
+}
+
+namespace stream::session {
+  void set_history_journal_for_tests(session_t &, play_history::journal_t &);
+  void complete_history_frame_for_tests(session_t &, const video::packet_raw_t &, stream_frame_feedback::send_disposition_e);
+}
+
+namespace {
+  class StreamHistoryBoundary: public testing::Test {
+  protected:
+    using disposition_e = stream_frame_feedback::send_disposition_e;
+    static constexpr auto game = "eef38ae1-a458-4f17-8312-68e53512fe15";
+    std::filesystem::path folder = std::filesystem::temp_directory_path() /
+      ("polaris-media-history-" + std::to_string(play_history::clock::now().time_since_epoch().count()));
+    std::filesystem::path file = folder / "history.json";
+    play_history::journal_t journal {file};
+    std::shared_ptr<stream::session_t> session = make_session(game);
+
+    void SetUp() override {
+      ASSERT_TRUE(std::filesystem::create_directory(folder));
+      std::filesystem::permissions(folder, std::filesystem::perms::owner_all);
+      stream::session::set_history_journal_for_tests(*session, journal);
+      stream::session::set_state_for_tests(*session, stream::session::state_e::RUNNING);
+    }
+    void TearDown() override { std::filesystem::remove_all(folder); }
+    void complete(bool captured, disposition_e result) {
+      video::packet_raw_generic packet {{1, 2, 3}, 1, true};
+      packet.contains_captured_content = captured;
+      stream::session::complete_history_frame_for_tests(*session, packet, result);
+    }
+  };
+}
+
+TEST_F(StreamHistoryBoundary, PrimerAndFailedCaptureStayAbsentUntilSuccessfulFallback) {
+  complete(false, disposition_e::sent);
+  complete(false, disposition_e::batch_fallback);
+  for (const auto result : {disposition_e::send_failed, disposition_e::exception, disposition_e::cancelled,
+                            disposition_e::not_sent, disposition_e::pending, disposition_e::incomplete}) {
+    complete(true, result);
+  }
+  std::this_thread::sleep_for(3ms);
+  auto before = journal.snapshot();
+  ASSERT_TRUE(before);
+  EXPECT_TRUE(before->empty());
+  complete(true, disposition_e::batch_fallback);
+  auto active = journal.snapshot(play_history::clock::now() + 1s);
+  ASSERT_TRUE(active && active->contains(game));
+  EXPECT_GE(active->at(game).devices.at("packet-owner-client").milliseconds, 1000);
+}
+
+TEST_F(StreamHistoryBoundary, FirstSendBeforeStopEndsAtStopEvenWhileItsDeliveryIsStillHeld) {
+  auto delivery = stream::session::packet_destination_for_tests(*session).acquire();
+  ASSERT_TRUE(delivery);
+  complete(false, disposition_e::send_failed);
+  complete(true, disposition_e::sent);
+  std::this_thread::sleep_for(3ms);
+  stream::session::stop(*session);
+  ASSERT_TRUE(delivery.cancelled());
+  auto at_stop = journal.snapshot();
+  ASSERT_TRUE(at_stop && at_stop->contains(game));
+  EXPECT_GT(at_stop->at(game).milliseconds, 0);
+  complete(true, disposition_e::sent);
+  stream::session::stop(*session);
+  auto later = journal.snapshot(play_history::clock::now() + 1h);
+  ASSERT_TRUE(later && later->contains(game));
+  EXPECT_EQ(later->at(game).milliseconds, at_stop->at(game).milliseconds);
+  EXPECT_FALSE(std::filesystem::exists(file));
+}
+
+TEST_F(StreamHistoryBoundary, StopBeforeFirstSuccessfulSendKeepsAnAdmittedLateFrameOutOfHistory) {
+  const auto destination = stream::session::packet_destination_for_tests(*session);
+  std::promise<void> sent, stopped;
+  auto resume = stopped.get_future();
+  auto sender = std::async(std::launch::async, [&] {
+    auto delivery = destination.acquire();
+    stream_frame_feedback::frame_send_record_t record {nullptr, 1, std::nullopt};
+    record.send_returned(false, true);
+    record.path_finished(delivery.cancelled());
+    sent.set_value();
+    resume.wait();
+    complete(true, record.disposition());
+    return delivery && delivery.cancelled();
+  });
+  sent.get_future().wait();
+  stream::session::graceful_stop(*session);
+  stopped.set_value();
+  EXPECT_TRUE(sender.get());
+  auto later = journal.snapshot(play_history::clock::now() + 1h);
+  ASSERT_TRUE(later);
+  EXPECT_TRUE(later->empty());
+  EXPECT_FALSE(std::filesystem::exists(file));
 }
 
 TEST(StreamPacketSessionTests, PublishedControlSessionAlreadyHasItsFullPingDeadline) {
@@ -886,4 +980,55 @@ TEST(StreamControlTerminationTests, AnEndedConnectionCannotClaimTheNextSessionFr
   }
   EXPECT_FALSE(stream::session::control_connected_for_tests(*next))
     << "the ended connection's traffic claimed the next session from its address";
+}
+
+namespace {
+  std::string announce_sdp(int dynamic_range, int video_format) {
+    std::string sdp = "v=0\r\no=android 0 14 IN IPv4 127.0.0.1\r\ns=NVIDIA Streaming Client\r\n";
+    const auto attribute = [&sdp](std::string_view name, std::string_view value) {
+      sdp += "a=" + std::string {name} + ":" + std::string {value} + " \r\n";
+    };
+    attribute("x-nv-video[0].clientViewportWd", "1920");
+    attribute("x-nv-video[0].clientViewportHt", "1080");
+    attribute("x-nv-video[0].maxFPS", "60");
+    attribute("x-nv-video[0].packetSize", "1024");
+    attribute("x-nv-video[0].videoEncoderSlicesPerFrame", "1");
+    attribute("x-nv-video[0].maxNumReferenceFrames", "1");
+    attribute("x-nv-vqos[0].bw.maximumBitrateKbps", "20000");
+    attribute("x-nv-vqos[0].bitStreamFormat", std::to_string(video_format));
+    attribute("x-nv-video[0].dynamicRangeMode", std::to_string(dynamic_range));
+    attribute("x-nv-audio.surround.numChannels", "2");
+    attribute("x-nv-audio.surround.channelMask", "3");
+    attribute("x-nv-audio.surround.AudioQuality", "0");
+    return sdp;
+  }
+}  // namespace
+
+TEST(PyroWaveCaptureOfferTests, DescribeAndAnnounceFollowTheSelectedCapture) {
+  rtsp_stream::launch_session_t launch {};
+  launch.gcm_key.resize(16);
+  launch.iv.resize(16);
+  launch.width = 1920;
+  launch.height = 1080;
+  launch.fps = 60000;
+  const auto original = rtsp_stream::describe_for_tests(launch);
+  ASSERT_NE(original.find("RTSP/1.0 200"), std::string::npos);
+  const bool has_sdr = original.find("sdr420-v1") != std::string::npos;
+  RecordProperty("encoder_offered_sdr", has_sdr ? "yes" : "no");
+  RecordProperty("encoder_offered_hdr", original.find("hdr2020pq420-v1") != std::string::npos ? "yes" : "no");
+
+  using source_e = pyrowave_availability::sdr_source_e;
+  for (const auto source : {source_e::private_labwc, source_e::gamescope_build, source_e::kwin_virtual_output}) {
+    launch.pyrowave_sdr_source = source;
+    const auto reply = rtsp_stream::describe_for_tests(launch);
+    EXPECT_NE(reply.find("RTSP/1.0 200"), std::string::npos);
+    EXPECT_EQ(reply.find("sdr420-v1") != std::string::npos, has_sdr);
+    EXPECT_EQ(reply.find("hdr2020pq420-v1"), std::string::npos);
+    std::string reason;
+    ASSERT_EQ(rtsp_stream::announce_for_tests(launch, announce_sdp(1, video::VIDEO_FORMAT_PYROWAVE), &reason), 400);
+    EXPECT_EQ(reason, has_sdr ? pyrowave_availability::sdr_source_message(source)
+                             : "The client requested PyroWave, which this host cannot run");
+  }
+  launch.pyrowave_sdr_source = source_e::none;
+  EXPECT_EQ(rtsp_stream::describe_for_tests(launch), original);
 }

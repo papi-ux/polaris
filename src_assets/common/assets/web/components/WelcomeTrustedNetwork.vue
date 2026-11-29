@@ -1,15 +1,15 @@
 <template>
   <div class="surface-subtle p-4" data-trusted-network>
     <div class="text-sm font-medium text-silver">{{ $t('welcome.network_trusted_title') }}</div>
-    <p class="mt-1 text-sm leading-relaxed text-storm">{{ $t('welcome.network_trusted_intro') }}</p>
+    <p class="mt-1 text-sm leading-relaxed text-support">{{ $t(autoPairing && trusted.length ? 'welcome.network_trusted_ready' : 'welcome.network_trusted_intro') }}</p>
     <div class="mt-3 rounded-2xl border border-warning/25 bg-warning/10 px-4 py-3 text-sm text-warning-bright">
       {{ $t('welcome.network_trusted_warning') }}
     </div>
 
     <div class="mt-3 space-y-2">
-      <div v-if="loading" class="text-sm text-storm">{{ $t('welcome.network_detecting') }}</div>
+      <div v-if="loading" class="text-sm text-support">{{ $t('welcome.network_detecting') }}</div>
       <div v-else-if="loadFailed" class="text-sm text-warning-bright">{{ $t('welcome.network_detect_failed') }}</div>
-      <div v-else-if="!networks.length" class="text-sm text-storm">{{ $t('welcome.network_none_detected') }}</div>
+      <div v-else-if="!networks.length" class="text-sm text-support">{{ $t('welcome.network_none_detected') }}</div>
       <div
         v-for="network in networks"
         :key="network.cidr"
@@ -21,7 +21,7 @@
         </div>
         <button
           type="button"
-          class="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-ice/40 bg-ice/10 px-3 text-xs font-semibold text-ice transition-colors hover:bg-ice/20 disabled:cursor-not-allowed disabled:opacity-60"
+          class="focus-ring settings-action-button settings-action-button-accent"
           :disabled="busy || isTrusted(network.cidr)"
           @click="trust(network.cidr)"
         >
@@ -31,7 +31,7 @@
     </div>
 
     <div class="mt-4">
-      <label for="welcomeTrustedCidr" class="mb-1 block text-sm font-medium text-storm">{{ $t('welcome.network_manual_label') }}</label>
+      <label for="welcomeTrustedCidr" class="mb-1 block text-sm font-medium text-support">{{ $t('welcome.network_manual_label') }}</label>
       <div class="flex flex-wrap items-center gap-3">
         <input
           id="welcomeTrustedCidr"
@@ -45,7 +45,7 @@
         />
         <button
           type="button"
-          class="inline-flex h-10 items-center justify-center rounded-xl bg-ice px-4 text-sm font-semibold text-void transition-[background-color,box-shadow] duration-200 hover:bg-ice/90 disabled:cursor-not-allowed disabled:opacity-60"
+          class="focus-ring settings-action-button settings-action-button-primary"
           :disabled="busy || !manualCidr.trim()"
           @click="trustManual"
         >
@@ -55,10 +55,10 @@
       <p v-if="manualError" class="mt-1 text-xs text-danger-bright" role="alert">{{ $t(manualError) }}</p>
     </div>
 
-    <p v-if="trusted.length" class="mt-3 break-words text-xs text-storm" data-trusted-now>
+    <p v-if="trusted.length" class="mt-3 break-words text-xs text-support" data-trusted-now>
       {{ $t('welcome.network_trusted_now', { subnets: trusted.join(', ') }) }}
     </p>
-    <p v-if="trusted.length && !autoPairing" class="mt-1 text-xs text-storm">{{ $t('welcome.network_auto_pairing_off') }}</p>
+    <p v-if="trusted.length && !autoPairing" class="mt-1 text-xs text-support">{{ $t('welcome.network_auto_pairing_off') }}</p>
 
     <div
       v-if="outcome"
@@ -68,7 +68,7 @@
     >
       {{ $t(outcome.textKey, outcome.params || {}) }}
     </div>
-    <p class="mt-3 text-xs text-storm">{{ $t('welcome.network_trusted_later') }}</p>
+    <p class="mt-3 text-xs text-support">{{ $t('welcome.network_trusted_later') }}</p>
   </div>
 </template>
 

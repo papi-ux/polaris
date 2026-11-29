@@ -30,7 +30,7 @@ export function safeTailscalePeerSnapshot(value) {
 
 export function tailscalePeerSummary(value) {
   const evidence = safeTailscalePeerSnapshot(value)
-  const labels = { direct: 'Direct', derp: 'DERP relay', peer_relay: 'Peer relay', unknown: 'Transport unknown' }
+  const labels = { direct: 'Direct', derp: 'DERP Relay', peer_relay: 'Peer Relay', unknown: 'Transport unknown' }
   if (evidence?.scope !== 'peer_status' || evidence.confirmed !== true || !transports.has(evidence.transport)) return 'Unknown'
   return `${labels[evidence.transport]} (matched Tailscale peer; video/audio route unverified)`
 }

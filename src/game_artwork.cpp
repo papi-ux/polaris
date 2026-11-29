@@ -40,6 +40,7 @@ namespace game_artwork {
       if (value == "local") return source_e::local;
       if (value == "steam") return source_e::steam;
       if (value == "steamgriddb") return source_e::steamgriddb;
+      if (value == "catalog") return source_e::catalog;
       if (value == "host") return source_e::host;
       return std::nullopt;
     }
@@ -56,6 +57,8 @@ namespace game_artwork {
           return 3;
         case source_e::steamgriddb:
           return 4;
+        case source_e::catalog:
+          return 5;
       }
       return 5;
     }
@@ -112,7 +115,7 @@ namespace game_artwork {
         if (error) continue;
         hash_text(hash, std::to_string(size));
         const auto modified = fs::last_write_time(asset.path, error);
-        if (!error) hash_text(hash, std::to_string(modified.time_since_epoch().count()));
+        if (!error) hash_text(hash, std::to_string(static_cast<int64_t>(modified.time_since_epoch().count())));
 
         // Revision tokens are cache invalidators, not integrity digests. Hashing
         // small edge samples catches same-size rewrites without rereading every
@@ -211,6 +214,8 @@ namespace game_artwork {
         return "steamgriddb";
       case source_e::host:
         return "host";
+      case source_e::catalog:
+        return "catalog";
     }
     return "host";
   }
@@ -521,10 +526,11 @@ namespace game_artwork {
     for (const auto &asset : assets) {
       manifest["assets"][kind_name(asset.kind)] = {
         {"url", "/polaris/v1/games/" + std::string(uuid) + "/artwork/" + std::string(kind_name(asset.kind))},
-        {"source", source_name(asset.source)},
+        {"source", asset.source == source_e::catalog ? "host" : source_name(asset.source)},
         {"mime_type", asset.mime_type},
         {"cached", true},
       };
+      if (asset.source == source_e::catalog) manifest["assets"][kind_name(asset.kind)]["selection"] = "automatic";
     }
     return manifest;
   }

@@ -33,7 +33,7 @@ test('profile assignments preserve the confirmed route when an active stream ref
   await expect(panel).toBeVisible()
   // The device name labels its Default Space dropdown in the Device Access table.
   await panel.getByLabel('Living room handheld', { exact: true }).selectOption('profile-b')
-  await panel.getByRole('button', { name: 'Save assignment for Living room handheld' }).click()
+  await panel.getByRole('button', { name: 'Save Assignment for Living room handheld' }).click()
   await expect.poll(() => assignment).toEqual({ client_id: 'device-a', profile_id: 'profile-b' })
   await expect(panel.getByRole('alert')).toContainText('Stop every Space stream')
   await expect(panel.getByLabel('Living room handheld', { exact: true })).toHaveValue('profile-a')
@@ -78,7 +78,7 @@ test('approves only the explicitly selected request and preserves access setting
   })
   await expect(send).toBeDisabled()
   await page.locator('#pairing-request').selectOption(first.id)
-  await page.getByRole('button', { name: 'Cancel request', exact: true }).click()
+  await page.getByRole('button', { name: 'Cancel Request', exact: true }).click()
   await expect.poll(() => cancellation).toEqual({ pairing_id: first.id })
   await expect(send).toBeDisabled()
   await expect(page.getByText('Start pairing on your client to create a request.')).toBeVisible()

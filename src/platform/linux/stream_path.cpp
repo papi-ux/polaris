@@ -4,6 +4,7 @@
  */
 
 #include "stream_path.h"
+#include "gamescope_build.h"
 
 #include "desktop_takeover.h"
 #include "src/config.h"
@@ -135,7 +136,7 @@ namespace stream_path {
         topology_kind_e::LEAVE_ALONE,
         false,
         true,
-        true,  // available when gamescope is on PATH (checked at resolve/apply)
+        true,  // available when a gamescope executable is resolved (checked at resolve/apply)
         {},
         "private",
       },
@@ -213,7 +214,7 @@ namespace stream_path {
     host_capabilities_t caps;
     caps.labwc_present = binary_on_path("labwc");
     caps.wlr_randr_present = binary_on_path("wlr-randr");
-    caps.gamescope_present = binary_on_path("gamescope");
+    caps.gamescope_present = !platf::gamescope_build::resolve_default().executable.empty();
     const auto hvd = virtual_display::host_stream_readiness();
     caps.virtual_display_available = hvd.available;
     caps.virtual_display_unavailable_reason = hvd.reason;
@@ -367,7 +368,7 @@ namespace stream_path {
         out.effective_headless = path.request_headless;
         if (!caps.gamescope_present) {
           out.available = false;
-          out.unavailable_reason = "gamescope binary not found on PATH";
+          out.unavailable_reason = "no gamescope executable found (POLARIS_GAMESCOPE_BIN, companion package or PATH)";
           out.use_private_runtime = false;
         }
         break;
@@ -400,7 +401,7 @@ namespace stream_path {
       }
       if (opt.runtime == runtime_kind_e::GAMESCOPE && !caps.gamescope_present) {
         opt.available = false;
-        opt.unavailable_reason = "gamescope binary not found on PATH";
+        opt.unavailable_reason = "no gamescope executable found (POLARIS_GAMESCOPE_BIN, companion package or PATH)";
       }
       if (opt.topology == topology_kind_e::HOST_VIRTUAL && !caps.virtual_display_available) {
         opt.available = false;

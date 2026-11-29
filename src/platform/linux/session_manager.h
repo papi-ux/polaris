@@ -17,14 +17,38 @@
 
 #ifdef POLARIS_TESTS
   #include <functional>
-  #include <sys/types.h>
 #endif
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
+namespace prelaunch::steamos::bus { class client_t; }
+
 namespace session_manager {
+  /// One app launch owns one ScreenSaver connection or one logind anchor.
+  class lock_inhibitor_t {
+  public:
+    ~lock_inhibitor_t();
+    lock_inhibitor_t(const lock_inhibitor_t &) = delete;
+    lock_inhibitor_t &operator=(const lock_inhibitor_t &) = delete;
+#ifdef POLARIS_TESTS
+    pid_t fallback_pid_for_tests() const { return child_pid; }
+#endif
+
+  private:
+    friend std::unique_ptr<lock_inhibitor_t> inhibit_lock();
+    lock_inhibitor_t() = default;
+    bool start_systemd_inhibitor();
+#ifdef POLARIS_BUILD_GIO
+    std::unique_ptr<prelaunch::steamos::bus::client_t> screensaver;
+#endif
+    int anchor_fd = -1;
+    pid_t child_pid = -1;
+  };
+
 
   /**
    * @brief Minimal desktop state captured before streaming.
@@ -32,7 +56,7 @@ namespace session_manager {
    * we don't modify display configuration.
    */
   struct desktop_state_t {
-    bool lock_inhibited = false;     ///< Whether we inhibited the lock screen
+    std::unique_ptr<lock_inhibitor_t> inhibitor;
     bool valid = false;              ///< Whether state was successfully captured
   };
 
@@ -70,7 +94,7 @@ namespace session_manager {
   /**
    * @brief Restore desktop state after streaming session ends.
    */
-  void restore_state(const desktop_state_t &state);
+  void restore_state(desktop_state_t &state);
 
   /**
    * @brief Start a background watchdog that dismisses KDE edit mode during streaming.
@@ -92,16 +116,9 @@ namespace session_manager {
    * it falls back to a systemd-inhibit child anchored to a pipe Polaris holds
    * open, so the inhibitor is released even if Polaris is killed.
    *
-   * @return true if either inhibitor was established
+   * @return The owner of the inhibition, or null if acquisition failed
    */
-  bool inhibit_lock();
-
-  /**
-   * @brief Release the lock screen inhibitor.
-   *
-   * Safe to call when no inhibitor is held.
-   */
-  void release_lock();
+  std::unique_ptr<lock_inhibitor_t> inhibit_lock();
 
   /**
    * @brief Check if the lock screen is currently active.
@@ -198,11 +215,6 @@ namespace session_manager {
   );
   void reset_command_hooks_for_tests();
 
-  /// @return true while the anchored idle inhibitor child is held.
-  bool inhibitor_held_for_tests();
-
-  /// @return pid of the anchored idle inhibitor child, or -1 when none is held.
-  pid_t inhibitor_pid_for_tests();
 #endif
 
 }  // namespace session_manager

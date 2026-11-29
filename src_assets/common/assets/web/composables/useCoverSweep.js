@@ -162,7 +162,7 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
     }
   }
 
-  async function start({ uuids, automaticApply = false } = {}) {
+  async function start({ uuids, automaticApply = false, access } = {}) {
     if (disposed || starting.value || applying.value) return
     // Retire reads and automatic intent from the previous run before starting another.
     appliedSequence = ++loadSequence
@@ -181,7 +181,7 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
         credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scoped ? { uuids: scoped.slice(0, 500) } : {}),
+        body: JSON.stringify(scoped ? { uuids: scoped.slice(0, 500), ...(access ? {artwork_access:access} : {}) } : {}),
       })
       const data = await readJson(res)
       if (disposed || version !== intentVersion) return
@@ -242,7 +242,7 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
    * @param force Read them again even if this row already has some, because the tokens they carry
    *              expire and get evicted. An apply always forces, so it stores with a fresh one.
    */
-  async function loadPosters(row, { force = false } = {}) {
+  async function loadPosters(row, { force = false, runId } = {}) {
     if (disposed || !row?.providerGameId) return
     // Already on its way. Awaiting the same promise is what stops an apply, which forces, from
     // deciding there is no poster while the first read is still in flight.
@@ -259,6 +259,7 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
         body: JSON.stringify({
           uuid: row.uuid,
           provider_game_id: row.providerGameId,
+          ...(runId ? {run_id:runId} : {}),
           title: row.title,
         }),
       })
@@ -289,7 +290,7 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
    * @param saveCover Called with (uuid, path) for each stored image, to write it into the entry.
    *                  Returning false marks that row as failed and the rest carry on.
    */
-  async function apply(saveCover, { runId, isCurrent = () => true } = {}) {
+  async function apply(saveCover, { runId, isCurrent = () => true, reviewedOnly = false } = {}) {
     if (disposed || applying.value) return
     applying.value = true
     applied.value = 0
@@ -302,7 +303,8 @@ export function useCoverSweep({ pollIntervalMs = SWEEP_POLL_INTERVAL_MS, onAppli
         // Read the posters again, always. A token the reviewer's browser is still showing may already
         // have been evicted from the host's cache by the rows they opened after it, and select refuses
         // an evicted token.
-        await loadPosters(row, { force: true })
+        // A collection review applies the exact token whose picture was shown. An expired token needs a new preview.
+        if (!reviewedOnly) await loadPosters(row, { force: true })
         // Closing the page retires this apply loop. A cached poster can still be
         // present after an in-flight refresh returns without updating the row.
         if (disposed || !isCurrent()) return

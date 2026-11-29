@@ -70,9 +70,10 @@ file(COPY "${POLARIS_SOURCE_ASSETS_DIR}/linux/misc/60-polaris.rules"
         DESTINATION "${CMAKE_BINARY_DIR}/assets/udev/rules.d")
 file(COPY "${POLARIS_SOURCE_ASSETS_DIR}/linux/misc/60-polaris.conf"
         DESTINATION "${CMAKE_BINARY_DIR}/assets/modules-load.d")
-file(COPY "${CMAKE_SOURCE_DIR}/nix/modules/polaris-gamescope-session.sh"
-          "${CMAKE_SOURCE_DIR}/nix/modules/polaris-gamescope-runtime-lib.sh"
-        DESTINATION "${CMAKE_BINARY_DIR}/assets/gamescope")
+foreach(helper IN ITEMS polaris-gamescope-session.sh polaris-gamescope-runtime-lib.sh)
+    configure_file("${CMAKE_SOURCE_DIR}/nix/modules/${helper}"
+                   "${CMAKE_BINARY_DIR}/assets/gamescope/${helper}" COPYONLY)
+endforeach()
 # use symbolic link for shaders directory
 file(CREATE_LINK "${POLARIS_SOURCE_ASSETS_DIR}/linux/assets/shaders"
         "${CMAKE_BINARY_DIR}/assets/shaders" COPY_ON_ERROR SYMBOLIC)
@@ -142,6 +143,11 @@ set(CPACK_COMPONENTS_ALL polaris kms)
 set(CPACK_COMPONENTS_GROUPING IGNORE)
 
 set(CPACK_RPM_COMPONENT_INSTALL ON)
+# These directories contain installed programs and shared data. Give the RPM
+# explicit directory modes even when the packager has a restrictive umask.
+set(CPACK_RPM_DEFAULT_DIR_PERMISSIONS
+        OWNER_READ OWNER_WRITE OWNER_EXECUTE
+        GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 # The main package keeps the file name it has always had, and the helper gets one of its own.
 # Without this CPack appends the component, so the release would have to guess from a sorted
 # listing, where Polaris-kms sorts ahead of Polaris and the helper would ship as if it were Polaris.
@@ -192,6 +198,10 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             debianutils, \
             grim, \
             labwc, \
+            fontconfig, \
+            libcairo2, \
+            libpangocairo-1.0-0, \
+            libpangoft2-1.0-0, \
             libcap2, \
             libcurl4, \
             libdrm2, \
@@ -218,6 +228,9 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             python3, \
             grim, \
             labwc, \
+            cairo, \
+            fontconfig, \
+            pango, \
             libcap >= 2.22, \
             libcurl >= 7.0, \
             libdrm >= 2.4.97, \

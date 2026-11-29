@@ -48,6 +48,9 @@
 #include <vector>
 
 #if defined(__linux__)
+  #include <src/library_catalog_api.h>
+  #include <src/library_catalog_host.h>
+  #include <src/library_catalog_posters.h>
   #include <src/platform/linux/game_mode_host.h>
   #include <src/platform/linux/spaces_host_admin.h>
   #include <src/platform/linux/stream_display_policy.h>
@@ -370,6 +373,166 @@ namespace {
     std::vector<proc::ctx_t> previous_apps;
   };
 }  // namespace
+
+
+TEST_F(LaunchDesktopSteamTest, PairedCoverPreservesDefaultLaunchersAndPerGameChoices) {
+  namespace cat = library_catalog;
+  namespace fs = std::filesystem;
+  const auto root = directory / "cover-library";
+  ASSERT_TRUE(fs::create_directory(root));
+  const auto old_apps = config::stream.file_apps;
+  const auto old_config = config::sunshine.config_file;
+  config::stream.file_apps = (root / "apps.json").string();
+  config::sunshine.config_file = (root / "polaris.conf").string();
+  auto restore = util::fail_guard([&] {
+    route.reset();
+    config::stream.file_apps = old_apps;
+    config::sunshine.config_file = old_config;
+  });
+
+  const fs::path assets = fs::path(POLARIS_SOURCE_DIR) / "src_assets/common/assets";
+  // Uninstalled test executables look for their bundled images next to the binary.
+  const fs::path test_assets = fs::path(POLARIS_TEST_BIN_DIR) / "assets";
+  std::vector<fs::path> seeded;
+  auto clean_assets = util::fail_guard([&] {
+    for (const auto &file : seeded) { std::error_code ec; fs::remove(file, ec); }
+  });
+  for (const auto *file : {"steam.png", "lutris.png", "box.png"}) {
+    if (fs::is_regular_file(proc::resolve_bundled_asset(file))) continue;
+    fs::create_directories(test_assets);
+    if (fs::copy_file(assets / file, test_assets / file, fs::copy_options::skip_existing))
+      seeded.push_back(test_assets / file);
+  }
+
+  const auto webp = cat::decode64("UklGRh4AAABXRUJQVlA4TBEAAAAvAYAAAAfQn8aUq/+BiOh/AAA=", 128);
+  write_file(root / "player.webp", webp);
+  proc::ctx_t steam_launcher {}, lutris {}, namesake {}, missing {};
+  steam_launcher.uuid = "1727d642-a420-4fce-ae01-000000000001"; steam_launcher.id = "1231570251";
+  steam_launcher.name = "Steam Big Picture"; steam_launcher.cmd = "steam -gamepadui"; steam_launcher.image_path = "steam.png";
+  lutris.uuid = "1727d642-a420-4fce-ae01-000000000002"; lutris.id = "1197533402";
+  lutris.name = "Lutris"; lutris.cmd = "lutris"; lutris.image_path = "lutris.png";
+  namesake.uuid = "1727d642-a420-4fce-ae01-000000000003"; namesake.id = "42";
+  namesake.name = "Lutris"; namesake.cmd = "fixture-game"; namesake.image_path = (root / "player.webp").string();
+
+  missing.uuid = "1727d642-a420-4fce-ae01-000000000004"; missing.id = "43";
+  missing.name = "Longshot"; missing.cmd = "fixture-game";
+
+  std::vector<proc::ctx_t> apps {steam_launcher, lutris, namesake, missing};
+  nlohmann::json rows = nlohmann::json::array();
+  for (const auto &app : apps) {
+    rows.push_back({{"uuid",app.uuid},{"name",app.name},{"cmd",app.cmd},{"image-path",app.image_path}});
+  }
+  const auto saved = nlohmann::json{{"apps",rows}}.dump();
+  write_file(config::stream.file_apps, saved);
+  proc::proc.reload_configuration(proc::proc_t {boost::process::v1::environment {}, std::move(apps)});
+  const auto registry = cat::host();
+  ASSERT_TRUE(pair_moonlight(std::nullopt, crypto::PERM::list));
+  route = std::make_unique<nvhttp::launch_route_for_tests_t>(host.cert.string(), host.key.string());
+  ASSERT_NE(route->port(), 0);
+  SimpleWeb::Client<SimpleWeb::HTTPS> https {"localhost:" + std::to_string(route->port()), true,
+    moonlight.cert.string(), moonlight.key.string(), host.cert.string()};
+  https.config.timeout = 5;
+
+  const auto get = [&](const std::string &uuid, const std::string &etag = {}) {
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    if (!etag.empty()) headers.emplace("If-None-Match", etag);
+    return https.request("GET", "/polaris/v1/games/" + uuid + "/cover", "", headers);
+  };
+  const auto check = [&](const char *stage, const proc::ctx_t &app, const std::string &expected,
+                         const char *mime = "image/png", const std::string &last_tag = {}) {
+    SCOPED_TRACE(std::string(stage) + " " + app.uuid);
+    const auto reply = get(app.uuid, last_tag);
+    const auto body_hash = cat::digest(reply->content.string());
+    const auto etag = "\"" + cat::digest(expected) + "\"";
+    RecordProperty(stage, body_hash);
+    EXPECT_EQ(std::stoi(reply->status_code), 200);
+    EXPECT_EQ(body_hash, cat::digest(expected));
+    const auto header = [&](const char *name) {
+      const auto it = reply->header.find(name);
+      return it == reply->header.end() ? std::string{} : it->second;
+    };
+    EXPECT_EQ(header("Content-Type"), mime);
+    EXPECT_EQ(header("Cache-Control"), "private, no-cache");
+    EXPECT_EQ(header("ETag"), etag);
+    const auto cached = get(app.uuid, etag);
+    EXPECT_EQ(std::stoi(cached->status_code), 304);
+    EXPECT_TRUE(cached->content.string().empty());
+    return etag;
+  };
+
+  const auto stock_steam = cat::read_bytes(proc::resolve_bundled_asset("steam.png"), cat::max_package);
+  const auto stock_lutris = cat::read_bytes(proc::resolve_bundled_asset("lutris.png"), cat::max_package);
+  const auto art_fixture = fs::path(POLARIS_SOURCE_DIR) / "tests/catalog/fixtures/packages/launcher-icons.json";
+  const auto raw = cat::read_bytes(art_fixture, cat::max_package);
+  const auto pin = cat::digest(raw);
+  registry->change({{"action","install"},{"id","launcher-icons"},{"file",cat::media_base64(raw)},
+                    {"confirmed",pin},{"pin",pin},{"grant",false},{"revision",registry->snapshot()->revision}});
+  const auto change = [&](const char *action) {
+    registry->change({{"action",action},{"id","launcher-icons"},{"revision",registry->snapshot()->revision}});
+  };
+  const auto steam_tag = check("steam_before_grant", steam_launcher, stock_steam);
+  check("lutris_before_grant", lutris, stock_lutris);
+  change("grant");
+  // An independently installed provider cannot replace a configured launcher poster.
+  check("steam_after_grant", steam_launcher, stock_steam);
+  check("lutris_after_grant", lutris, stock_lutris);
+  check("namesake_after_grant", namesake, webp, "image/webp");
+  change("revoke");
+  check("steam_after_revoke", steam_launcher, stock_steam);
+  check("lutris_after_revoke", lutris, stock_lutris);
+  change("grant");
+
+  const auto chosen = cat::read_bytes(assets / "heroic.png", cat::max_package);
+  {
+    auto lock = game_artwork::acquire_artwork_cache_write_lock();
+    cat::write_media_role(root, steam_launcher.uuid, game_artwork::kind_e::poster,
+                          cat::media_image{chosen, "image/png", {{"selection","local"}}});
+  }
+  const auto chosen_tag = check("steam_player_choice", steam_launcher, chosen, "image/png", steam_tag);
+  ASSERT_TRUE(game_artwork::remove_downloaded_artwork(root, steam_launcher.uuid));
+  // Remove Downloaded Artwork leaves an explicitly configured local file in place.
+  check("steam_player_removal", steam_launcher, stock_steam, "image/png", chosen_tag);
+  const auto resolved = [&](const proc::ctx_t &app) {
+    return cat::read_media(root, *registry->snapshot(), app.uuid, app.name, false,
+      cat::local_artwork_candidates(app, root), {}, proc::artwork_launcher_record(app));
+  };
+  const auto after_removal = resolved(steam_launcher);
+  ASSERT_TRUE(after_removal.manifest.at("assets").contains("poster"));
+  EXPECT_FALSE(after_removal.manifest.at("assets").at("poster").contains("provider_id"));
+  EXPECT_FALSE(after_removal.lookup);
+
+  // With no configured file the same removal leaves a genuinely missing role.
+  const auto generic = cat::read_bytes(proc::validate_app_image_path({}), cat::max_package);
+  const auto missing_tag = check("never_illustrated", missing, generic);
+  EXPECT_FALSE(resolved(missing).manifest.at("assets").contains("poster"));
+  {
+    auto lock = game_artwork::acquire_artwork_cache_write_lock();
+    cat::write_media_role(root, missing.uuid, game_artwork::kind_e::poster,
+                          cat::media_image{chosen, "image/png", {{"selection","local"}}});
+  }
+  const auto illustrated_tag = check("longshot_player_choice", missing, chosen, "image/png", missing_tag);
+  ASSERT_TRUE(game_artwork::remove_downloaded_artwork(root, missing.uuid));
+  check("longshot_player_removal", missing, generic, "image/png", illustrated_tag);
+  const auto cleared = resolved(missing);
+  EXPECT_FALSE(cleared.manifest.at("assets").contains("poster"));
+  EXPECT_FALSE(cleared.lookup);
+  check("lutris_still_granted", lutris, stock_lutris);
+  check("namesake_still_saved", namesake, webp, "image/webp");
+  EXPECT_EQ(cat::read_bytes(config::stream.file_apps, cat::max_package), saved);
+  EXPECT_EQ(std::stoi(get("1727d642-a420-4fce-ae01-000000000005")->status_code), 404);
+}
+
+TEST_F(LaunchDesktopSteamTest, PairedCoverHonorsLibraryListPermission) {
+  ASSERT_TRUE(pair_moonlight(std::nullopt, crypto::PERM::_no));
+  route = std::make_unique<nvhttp::launch_route_for_tests_t>(host.cert.string(), host.key.string());
+  ASSERT_NE(route->port(), 0);
+  SimpleWeb::Client<SimpleWeb::HTTPS> https {"localhost:" + std::to_string(route->port()), true,
+    moonlight.cert.string(), moonlight.key.string(), host.cert.string()};
+  https.config.timeout = 5;
+  const auto reply = https.request("GET", "/polaris/v1/games/" + steam_game().uuid + "/cover");
+  EXPECT_EQ(std::stoi(reply->status_code), 403);
+  EXPECT_TRUE(reply->content.string().empty());
+}
 
 TEST_F(LaunchDesktopSteamTest, DeviceLeftAtTheDefaultIsRefusedAndSteamIsLeftAlone) {
   pair_moonlight(std::nullopt);
@@ -1236,6 +1399,31 @@ TEST_F(LaunchDesktopSteamTest, ConsoleCloseLeavesOtherClientActiveOrPendingToRef
   }
 }
 
+TEST_F(LaunchDesktopSteamTest, AdmittedPyroWaveOwnerKeepsSdrOfferWithPairedHdrOn) {
+  console_return_launch_t owned;
+  ASSERT_NO_FATAL_FAILURE(owned.prepare());
+  auto &owner = *owned.launch;
+  owner.requested_video_codec = "pyrowave";
+  owner.pyrowave_sdr_source = pyrowave_availability::sdr_source_e::private_labwc;
+  ASSERT_EQ(owner.refuse_declared_pyrowave_hdr(false), 0);
+  owner.enable_hdr = true;  // Paired HDR On after the client asked for SDR.
+
+  ASSERT_EQ(proc::proc.prepare_capture_for_admitted_launch(owned.launch), 0);
+  const auto offer = rtsp_stream::describe_for_tests(owner);
+  EXPECT_NE(offer.find("RTSP/1.0 200"), std::string::npos);
+  EXPECT_EQ(offer.find("hdr2020pq420-v1"), std::string::npos);
+  if (offer.find("PYROWAVE/90000") != std::string::npos) {
+    EXPECT_NE(offer.find("sdr420-v1"), std::string::npos);
+  }
+
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  resume->requested_video_codec = "pyrowave";
+  resume->enable_hdr = true;
+  EXPECT_EQ(proc::proc.prepare_capture_for_admitted_launch(resume), 503);
+  EXPECT_EQ(resume->pyrowave_sdr_source, owner.pyrowave_sdr_source);
+  EXPECT_GT(proc::proc.running(), 0);
+}
+
 TEST_F(LaunchDesktopSteamTest, ResumeInheritsNativeInputRouteBeforeRtspPublication) {
   console_return_launch_t owned;
   ASSERT_NO_FATAL_FAILURE(owned.prepare());
@@ -1243,6 +1431,7 @@ TEST_F(LaunchDesktopSteamTest, ResumeInheritsNativeInputRouteBeforeRtspPublicati
   owned.launch->input_capabilities.bind_effective_runtime("labwc", true);
   constexpr auto tablet = platf::platform_caps::pen_touch;
   constexpr auto controller_touch = platf::platform_caps::controller_touch;
+  owned.launch->pyrowave_sdr_source = pyrowave_availability::sdr_source_e::private_labwc;
   for (int kind = 0; kind != 3; ++kind) {
     SCOPED_TRACE(kind); // input-only, viewer, and another stream of the active app
     if (kind == 2) rtsp_stream::add_session_for_tests(*owned.launch, false);
@@ -1260,6 +1449,7 @@ TEST_F(LaunchDesktopSteamTest, ResumeInheritsNativeInputRouteBeforeRtspPublicati
     auto finish_launch = util::fail_guard([]() { proc::proc.finish_session_launch(); });
     resume->lifecycle_generation = *admitted;
     ASSERT_EQ(proc::proc.prepare_capture_for_admitted_launch(resume), 0);
+    EXPECT_EQ(resume->pyrowave_sdr_source, pyrowave_availability::sdr_source_e::private_labwc);
     ASSERT_EQ(rtsp_stream::session_snapshot({}).pending_sessions, 0);
     EXPECT_EQ(rtsp_stream::session_feature_flags(*resume, tablet | controller_touch), controller_touch);
     ASSERT_TRUE(rtsp_stream::launch_session_raise(resume));

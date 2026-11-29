@@ -7,7 +7,7 @@ test.describe('troubleshooting', () => {
 
     await expect(loggedInPage.getByRole('heading', { name: /^fix my stream$/i })).toBeVisible({ timeout: 15000 })
     await expect(loggedInPage.getByText('Plain Diagnosis', { exact: true })).toBeVisible()
-    await expect(loggedInPage.getByText('Advanced / raw diagnostics', { exact: true })).toBeVisible()
+    await expect(loggedInPage.getByText('Advanced / Raw Diagnostics', { exact: true })).toBeVisible()
     await expect(loggedInPage.getByRole('button', { name: /copy issue draft/i })).toBeVisible()
     await expect(loggedInPage.getByRole('button', { name: /download issue draft/i })).toBeVisible()
     await expect(loggedInPage.getByRole('button', { name: /report a problem/i }).first()).toBeVisible()

@@ -33,7 +33,7 @@ describe('System page product hierarchy', () => {
     expect(home).toContain('{{ issue.message }}')
     expect(home).toContain('{{ issue.timestamp }}')
     expect(home).toContain("$t('index.no_warnings_title')")
-    expect(webSource('public/assets/locale/en.json')).toContain('"no_warnings_title": "No warnings or errors"')
+    expect(webSource('public/assets/locale/en.json')).toContain('"no_warnings_title": "No Warnings or Errors"')
     expect(home).toContain('/troubleshooting#logs')
   })
 

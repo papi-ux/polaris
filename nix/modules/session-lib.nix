@@ -24,6 +24,7 @@ let
 
   # Unit Environment= lines from options (preferVk + free-form attrs).
   baseEnvironment = {
+    POLARIS_GAMESCOPE_BIN = lib.getExe gamescope;
     POLARIS_HDR_WIDTH = toString cfg.width;
     POLARIS_HDR_HEIGHT = toString cfg.height;
     POLARIS_HDR_REFRESH = toString cfg.refresh;
@@ -36,7 +37,7 @@ let
   # Host WAYLAND_DISPLAY must not be passed: polaris binds probes to KWin and
   # gamescope lacks xdg-output for wlgrab. Capture uses GAMESCOPE_WAYLAND_DISPLAY.
   # POLARIS_GAMESCOPE_SESSION names the launcher Polaris runs (#745). The copy inside the Polaris
-  # package would otherwise win, and only this wrapper exports POLARIS_GAMESCOPE_BIN and the tool PATH.
+  # package would otherwise win, and this wrapper carries the configured gamescope and session tools.
   # A launcher set in cfg.environment still wins.
   polarisServiceEnvironment = baseEnvironment // {
     GAMESCOPE_WAYLAND_DISPLAY = "gamescope-0";
@@ -83,6 +84,7 @@ let
       pkgs.bash
       pkgs.coreutils
       pkgs.gnugrep
+      pkgs.python3
       pkgs.gnused
       pkgs.util-linux
       gamescope # cfg.packageGamescope (gamescope-polaris), not stock pkgs.gamescope
@@ -104,6 +106,7 @@ let
       pkgs.coreutils
       gamescope # cfg.packageGamescope
       pkgs.gnugrep
+      pkgs.python3
       pkgs.gnused
       pkgs.procps
       pkgs.pulseaudio
@@ -112,7 +115,7 @@ let
       pkgs.wireplumber
     ];
     text = ''
-      export POLARIS_GAMESCOPE_BIN=${lib.getExe gamescope}
+      export POLARIS_GAMESCOPE_BIN="''${POLARIS_GAMESCOPE_BIN:-${lib.getExe gamescope}}"
       export POLARIS_SESSION_PATH="$PATH"
       export POLARIS_HDR_WIDTH="''${POLARIS_HDR_WIDTH:-${toString cfg.width}}"
       export POLARIS_HDR_HEIGHT="''${POLARIS_HDR_HEIGHT:-${toString cfg.height}}"

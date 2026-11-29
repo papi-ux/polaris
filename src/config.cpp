@@ -853,7 +853,7 @@ namespace config {
     auto end_name = std::find_if_not(std::make_reverse_iterator(eq), std::make_reverse_iterator(begin), space_tab).base();
     auto begin_val = std::find_if_not(eq + 1, endc, space_tab);
 
-    if (begin_val == endl) {
+    if (begin_val == endc) {
       return std::make_pair(endl, std::nullopt);
     }
 
@@ -1928,7 +1928,10 @@ namespace config {
     return parsed.has_value();
   }
 
+  bool created_default_library = false;
+
   int parse(int argc, char *argv[]) {
+    created_default_library = false;
     std::unordered_map<std::string, std::string> cmd_vars;
     bool config_file_from_cli = false;
 #ifdef _WIN32
@@ -2036,9 +2039,12 @@ namespace config {
         }
       }
 
+      bool new_empty_profile = false;
       // Create the config file if it does not exist, which only happens on a new
       // install: an existing host has a file, even an empty one.
       if (!fs::exists(sunshine.config_file)) {
+        // Existing profiles, including imported Libraries and older opt-outs, stay player-owned.
+        new_empty_profile = fs::is_empty(appdata_dir);
         auto cfg_file = std::ostringstream {};
       #ifdef _WIN32
         cfg_file << "server_cmd = [{\"name\":\"Bubbles\",\"cmd\":\"bubbles.scr\",\"elevated\":false}]\n";
@@ -2099,6 +2105,8 @@ namespace config {
       // referenced in the config, so we may receive exceptions if
       // the path is incorrect or inaccessible.
       apply_config(std::move(vars));
+      created_default_library = new_empty_profile && fs::path(stream.file_apps) == appdata_dir / "apps.json" &&
+                                fs::is_regular_file(fs::symlink_status(stream.file_apps));
       config_loaded = true;
     } catch (const std::filesystem::filesystem_error &err) {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();

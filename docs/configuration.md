@@ -22,6 +22,10 @@ sends this reset when an edited option returns to its default. **Reset Local Cha
 discards unsaved edits; it does not reset the host. Blank write-only secret placeholders remain
 unchanged; use `clear_ai_api_key` or `clear_steamgriddb_api_key` to clear those credentials.
 
+If you leave Settings with unsaved edits, the console asks first: **Keep Editing**, **Discard Changes**
+or **Save and Leave**. **Save and Leave** goes only once the host confirms the save, and it never
+restarts Polaris; settings that need a restart wait until you restart it.
+
 If you change `port` in `polaris.conf`, the web UI moves to `https://localhost:<port + 1>`.
 
 Add installed Steam titles from the web UI's Applications library scan. The Nix modules do not
@@ -96,7 +100,7 @@ refuses that request with `app_launch_mode_pinned`. Also, `headless_mode = enabl
 | `enable_discovery` | `enabled` | Advertise Polaris over mDNS |
 | `stream_audio` | `enabled` | Capture and stream audio |
 | `steamgriddb_api_key` | key | Cover art lookups for non-Steam apps |
-| `beat_times_lookup` | `enabled` | Ask How Long To Beat about titles missing from the local completion-estimate dataset; disable to keep the host from making those requests |
+| `beat_times_lookup` | `enabled` | Legacy preference retained for configuration compatibility. This version serves locally saved completion estimates; see [completion estimates](apps.md#completion-estimates). |
 | `host_sleep_enabled` | `disabled` | Let a paired Nova client put this host to sleep; Moonlight has no sleep control |
 
 ### Host sleep
@@ -338,10 +342,9 @@ Host identity (the name clients see, the web console language, the log level), a
 (commands that run before an app launches and are undone after the session, commands that run
 when the host changes session state, and server shortcuts a paired client may trigger), desktop
 behaviour (pre-release update notifications, the tray icon, and whether the tray shows the force
-stop, restart, and quit controls), and metadata integrations (a SteamGridDB key for artwork on
-non-Steam entries, and whether Polaris may ask How Long To Beat for titles missing from its local
-completion dataset). Keys: `sunshine_name`, `notify_pre_releases`, `system_tray`,
-`hide_tray_controls`, `steamgriddb_api_key`, `beat_times_lookup`, `keep_desktop_steam_running`, `host_sleep_enabled`.
+stop, restart, and quit controls), and a link to SteamGridDB artwork key setup in the Marketplace. The current settings include `sunshine_name`,
+`notify_pre_releases`, `system_tray`, `hide_tray_controls`, `steamgriddb_api_key`,
+`keep_desktop_steam_running` and `host_sleep_enabled`.
 
 | Field | What it does |
 | --- | --- |
@@ -352,8 +355,7 @@ completion dataset). Keys: `sunshine_name`, `notify_pre_releases`, `system_tray`
 | **Include beta releases** (`notify_pre_releases`) | Offer newer beta and release-candidate packages in Update Center. Off by default; also available in **System → Update Center**. Older versions label it **PreRelease Notifications**. See [updates and beta releases](updates.md). |
 | **Enable System Tray** (`system_tray`) | Whether to show Polaris icon in the system tray. The Linux headless-boot user service keeps it off so the host survives desktop logout; direct launches and ordinary desktop services still honor this setting. |
 | **Hide tray control options** (`hide_tray_controls`) | Do not show "Force Stop", "Restart" and "Quit" in tray menu. |
-| **SteamGridDB API Key** (`steamgriddb_api_key`) | Optional API key used to fetch artwork metadata from SteamGridDB. The first-run wizard can check and save it. A saved key is used right away, by the cover search and by Nova, with no restart. |
-| **Completion Estimate Lookups** (`beat_times_lookup`) | Allow Polaris to ask How Long To Beat about titles missing from its local completion-estimate dataset. Disabling it keeps the estimates already stored and stops the host making those requests on your behalf. |
+| **SteamGridDB API Key** (`steamgriddb_api_key`) | Optional API key used to fetch artwork metadata from SteamGridDB. Open **Marketplace → SteamGridDB** and choose **Set Up Artwork Key**, or **Manage Plugin → Change Artwork Key** to replace or remove it. Cover search and Nova use the verified key immediately. Existing links from Settings open the same setup. |
 | **Keep Desktop Steam Running After End Session** (`keep_desktop_steam_running`) | Linux only, off by default. In Host Virtual Display or Mirror Host Desktop, close the game this stream launched and leave managed Steam open. Applications can override this default; custom undo scripts still run. Private streams retain runtime cleanup. See [desktop Steam lifecycle](steam-lifecycle.md). |
 | **Allow Clients To Sleep This Host** (`host_sleep_enabled`) | Let a paired Nova client put this machine to sleep; Nova for Android and Nova for Linux have the control, and Moonlight has none. Watch-only clients cannot. Polaris refuses while a stream is running. Waking it again is Wake-on-LAN. |
 
@@ -406,8 +408,8 @@ list in CIDR form). Keys: `enable_discovery`, `enable_pairing`, `upnp`, `address
 `origin_web_ui_allowed`, `external_ip`, `lan_encryption_mode`, `wan_encryption_mode`,
 `trusted_subnets`.
 
-The first-run wizard's Network step can trust a detected home network with one click, or a
-network typed in CIDR form. It adds the network to `trusted_subnets`, keeping the entries already
+Review the host network in **Check This PC**. You can explicitly trust a detected home network
+or enter a network in CIDR form. Trusting a network adds it to `trusted_subnets`, keeping the entries already
 there, and turns on Trusted Subnet Auto-Pairing (`trusted_subnet_auto_pairing`). A saved trusted
 network applies to the next pairing request, with no restart. Any device on a trusted network can
 pair without a PIN, so only trust networks you control.
@@ -487,7 +489,7 @@ overrides that force a specific path when automatic selection is wrong. Keys: `l
 | **HEVC Support** (`hevc_mode`) | Allows the client to request HEVC Main or HEVC Main10 video streams. HEVC is more CPU-intensive to encode, so enabling this may reduce performance when using software encoding. |
 | **AV1 Support** (`av1_mode`) | Allows the client to request AV1 Main 8-bit or 10-bit video streams. AV1 is more CPU-intensive to encode, so enabling this may reduce performance when using software encoding. |
 | **Force a Specific Capture Method** (`capture`) | On automatic mode Polaris will use the first one that works. NvFBC requires patched nvidia drivers. |
-| **Force a Specific Encoder** (`encoder`) | Force a specific encoder, otherwise Polaris will select the best available option. Note: If you specify a hardware encoder on Windows, it must match the GPU where the display is connected. The first-run wizard's GPU and Encoder step shows what Automatic picks on this host and what hardware encoding still needs, and saves this key when you choose an encoder there. A changed encoder takes effect after a restart. |
+| **Force a Specific Encoder** (`encoder`) | Force a specific encoder, otherwise Polaris will select the best available option. Note: If you specify a hardware encoder on Windows, it must match the GPU where the display is connected. **Check This PC** shows the detected encoder and any hardware encoding requirements. A changed encoder takes effect after a restart. |
 
 ### Files tab
 
@@ -812,10 +814,9 @@ at level `0` on the balanced preset.
 ## AI provider settings
 
 The AI optimizer is optional. Configure it in the web UI if you want connection testing before
-saving, or set it directly in `polaris.conf`. The first-run wizard offers the same provider
-choice, sign-in, model list, test and enable step; timeouts, the explanation cache and history
-stay in the AI tab. Saved provider settings take effect right away; a request that is already running
-finishes with the settings it started with.
+saving, or set it directly in `polaris.conf`. Under **Settings → AI**, choose the provider, sign in, select a model, test the connection and
+enable explanations. The same tab contains timeouts, the explanation cache and history. Saved
+provider settings take effect immediately. A request already in progress finishes with its original settings.
 
 ### Anthropic
 

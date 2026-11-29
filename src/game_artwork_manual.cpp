@@ -403,7 +403,7 @@ namespace game_artwork::manual {
   }
   search_failure_t classify_search_failure(bool key_present, std::optional<long> upstream_status) {
     if (!key_present) {
-      return {"steamgriddb_key_missing", "SteamGridDB is not configured on the host. Add a SteamGridDB API key in Polaris settings.", 503};
+      return {"steamgriddb_key_missing", "SteamGridDB is not configured on the host. Set up the artwork key on the SteamGridDB card in the Polaris Marketplace.", 503};
     }
     if (!upstream_status) {
       return {"steamgriddb_unreachable", "Polaris could not reach SteamGridDB.", 502};
@@ -411,7 +411,7 @@ namespace game_artwork::manual {
     switch (*upstream_status) {
       case 401:
       case 403:
-        return {"steamgriddb_unauthorized", "SteamGridDB rejected the host's API key. Update it in Polaris settings.", 502};
+        return {"steamgriddb_unauthorized", "SteamGridDB rejected the host's API key. Update it on the SteamGridDB card in the Polaris Marketplace.", 502};
       case 429:
         return {"steamgriddb_rate_limited", "SteamGridDB is rate limiting this host. Try again in a minute.", 502};
       default:
@@ -609,8 +609,13 @@ namespace game_artwork::manual {
         return result;
       }
       const auto mime_type = mime_from_signature(image->body);
-      if (!mime_type || image->body.size() > maximum_asset_bytes) {
-        result.failure = classify_search_failure(true, std::nullopt);
+      if (!mime_type) {
+        result.failure = search_failure_t {"artwork_format_unsupported",
+          "This image has an unsupported format. Choose a PNG, JPEG or WebP original.", 422};
+        return result;
+      }
+      if (image->body.size() > maximum_asset_bytes) {
+        result.failure = search_failure_t {"artwork_image_too_large", "This image exceeds the host's artwork size limit.", 422};
         return result;
       }
       result.image = cover_image_t {*mime_type, image->body};

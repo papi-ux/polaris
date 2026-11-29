@@ -36,7 +36,7 @@ describe('dangerous host action workflows', () => {
 
     const commandPalette = webSource('CommandPalette.vue')
     expect(commandPalette).toContain('pendingDangerousAction')
-    expect(commandPalette).toContain('Command palette confirmation')
+    expect(commandPalette).toContain('Command Palette Confirmation')
     expect(commandPalette).toContain('executeCommandAction')
 
     const spacesList = webSource('components/SpacesList.vue')

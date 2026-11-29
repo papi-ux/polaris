@@ -3,6 +3,7 @@ Dockerfile text eol=lf
 *.dockerfile text eol=lf
 *flatpak-lint-*.json text eol=lf
 *.sh text eol=lf
+src_assets/common/assets/marketplace/** -text
 
 # keep generated/source release archives focused on the product, not authoring assets
 .claude export-ignore

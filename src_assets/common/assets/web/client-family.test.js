@@ -9,7 +9,7 @@ const locale = () => JSON.parse(readFileSync(
 describe('client family copy', () => {
   it('tells a Moonlight player what it cannot use without sending it to a Nova screen', () => {
     const note = locale().troubleshooting.snapshot_client_family_moonlight_note
-    for (const phrase of ['no media loss', 'PyroWave', 'choosing the launch mode per launch', 'Live Tuning from the client',
+    for (const phrase of ['no media loss', 'Stock Moonlight cannot play PyroWave.', 'choosing the launch mode per launch', 'Live Tuning from the client',
       'though Artemis can ask for Host Virtual Display', 'Live Tuning on Mission Control still tunes this stream']) {
       expect(note).toContain(phrase)
     }

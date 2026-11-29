@@ -15,7 +15,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">CPU Encoding</div>
-        <h3 class="settings-section-title">Software encoder profile</h3>
+        <h3 class="settings-section-title">Software Encoder Profile</h3>
         <p class="settings-section-copy">Use software encoding when the GPU path is unavailable or when you need a predictable CPU-only fallback.</p>
       </div>
 

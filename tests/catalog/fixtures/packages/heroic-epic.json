@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "publisher": "Polaris",
+  "id": "heroic-epic",
+  "name": "Epic games in Heroic",
+  "kind": "source",
+  "store": "epic",
+  "installations": [
+    "native",
+    "flatpak"
+  ]
+}

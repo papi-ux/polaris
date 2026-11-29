@@ -109,13 +109,31 @@ describe('AI optimizer guided setup', () => {
     mockAiOptimizer.testConnection.mockResolvedValue({ status: true })
   })
 
+  it('distinguishes a selected model from the other guided settings choices', async () => {
+    const config = defaultConfig({ ai_model: 'previous-model' })
+    const wrapper = mountOptimizer(config)
+    try {
+      await flushMounted()
+      const choices = wrapper.findAll('datalist + div button')
+      expect(choices.length).toBeGreaterThan(1)
+      const next = choices.find(choice => choice.text() !== config.ai_model)
+      expect(next.attributes('aria-pressed')).toBe('false')
+      await next.trigger('click')
+      expect(config.ai_model).toBe(next.text())
+      const selected = wrapper.findAll('datalist + div button[aria-pressed="true"]')
+      expect(selected.map(choice => choice.text())).toEqual([config.ai_model])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('surfaces a recommended setup checklist and provider cards with auth plus runtime state', async () => {
     const config = defaultConfig()
     const wrapper = mountOptimizer(config)
     await flushMounted()
 
     const text = wrapper.text()
-    expect(text).toContain('Recommended setup')
+    expect(text).toContain('Recommended Setup')
     expect(text).toContain('1. Choose provider')
     expect(text).toContain('2. Verify auth')
     expect(text).toContain('3. Test draft')
@@ -161,7 +179,7 @@ describe('AI optimizer guided setup', () => {
     const wrapper = mountOptimizer(config)
     await flushMounted()
     expect(config.ai_timeout_ms).toBe(30000)
-    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test explanation'))
+    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test Explanation'))
     await testButton.trigger('click')
     await flushMounted()
     expect(mockAiOptimizer.testConnection.mock.calls[0][0]).toMatchObject({ ai_timeout_ms: 30000 })
@@ -318,7 +336,7 @@ describe('AI optimizer guided setup', () => {
       const wrapper = mountOptimizer(config)
       await flushMounted()
 
-      const refreshButton = wrapper.findAll('button').find(button => button.text().includes('Refresh list'))
+      const refreshButton = wrapper.findAll('button').find(button => button.text().includes('Refresh List'))
       expect(refreshButton).toBeTruthy()
       expect(refreshButton.attributes('disabled')).toBeUndefined()
 
@@ -359,7 +377,7 @@ describe('AI optimizer guided setup', () => {
     try {
       const wrapper = mountOptimizer(config)
       await flushMounted()
-      const refreshButton = wrapper.findAll('button').find(button => button.text().includes('Refresh list'))
+      const refreshButton = wrapper.findAll('button').find(button => button.text().includes('Refresh List'))
       await refreshButton.trigger('click')
       await flushMounted()
       expect(config.ai_model).toBe('gpt-5.6-luna')
@@ -387,7 +405,7 @@ describe('AI optimizer guided setup', () => {
     const wrapper = mountOptimizer(config)
     await flushMounted()
 
-    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test explanation'))
+    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test Explanation'))
     expect(testButton).toBeTruthy()
 
     await testButton.trigger('click')
@@ -397,7 +415,7 @@ describe('AI optimizer guided setup', () => {
     expect(text).toContain('Action needed')
     expect(text).toContain('codex CLI is not authorized for this runtime HOME')
     expect(text).toContain('Run codex login or set CODEX_HOME to the signed-in account home.')
-    expect(text).toContain('Retry after fixing auth')
+    expect(text).toContain('Retry after Fixing Auth')
   })
 
   it('explains a local inference timeout without blaming authentication', async () => {
@@ -421,7 +439,7 @@ describe('AI optimizer guided setup', () => {
     const wrapper = mountOptimizer(config)
     await flushMounted()
 
-    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test explanation'))
+    const testButton = wrapper.findAll('button').find(button => button.text().includes('Test Explanation'))
     expect(testButton).toBeTruthy()
     await testButton.trigger('click')
     await flushMounted()
@@ -431,7 +449,7 @@ describe('AI optimizer guided setup', () => {
     expect(text).toContain('Model inference timed out after 60 seconds')
     expect(text).toContain('Large local models may still be loading.')
     expect(text).toContain('raise Provider timeout to 60000 ms')
-    expect(text).toContain('Retry test')
-    expect(text).not.toContain('Retry after fixing auth')
+    expect(text).toContain('Retry Test')
+    expect(text).not.toContain('Retry after Fixing Auth')
   })
 })

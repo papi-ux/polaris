@@ -53,7 +53,7 @@ describe('LiveSessionCard', () => {
   it('names both actions and the card for a screen reader', async () => {
     network = answer('derp')
     const view = await card()
-    expect(view.get('[data-live-session-card]').attributes('aria-label')).toBe('Live session')
+    expect(view.get('[data-live-session-card]').attributes('aria-label')).toBe('Live Session')
     expect(view.get('[data-disconnect-client]').attributes('aria-label')).toBe('Disconnect Client RP6 · Nova')
     expect(view.get('[data-end-session]').attributes('aria-label')).toBe('End Hades')
     // The chip's limit is read out too, not left to a hover.
@@ -102,7 +102,7 @@ describe('LiveSessionCard', () => {
   })
 
   it('names the session when the host has not said which game is running', async () => {
-    expect((await card({ title: '' })).get('[data-session-title]').text()).toBe('Live session')
+    expect((await card({ title: '' })).get('[data-session-title]').text()).toBe('Live Session')
   })
 
   it('offers an action only where it is allowed', async () => {

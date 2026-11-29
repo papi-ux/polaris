@@ -8,6 +8,9 @@
 #ifdef __linux__
 
   #include "src/logging.h"
+  #include "gamescope_session_helper.h"
+  #include "executable_path.h"
+  #include "misc.h"
 
   #include <boost/algorithm/string.hpp>
 
@@ -87,7 +90,33 @@ namespace session_launch_linux {
     }
   }
 
-  void apply_gamescope_attach_env(
+  // Work on a copy of the session child's environment. In particular, desktop
+  // Steam must never load the private Gamescope WSI layer.
+  bool apply_gamescope_build_env(env_t &child, const platf::gamescope_build::selection_t &build) {
+    if (build.manifest.empty()) return true;
+    const auto bash = platf::linux_util::is_executable_file("/bin/bash") ? "/bin/bash" : "bash";
+    std::vector<std::string> argv {bash, platf::gamescope_session_helper::bundled_runtime_library().string(),
+                                   "--session-layers", build.manifest.string()};
+    for (const char *key : {"VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH", "XDG_CONFIG_HOME",
+                           "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "HOME"}) {
+      argv.emplace_back(child[key].to_string());
+    }
+    const auto layers = platf::run_process_argv_capture(argv, std::chrono::seconds(3), 128 * 1024);
+    if (layers.exit_status || layers.timed_out || layers.truncated || layers.output.empty()) {
+      BOOST_LOG(error) << "gamescope_runtime: could not prepare " << build.manifest << " for this session: " << layers.output;
+      return false;
+    }
+    const auto bin = build.executable.parent_path();
+    child["POLARIS_SESSION_GAMESCOPE"] = build.executable.string();
+    child["POLARIS_SESSION_GAMESCOPE_REAPER"] = (bin / "gamescopereaper").string();
+    child.erase("DISABLE_GAMESCOPE_WSI");
+    child["VK_IMPLICIT_LAYER_PATH"] = layers.output;
+    const auto previous = child["PATH"].to_string();
+    child["PATH"] = bin.string() + (previous.empty() ? "" : ":" + previous);
+    return true;
+  }
+
+  bool apply_gamescope_attach_env(
     env_t &env,
     const stream_runtime::stream_runtime_t *rt,
     bool enable_hdr
@@ -134,7 +163,10 @@ namespace session_launch_linux {
     env["STEAM_MULTIPLE_XWAYLANDS"] = "1";
     // Match polaris-gamescope-session nested path: game must present HDR into
     // --hdr-enabled gamescope. Stream tags alone do not turn on DXVK HDR.
-    if (enable_hdr) {
+    const auto build = rt ? rt->gamescope_build() : platf::gamescope_build::selection_t {};
+    if (!apply_gamescope_build_env(env, build)) return false;
+    if (!build.manifest.empty()) env["ENABLE_GAMESCOPE_WSI"] = "1";
+    if (build.hdr_enabled(enable_hdr)) {
       env["DXVK_HDR"] = "1";
       env["PROTON_ENABLE_HDR"] = "1";
       env["STEAM_GAMESCOPE_HDR_SUPPORTED"] = "1";
@@ -144,6 +176,7 @@ namespace session_launch_linux {
                     << " WAYLAND_DISPLAY="sv << cage_socket
                     << " GAMESCOPE_WAYLAND_DISPLAY="sv << cage_socket
                     << " enable_hdr="sv << (enable_hdr ? "true"sv : "false"sv);
+    return true;
   }
 
 }  // namespace session_launch_linux

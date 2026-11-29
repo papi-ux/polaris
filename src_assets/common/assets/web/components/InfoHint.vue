@@ -53,7 +53,7 @@ const props = defineProps({
   },
   label: {
     type: String,
-    default: 'More information',
+    default: 'More Information',
   },
   size: {
     type: String,

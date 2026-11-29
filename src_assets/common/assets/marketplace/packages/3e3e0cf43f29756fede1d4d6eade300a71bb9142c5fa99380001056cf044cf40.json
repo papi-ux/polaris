@@ -1,0 +1,17 @@
+{
+  "api": 2,
+  "id": "mame-machines",
+  "kind": "source",
+  "name": "MAME Machines",
+  "publisher": "Independent catalog examples",
+  "version": "1.0.1",
+  "input": {
+    "capability": "json-object-values",
+    "id_key": "shortname",
+    "title_key": "description"
+  },
+  "launch": {
+    "action": "desktop-id",
+    "target_key": "desktop_id"
+  }
+}

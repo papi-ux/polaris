@@ -33,9 +33,9 @@ describe('the device table', () => {
     expect(box('Allow Desktop for TV').element.checked).toBe(true)
     expect(box('Allow Desktop for Retroid').element.checked).toBe(false)
     // A Default Space counts as access: the device may open it.
-    expect(box('Allow TV to use Alex').element.checked).toBe(true)
-    expect(box('Allow Retroid to use Sam').element.checked).toBe(true)
-    expect(box('Allow Retroid to use Alex').element.checked).toBe(false)
+    expect(box('Allow TV to Use Alex').element.checked).toBe(true)
+    expect(box('Allow Retroid to Use Sam').element.checked).toBe(true)
+    expect(box('Allow Retroid to Use Alex').element.checked).toBe(false)
   })
 
   it('keeps its table roles, so the rows still read as a table when they are laid out as cards', () => {
@@ -83,8 +83,8 @@ describe('one tick', () => {
   it('lets a device leave its Default Space by unticking it, and says so once the host shows it', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: true })))
     start(snapshot(), snapshot({ profiles: [alex([])] }))
-    expect(box('Allow TV to use Alex').element.disabled).toBe(false)
-    await box('Allow TV to use Alex').setValue(false); await flushPromises()
+    expect(box('Allow TV to Use Alex').element.disabled).toBe(false)
+    await box('Allow TV to Use Alex').setValue(false); await flushPromises()
     expect(fetch.mock.calls[0][0]).toBe('./api/multiseat/access')
     expect(posted()).toEqual({ profile_id: 'a', client_id: 'tv', allowed: false })
     expect(wrapper.get('[role="status"]').text()).toBe('Device Access saved.')
@@ -94,10 +94,10 @@ describe('one tick', () => {
   it('changes only the requested grant', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: true })))
     start(snapshot(), snapshot({ profiles: [alex(['tv'], ['rp6'])] }))
-    await box('Allow Retroid to use Alex').setValue(true); await flushPromises()
+    await box('Allow Retroid to Use Alex').setValue(true); await flushPromises()
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(posted()).toEqual({ profile_id: 'a', client_id: 'rp6', allowed: true })
-    expect(box('Allow Retroid to use Alex').element.checked).toBe(true)
+    expect(box('Allow Retroid to Use Alex').element.checked).toBe(true)
     expect(wrapper.text()).toContain('Device Access saved.')
   })
 
@@ -112,8 +112,8 @@ describe('one tick', () => {
   it('keeps the old tick when the host refuses during a stream, and says why', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: false, message: 'Stop Space streams first' }, 409)))
     start()
-    await box('Allow Retroid to use Alex').setValue(true); await flushPromises()
-    expect(box('Allow Retroid to use Alex').element.checked).toBe(false)
+    await box('Allow Retroid to Use Alex').setValue(true); await flushPromises()
+    expect(box('Allow Retroid to Use Alex').element.checked).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('Stop Space streams first')
     expect(wrapper.text()).not.toContain('Access saved')
   })
@@ -121,7 +121,7 @@ describe('one tick', () => {
   it('shows the host reason when a refusal carries only an error field', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: false, error: 'Invalid Space or paired device.' }, 400)))
     start()
-    await box('Allow Retroid to use Alex').setValue(true); await flushPromises()
+    await box('Allow Retroid to Use Alex').setValue(true); await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('Invalid Space or paired device.')
   })
 
@@ -135,7 +135,7 @@ describe('one tick', () => {
 
   it('names the stream lock on every control while a Space streams', () => {
     start(snapshot({ desktop_clients: [] }), null, { locked: true, lockReasonId: 'spaces-stream-lock', byDefault: false })
-    for (const control of [box('Allow Retroid to use Alex'), box('Allow Desktop for TV'), wrapper.get('[data-desktop-by-default]'),
+    for (const control of [box('Allow Retroid to Use Alex'), box('Allow Desktop for TV'), wrapper.get('[data-desktop-by-default]'),
       wrapper.get('[data-access-select-all]'), wrapper.get('[data-access-clear-all]')]) {
       expect(control.element.disabled).toBe(true)
       expect(control.attributes('aria-describedby')).toBe('spaces-stream-lock')
@@ -253,7 +253,7 @@ describe('Default Space', () => {
 
   it('offers Save for an unsaved choice, and takes it back when the choice is undone', async () => {
     start(both())
-    const save = 'button[aria-label="Save assignment for Retroid"]'
+    const save = 'button[aria-label="Save Assignment for Retroid"]'
     expect(wrapper.find(save).exists()).toBe(false)
     expect(wrapper.get('#gaming-profile-help-rp6').classes()).toContain('sr-only')
     await wrapper.get('#gaming-profile-rp6').setValue('a')
@@ -268,19 +268,19 @@ describe('Default Space', () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: true })))
     start(both(), snapshot({ desktop_clients: ['rp6'], desktop_default_clients: [], profiles: [alex(['tv', 'rp6'], ['rp6'])] }))
     await wrapper.get('#gaming-profile-rp6').setValue('a')
-    await wrapper.get('button[aria-label="Save assignment for Retroid"]').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Save Assignment for Retroid"]').trigger('click'); await flushPromises()
     expect(fetch.mock.calls[0][0]).toBe('./api/multiseat/assign')
     expect(posted()).toEqual({ client_id: 'rp6', profile_id: 'a' })
     expect(wrapper.get('[role="status"]').text()).toContain('Saved. Retroid opens Alex first.')
     expect(wrapper.get('#gaming-profile-rp6').element.value).toBe('a')
-    expect(wrapper.find('button[aria-label="Save assignment for Retroid"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Save Assignment for Retroid"]').exists()).toBe(false)
   })
 
   it('goes back to what the host has when the host refuses the choice', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: false, message: 'Stop the Space streams first' }, 409)))
     start(both())
     await wrapper.get('#gaming-profile-rp6').setValue('a')
-    await wrapper.get('button[aria-label="Save assignment for Retroid"]').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Save Assignment for Retroid"]').trigger('click'); await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('Stop the Space streams first')
     expect(wrapper.get('#gaming-profile-rp6').element.value).toBe('desktop')
     expect(wrapper.text()).not.toContain('Unsaved change')
@@ -290,7 +290,7 @@ describe('Default Space', () => {
     vi.stubGlobal('fetch', vi.fn(async () => reply({ status: true })))
     start(both(), snapshot({ desktop_clients: ['rp6'], desktop_default_clients: ['rp6'] }))
     await wrapper.get('#gaming-profile-rp6').setValue('a')
-    await box('Allow Retroid to use Alex').setValue(false); await flushPromises()
+    await box('Allow Retroid to Use Alex').setValue(false); await flushPromises()
     expect(wrapper.find('#gaming-profile-rp6').exists()).toBe(false)
     expect(wrapper.get('[data-device-row="rp6"] [data-default-only]').text()).toBe('Desktop')
     expect(wrapper.text()).not.toContain('Unsaved change')
@@ -301,9 +301,9 @@ describe('Default Space', () => {
     const former = { ...tv, perm: 0 }
     start(snapshot(), snapshot({ profiles: [alex([])] }), { clients: [former, rp6] })
     expect(wrapper.get('[data-device-row="tv"]').text()).toContain('can no longer launch games')
-    expect(box('Allow TV to use Alex').element.checked).toBe(true)
-    expect(box('Allow TV to use Alex').element.disabled).toBe(true)
-    await wrapper.get('button[aria-label="Remove TV from every Space"]').trigger('click'); await flushPromises()
+    expect(box('Allow TV to Use Alex').element.checked).toBe(true)
+    expect(box('Allow TV to Use Alex').element.disabled).toBe(true)
+    await wrapper.get('button[aria-label="Remove TV from Every Space"]').trigger('click'); await flushPromises()
     expect(posted()).toEqual({ client_id: 'tv', profile_id: '' })
     expect(wrapper.text()).toContain('TV was removed from every Space.')
     expect(wrapper.find('[data-device-row="tv"]').exists()).toBe(false)

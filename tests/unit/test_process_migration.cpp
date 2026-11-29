@@ -13,6 +13,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@
 #include <src/adaptive_bitrate.h>
 #include <src/ai_optimizer.h>
 #include <src/file_handler.h>
+#include <src/library_catalog.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
 #include <src/launch_failure.h>
@@ -1284,13 +1286,63 @@ TEST(ProcessRuntimeConfigTests, RefreshPreservesLifecycleSynchronizationObjects)
   EXPECT_EQ(reload_body.find("_session_lifecycle_gate"), std::string::npos);
   EXPECT_EQ(reload_body.find("_session_lifecycle_sync"), std::string::npos);
 
-  const auto get_apps_start = source.find("std::vector<ctx_t> proc_t::get_apps() const");
-  const auto get_apps_end = source.find("std::string proc_t::get_app_image", get_apps_start);
+  const auto get_apps_start = source.find("std::vector<ctx_t> proc_t::get_apps(const library_catalog::state &catalog) const");
+  const auto get_apps_end = source.find("std::optional<ctx_t> proc_t::published_app_for_asset", get_apps_start);
   ASSERT_NE(get_apps_start, std::string::npos);
   ASSERT_NE(get_apps_end, std::string::npos);
   const auto get_apps_body = source.substr(get_apps_start, get_apps_end - get_apps_start);
   EXPECT_NE(get_apps_body.find("std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex)"), std::string::npos);
-  EXPECT_NE(get_apps_body.find("return _apps"), std::string::npos);
+
+  // Hiding an entry changes the published copy. The saved entry is available again after Undo.
+  proc::ctx_t game {};
+  game.uuid = "cc3ab806-6e7d-4f7e-8eeb-3118ae2c30f6";
+  game.id = "101";
+  game.name = "Two Editions";
+  auto namesake = game;
+  namesake.id = "204";
+  namesake.uuid = "73d988c1-399d-4baf-b834-67c219a1a728";
+  proc::proc_t subject {boost::process::v1::environment {}, {game, namesake}};
+  library_catalog::state catalog;
+  catalog.hidden["steam"].insert(game.uuid);
+  ASSERT_EQ(subject.get_apps(catalog).size(), 1u);
+  EXPECT_FALSE(subject.published_app_for_asset(game.id, catalog));
+  EXPECT_FALSE(subject.published_app_for_asset(game.name, catalog));
+  EXPECT_FALSE(subject.published_app_for_asset("0", catalog));
+  const auto other = subject.published_app_for_asset(namesake.id, catalog);
+  ASSERT_TRUE(other);
+  EXPECT_EQ(other->uuid, namesake.uuid);
+  catalog.hidden.clear();
+  const auto restored = subject.get_apps(catalog);
+  ASSERT_EQ(restored.size(), 2u);
+  EXPECT_EQ(restored.front().uuid, game.uuid);
+  const auto poster = subject.published_app_for_asset(game.id, catalog);
+  ASSERT_TRUE(poster);
+  EXPECT_EQ(poster->uuid, game.uuid);
+}
+
+TEST(ProcessRuntimeConfigTests, CatalogTitleMatchesFollowThePublishedEntryKindAfterReload) {
+  proc::ctx_t game {};
+  game.uuid = "3256bf60-7824-47f8-a0e7-d72a20d00730";
+  game.name = "Player Shelf";
+  game.cmd = "game";
+  proc::ctx_t desktop {};
+  desktop.uuid = "466b1f44-c3f3-47ef-910a-86b9f6a1eac3";
+  desktop.name = game.name;
+  proc::proc_t subject {boost::process::v1::environment {}, {game, desktop}};
+
+  const auto before = subject.library_artwork_index();
+  ASSERT_TRUE(before);
+  EXPECT_FALSE(before->at(game.uuid).utility);
+  EXPECT_TRUE(before->at(desktop.uuid).utility);
+
+  game.desktop_mirror = true;
+  desktop.cmd = "launcher";
+  subject.reload_configuration({boost::process::v1::environment {}, {game, desktop}});
+  const auto after = subject.library_artwork_index();
+  ASSERT_TRUE(after);
+  EXPECT_TRUE(after->at(game.uuid).utility);
+  EXPECT_FALSE(after->at(desktop.uuid).utility);
+  EXPECT_FALSE(before->at(game.uuid).utility);
 }
 
 TEST(ProcessRuntimeConfigTests, MissionControlPolicyDoesNotUseDeviceDbBitrateWhenAutoQualityOffAndClientBitrateUnknown) {
@@ -1447,6 +1499,21 @@ TEST(ProcessRuntimeConfigTests, InitialTerminateDoesNotResetAdaptiveBitrateMax) 
 }
 
 #ifdef __linux__
+TEST(ProcessRuntimeConfigTests, MangoHudToolKeepsManualOverridesAndExcludesDesktopAndSteamBigPicture) {
+  proc::ctx_t game {};
+  game.uuid = "a7307780-a012-44f8-a29c-1a44d8aa0821";
+  game.name = "miXeD demo";
+  game.cmd = "/usr/bin/true";
+  EXPECT_TRUE(proc::can_use_mangohud_tool(game));
+  game.env_vars["MANGOHUD"] = "0";
+  EXPECT_FALSE(proc::can_use_mangohud_tool(game));
+  game.env_vars.clear();
+  game.cmd = "steam steam://open/bigpicture";
+  EXPECT_FALSE(proc::can_use_mangohud_tool(game));
+  game.cmd.clear();
+  EXPECT_FALSE(proc::can_use_mangohud_tool(game));
+}
+
 TEST(ProcessRuntimeConfigTests, DirectHeadlessCageSuppressesInheritedMangoHud) {
   proc::ctx_t app {};
   app.name = "Portal";
@@ -1642,6 +1709,24 @@ TEST(ProcessRuntimeConfigTests, AnEntryThatLaunchesNothingStreamsTheDesktop) {
   }
 }
 
+TEST(ProcessRuntimeConfigTests, PlayHistoryDistinguishesGamesOnDesktopDisplayFromDesktopAndLaunchers) {
+  proc::ctx_t app {};
+  app.uuid = "game";
+  app.name = "Shared Name";
+  app.source = "manual";
+  app.desktop_mirror = true;
+  EXPECT_FALSE(proc::records_play_history(app));
+  app.cmd = "play-the-game";
+  EXPECT_TRUE(proc::records_play_history(app));
+  EXPECT_FALSE(proc::is_one_game(app));  // Existing artwork matching policy.
+  app.uuid = FALLBACK_DESKTOP_UUID;
+  EXPECT_FALSE(proc::records_play_history(app));
+  app.uuid = "launcher";
+  app.source = "heroic";
+  app.cmd = "heroic";
+  EXPECT_FALSE(proc::records_play_history(app));
+}
+
 TEST(ProcessRuntimeConfigTests, OnlyAnEntryThatNamesItsGameIsOneGame) {
   // The entries a pc-papi library actually had when a title lookup gave Heroic the completion
   // time of a game called Heroic Dungeon.
@@ -1830,6 +1915,46 @@ TEST(ProcessRuntimeConfigTests, GamescopeNestedSessionTargetsSteamGamesAndBigPic
   non_steam.name = "Desktop";
   EXPECT_FALSE(proc::resolve_nested_gamescope_session_target_for_tests(true, non_steam).has_value());
   EXPECT_FALSE(proc::resolve_nested_gamescope_session_target_for_tests(false, steam_game).has_value());
+}
+
+TEST(ProcessRuntimeConfigTests, PrivateRuntimeSteamIntegrationOnlyForLaunchesThatUseSteam) {
+  // Issue #800: gamescope --steam shows only windows with a Steam app ID, so a
+  // non-Steam app in Gamescope Stream must get an owned runtime without it.
+  proc::ctx_t steam_game {};
+  steam_game.name = "Control";
+  steam_game.source = "steam";
+  steam_game.steam_appid = "870780";
+  steam_game.detached = {"setsid steam steam://rungameid/870780"};
+  EXPECT_TRUE(proc::private_runtime_steam_integration_for_tests(steam_game));
+
+  proc::ctx_t steam_uri {};
+  steam_uri.name = "Steam shortcut";
+  steam_uri.cmd = "steam steam://rungameid/870780";
+  EXPECT_TRUE(proc::private_runtime_steam_integration_for_tests(steam_uri));
+
+  proc::ctx_t applaunch {};
+  applaunch.name = "Applaunch";
+  applaunch.detached = {"steam -applaunch 870780"};
+  EXPECT_TRUE(proc::private_runtime_steam_integration_for_tests(applaunch));
+
+  proc::ctx_t big_picture {};
+  big_picture.name = "Steam Big Picture";
+  big_picture.detached = {"setsid steam -gamepadui"};
+  EXPECT_TRUE(proc::private_runtime_steam_integration_for_tests(big_picture));
+
+  proc::ctx_t chart {};
+  chart.name = "HDR test chart";
+  chart.cmd = "ffplay -fs -vulkan_params enable=1 -i /opt/charts/hdr10.mkv";
+  EXPECT_FALSE(proc::private_runtime_steam_integration_for_tests(chart));
+
+  proc::ctx_t vkcube {};
+  vkcube.name = "vkcube";
+  vkcube.detached = {"vkcube --wsi xcb"};
+  EXPECT_FALSE(proc::private_runtime_steam_integration_for_tests(vkcube));
+
+  proc::ctx_t desktop {};
+  desktop.name = "Desktop";
+  EXPECT_FALSE(proc::private_runtime_steam_integration_for_tests(desktop));
 }
 
 TEST(ProcessRuntimeConfigTests, SteamBigPictureInputGuardUsesAppHomeForLogPath) {
@@ -6820,14 +6945,9 @@ TEST(ProcessMigrationTests, ParseNormalizesCurrentSteamLibraryLaunchWithoutBigPi
 
 TEST(ProcessMigrationTests, GeneratedSteamUndoIsCanonical) {
   EXPECT_EQ(proc::canonical_steam_shutdown_undo(), expected_steam_shutdown_command());
-  // Both writers of a Steam app's undo write the form parse() keeps. Each used to write the old
-  // form, which every read of apps.json then upgraded again in memory and logged.
-  const auto confighttp = read_source_file_for_contract("src/confighttp.cpp");
+  // ReviewedImportRoutes also checks the undo saved by both real HTTP import paths.
   const auto process = read_source_file_for_contract("src/process.cpp");
-  ASSERT_FALSE(confighttp.empty());
   ASSERT_FALSE(process.empty());
-  EXPECT_EQ(confighttp.find("{\"undo\", \"setsid steam -shutdown\"}"), std::string::npos);
-  EXPECT_NE(confighttp.find("{\"undo\", proc::canonical_steam_shutdown_undo()}"), std::string::npos);
   EXPECT_EQ(process.find("{\"undo\", \"setsid steam -shutdown\"}"), std::string::npos);
   EXPECT_NE(process.find("{\"undo\", canonical_steam_shutdown_undo()}"), std::string::npos);
 }
@@ -7114,7 +7234,7 @@ TEST(ProcessMigrationTests, ParsePreservesLutrisImportMetadataAndSource) {
   EXPECT_EQ(lutris_ctx->detached[0], "setsid lutris lutris:rungame/lutris-game");
 }
 
-TEST(ProcessMigrationTests, ParseAddsLutrisLauncherWhenLutrisGamesExist) {
+TEST(ProcessMigrationTests, ParsePreservesLutrisGamesWithoutAddingAnUnrequestedLauncher) {
   const auto file_path = test_paths::root() / "lutris_launcher_migration.json";
 
   const nlohmann::json apps = {
@@ -7140,26 +7260,15 @@ TEST(ProcessMigrationTests, ParseAddsLutrisLauncherWhenLutrisGamesExist) {
   EXPECT_EQ(migrated_tree["version"], 15);
   ASSERT_TRUE(migrated_tree.contains("apps"));
 
-  const auto &migrated_apps = migrated_tree["apps"];
-  const auto lutris_app = std::find_if(migrated_apps.begin(), migrated_apps.end(), [](const auto &app) {
-    return app.value("name", "") == "Lutris";
-  });
-
-  ASSERT_NE(lutris_app, migrated_apps.end());
-  EXPECT_EQ((*lutris_app)["source"], "lutris");
-  EXPECT_EQ((*lutris_app)["image-path"], "lutris.png");
-  ASSERT_TRUE((*lutris_app).contains("detached"));
-  ASSERT_EQ((*lutris_app)["detached"].size(), 1);
-  EXPECT_EQ((*lutris_app)["detached"][0], "setsid lutris");
-
-  const auto &parsed_apps = parsed_proc->get_apps();
-  const auto parsed_lutris = std::find_if(parsed_apps.begin(), parsed_apps.end(), [](const auto &app) {
-    return app.name == "Lutris";
-  });
-
-  ASSERT_NE(parsed_lutris, parsed_apps.end());
-  ASSERT_EQ(parsed_lutris->detached.size(), 1);
-  EXPECT_EQ(parsed_lutris->detached[0], "setsid lutris");
+  const auto &migrated_apps = migrated_tree.at("apps");
+  ASSERT_EQ(migrated_apps.size(), 1u);
+  for (const auto *key : {"name", "uuid", "source", "lutris-slug", "detached"})
+    EXPECT_EQ(migrated_apps.at(0).at(key), apps.at("apps").at(0).at(key));
+  const auto &published = parsed_proc->get_apps();
+  EXPECT_TRUE(std::any_of(published.begin(), published.end(), [&](const auto &app) {
+    return app.uuid == apps.at("apps").at(0).at("uuid").get<std::string>() && app.name == "Black Myth: Wukong";
+  }));
+  EXPECT_FALSE(std::any_of(published.begin(),published.end(),[](const auto &app) { return app.name == "Lutris"; }));
 
   std::filesystem::remove(file_path);
 }
@@ -7286,6 +7395,59 @@ TEST(ProcConfiguredCommandWaitContract, CommandsRunUnderTheLifecycleLockWaitWith
     EXPECT_TRUE(is_helper_reap || preceding.find("Unbounded on purpose") != std::string::npos)
       << "unexplained bare child.wait() at offset " << at;
   }
+}
+
+TEST(HdrReadinessWiringTests, ALaunchSettlesAGamescopeThatCannotSendHdrAsSdrBeforeAnythingReadsTheRequest) {
+  // #799: the force file, the session helper's POLARIS_CLIENT_HDR, the Steam HDR variables and the
+  // encoder probe all read enable_hdr. Each must see the producer's HDR state, not the request.
+  const auto process = read_source_file_for_contract("src/process.cpp");
+  const auto settle = process.find("stream_stats::update_hdr_policy(false, \"gamescope_build_not_hdr\", launch_session->device_name);");
+  ASSERT_NE(settle, std::string::npos);
+  const auto gate = process.rfind("if (!build.executable.empty() && !build.hdr_enabled(true)) {", settle);
+  ASSERT_NE(gate, std::string::npos);
+  const auto mark = process.find("launch_session->pyrowave_sdr_source = pyrowave_availability::sdr_source_e::gamescope_build;", gate);
+  const auto hdr_request = process.find("if (launch_session->enable_hdr) {", gate);
+  const auto demote_hdr = process.find("launch_session->enable_hdr = false;", gate);
+  ASSERT_LT(mark, hdr_request);
+  ASSERT_LT(hdr_request, demote_hdr);
+  ASSERT_LT(demote_hdr, settle);
+  // The capture offer applies to every client. Only an HDR request needs a downgrade.
+  EXPECT_LT(settle, process.find('}', gate));
+  const auto condition = process.rfind("if (gamescope_stream_session && !mirror_desktop_session) {", gate);
+  ASSERT_NE(condition, std::string::npos);
+  EXPECT_NE(process.substr(condition, gate - condition).find("platf::gamescope_build::resolve_default()"), std::string::npos);
+
+  const auto force = process.find("/ \"polaris-gamescope-force\";", condition);
+  const auto client_hdr = process.find("_env[\"POLARIS_CLIENT_HDR\"]");
+  const auto validator = process.find("const auto encoder_probe_matches_session =", condition);
+  const auto range_check = process.find("if (launch_session->enable_hdr &&", validator);
+  const auto immediate_probe = process.find("video::probe_encoders(strict_session_encoder)", condition);
+  const auto cage_probe = process.find("video::probe_encoders(strict_configured_encoder, save_successful_cache)", condition);
+  ASSERT_NE(force, std::string::npos);
+  ASSERT_NE(client_hdr, std::string::npos);
+  ASSERT_NE(validator, std::string::npos);
+  ASSERT_NE(range_check, std::string::npos);
+  ASSERT_NE(immediate_probe, std::string::npos);
+  ASSERT_NE(cage_probe, std::string::npos);
+  EXPECT_LT(settle, force);
+  EXPECT_LT(settle, client_hdr);
+  EXPECT_LT(settle, range_check);
+  EXPECT_LT(range_check, immediate_probe);
+  EXPECT_LT(range_check, cage_probe);
+  EXPECT_NE(process.find("!probe_failed && encoder_probe_matches_session()", immediate_probe), std::string::npos);
+  EXPECT_NE(process.find("probe_status == 0 && encoder_probe_matches_session()", cage_probe), std::string::npos);
+  // The one force-file write in process.cpp comes after the settlement.
+  EXPECT_EQ(process.find("/ \"polaris-gamescope-force\";"), force);
+
+  // The nested session helper settles the same way, so it cannot disagree with the launch.
+  const auto helper = read_source_file_for_contract("nix/modules/polaris-gamescope-session.sh");
+  const auto build = helper.find("polaris_session_build polaris-gamescope-session \"$want_hdr\" || exit 1");
+  const auto demote = helper.find("if [ \"$want_hdr\" = 1 ] && [ \"$gs_hdr\" != 1 ]; then", build);
+  const auto write = helper.find("printf '%s\\n' \"$want_hdr\" >\"$rt/polaris-gamescope-force\"");
+  ASSERT_NE(build, std::string::npos);
+  ASSERT_NE(demote, std::string::npos);
+  ASSERT_NE(write, std::string::npos);
+  EXPECT_LT(demote, write);
 }
 
 TEST(GamescopeNestedSessionContract, StartupUsesItsOwnVisibleTimeoutAndTheNixModuleExposesNoDeadOption) {
@@ -7537,4 +7699,81 @@ TEST(ProcessEmulatorEntries, LaunchRefusesAMissingEmulatorBeforeSessionStateAndR
   // The command the child actually runs comes from the resolved entry.
   EXPECT_LT(install_app, apply_command);
   EXPECT_LT(apply_command, effective_command);
+}
+
+#ifndef _WIN32
+TEST(ProcessLaunchPreflight, NamesTheMissingProgramOrWorkingFolderAnEntryGivesOutright) {
+  const std::set<std::string> on_disk {"/opt/game/bin/longshot", "/opt/game/bin", "/opt/My Game/game"};
+  const auto exists = [&](const std::string &path) {
+    return on_disk.contains(path);
+  };
+  // The entry from the report: env, one setting, then a program whose build folder was replaced (#723).
+  const auto stale = proc::missing_launch_path(
+    "env SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0 /srv/games/Longshot/nightly-128/bin/longshot",
+    "/srv/games/Longshot/nightly-128/bin/longshot",
+    exists
+  );
+  ASSERT_TRUE(stale);
+  EXPECT_FALSE(stale->working_folder);
+  EXPECT_EQ(stale->path, "/srv/games/Longshot/nightly-128/bin/longshot");
+
+  // The working folder, when the program is there.
+  const auto folder = proc::missing_launch_path("/opt/game/bin/longshot --fullscreen", "/opt/game/gone", exists);
+  ASSERT_TRUE(folder);
+  EXPECT_TRUE(folder->working_folder);
+  EXPECT_EQ(folder->path, "/opt/game/gone");
+
+  // A setting whose value is a path is still a setting, and a quoted path is one word.
+  const auto valued = proc::missing_launch_path("env LD_LIBRARY_PATH=/opt/lib /gone/game", "", exists);
+  ASSERT_TRUE(valued);
+  EXPECT_EQ(valued->path, "/gone/game");
+  const auto quoted = proc::missing_launch_path("'/opt/Old Game/game' --fullscreen", "", exists);
+  ASSERT_TRUE(quoted);
+  EXPECT_EQ(quoted->path, "/opt/Old Game/game");
+
+  // What is there, and what only the launch can tell, is left to the launch as before.
+  EXPECT_FALSE(proc::missing_launch_path("env A=1 /opt/game/bin/longshot", "/opt/game/bin", exists));
+  EXPECT_FALSE(proc::missing_launch_path("'/opt/My Game/game'", "", exists));
+  EXPECT_FALSE(proc::missing_launch_path("steam steam://rungameid/42", "", exists));
+  EXPECT_FALSE(proc::missing_launch_path("flatpak run org.example.Game", "", exists));
+  EXPECT_FALSE(proc::missing_launch_path("env -u DISPLAY /gone/game", "", exists));
+  EXPECT_FALSE(proc::missing_launch_path("game", "", exists));
+  EXPECT_FALSE(proc::missing_launch_path("", "", exists));
+}
+
+TEST(ProcessLaunchPreflight, EarlyExitReasonSaysHowTheProgramEnded) {
+  EXPECT_EQ(proc::early_exit_reason(127 << 8, std::chrono::milliseconds {200}),
+            "the app's program exited 0.2 s after it started, with code 127, which usually means the command it runs was not found");
+  EXPECT_EQ(proc::early_exit_reason(126 << 8, std::chrono::milliseconds {1500}),
+            "the app's program exited 1.5 s after it started, with code 126, which usually means the command it runs could not be run");
+  EXPECT_EQ(proc::early_exit_reason(1 << 8, std::chrono::milliseconds {3400}), "the app's program exited 3.4 s after it started, with code 1");
+  EXPECT_EQ(proc::early_exit_reason(9, std::chrono::milliseconds {1500}), "the app's program was ended 1.5 s after it started, by signal 9");
+}
+#endif
+
+TEST(ProcessLaunchPreflight, LaunchRefusesAMissingProgramBeforeSessionStateWithTheCommandItWouldRun) {
+  const auto source = read_source_file_for_contract("src/process.cpp");
+  ASSERT_FALSE(source.empty());
+  const auto execute_start = source.find("int proc_t::execute_impl(");
+  ASSERT_NE(execute_start, std::string::npos);
+  const auto execute = source.substr(execute_start);
+
+  const auto emulator = execute.find("resolved_emulator_command = emulator_launch->command;");
+  const auto check = execute.find("missing_launch_path(command, app.working_dir, on_disk)");
+  const auto refuse = execute.find("\"app_program_missing\"", check);
+  const auto validate = execute.find("validate_resolved_launch_profile_for_app(app, launch_session, client_profile)");
+  const auto display_semantics = execute.find("apply_app_display_semantics(app, *launch_session)");
+  const auto install_app = execute.find("    _app = app;\n");
+  ASSERT_NE(emulator, std::string::npos);
+  ASSERT_NE(check, std::string::npos);
+  ASSERT_NE(refuse, std::string::npos);
+  ASSERT_NE(validate, std::string::npos);
+  ASSERT_NE(display_semantics, std::string::npos);
+  ASSERT_NE(install_app, std::string::npos);
+  // The command checked is the one the child would run: an emulator entry's is resolved first.
+  EXPECT_LT(emulator, check);
+  // No display, profile or generation state is touched for a program that is not there.
+  EXPECT_LT(refuse, validate);
+  EXPECT_LT(refuse, display_semantics);
+  EXPECT_LT(refuse, install_app);
 }

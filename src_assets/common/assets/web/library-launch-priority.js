@@ -32,16 +32,32 @@ export function hasLaunchCommand(app = {}) {
   return Array.isArray(app?.detached) && app.detached.some((command) => normalizeText(command))
 }
 
+const disallows = value => [false, 'false', 'disabled', 0].includes(value)
+const nonempty = value => typeof value === 'string' ? Boolean(value.trim()) : Boolean(value)
+export function isPublishedDesktop(app) {
+  if (typeof app?.uuid !== 'string' || !app.uuid.trim() || disallows(app.enabled) || disallows(app.launch_allowed) || disallows(app.desktop_allowed) ||
+      [true, 'true', 1].includes(app.hidden) || [true, 'true', 1].includes(app.disabled)) return false
+  if (!(app['launch-as'] === 'desktop_display' || (!app['launch-as'] && [true, 'true'].includes(app['desktop-mirror'])))) return false
+  if (app.source && app.source !== 'manual') return false
+  if (['cmd', 'steam-appid', 'emulator', 'rom-path', 'catalog-source-id', 'catalog-record-id', 'store-id', 'launch-target', 'epic-identity'].some(key => nonempty(app[key]))) return false
+  return ['detached', 'prep-cmd', 'state-cmd'].every(key => app[key] == null || app[key] === '' || (Array.isArray(app[key]) && app[key].length === 0))
+}
+
 export function isLaunchReadyApp(app = {}) {
   if (!app?.uuid) return false
   if (hasLaunchCommand(app)) return true
   if (Array.isArray(app['prep-cmd']) && app['prep-cmd'].length > 0) return true
   if (Array.isArray(app['state-cmd']) && app['state-cmd'].length > 0) return true
-  return normalizeText(app.name).toLowerCase() === 'desktop'
+  // The ordinary host can stream the current session for legacy command-free Desktop entries.
+  return isPublishedDesktop(app) || normalizeText(app.name).toLowerCase() === 'desktop'
 }
 
-export function launchPriorityDetails(app = {}, { currentApp = '', index = 0 } = {}) {
-  const favorite = isFavoriteApp(app)
+// pinned: game UUIDs this browser pinned to Jump Back In (library-pins.js). A pin counts as a favorite
+// for ordering only; it never changes the saved entry.
+export function launchPriorityDetails(app = {}, { currentApp = '', index = 0, pinned = null } = {}) {
+  const savedFavorite = isFavoriteApp(app)
+  const pinnedHere = Boolean(app?.uuid) && Boolean(pinned?.has?.(app.uuid))
+  const favorite = savedFavorite || pinnedHere
   const lastLaunched = appLastLaunched(app)
   const recent = lastLaunched > 0
   const launchReady = isLaunchReadyApp(app)
@@ -55,7 +71,7 @@ export function launchPriorityDetails(app = {}, { currentApp = '', index = 0 } =
     Math.min(lastLaunched / 1000000000, 999) -
     index / 1000
 
-  return { favorite, recent, launchReady, running, broken, lastLaunched, score }
+  return { favorite, savedFavorite, pinned: pinnedHere, recent, launchReady, running, broken, lastLaunched, score }
 }
 
 export function sortAppsByLaunchPriority(apps = [], options = {}) {
@@ -69,6 +85,6 @@ export function sortAppsByLaunchPriority(apps = [], options = {}) {
     .map(({ app }) => app)
 }
 
-export function quickLaunchApps(apps = [], { limit = 6, currentApp = '' } = {}) {
-  return sortAppsByLaunchPriority(apps, { currentApp }).slice(0, limit)
+export function quickLaunchApps(apps = [], { limit = 6, currentApp = '', pinned = null } = {}) {
+  return sortAppsByLaunchPriority(apps, { currentApp, pinned }).slice(0, limit)
 }

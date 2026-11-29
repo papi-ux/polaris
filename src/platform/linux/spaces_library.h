@@ -30,12 +30,10 @@ namespace multiseat::spaces {
   // which targets are a title. The default is the one every Space had before.
   [[nodiscard]] std::optional<library_t> decode_library(std::string_view payload,
     runtime_profile_e family = runtime_profile_e::steam);
-  // Reads only a validated profile volume using its immutable runtime image.
-  // The helper has no network, devices, capabilities, or writable mounts.
+  // Catalog v1 grants access to host files only. Volume discovery is unavailable.
   [[nodiscard]] library_t read_steam_library(container::host_t &host, const container::profile_t &profile);
-  /** Read a Space's own library, whichever launcher family it belongs to. */
   [[nodiscard]] library_t read_profile_library(container::host_t &host, const container::profile_t &profile);
-  /** Families whose library Polaris can read from a Space's home. */
+  /** Whether a reviewed capability can inspect the specified profile family. */
   [[nodiscard]] bool has_library(runtime_profile_e profile);
   [[nodiscard]] std::string_view steam_library_scanner();
   [[nodiscard]] std::string_view heroic_library_scanner();

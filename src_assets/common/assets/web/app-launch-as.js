@@ -6,8 +6,8 @@ export const LAUNCH_AS_ORDER = Object.freeze([
 ])
 
 const labels = {
-  host_default: 'Host default', headless_stream: 'Private Stream',
-  windowed_stream: 'Private Stream (GPU-native)', gamescope_stream: 'Gamescope Stream',
+  host_default: 'Host Default', headless_stream: 'Private Stream',
+  windowed_stream: 'Private Stream (GPU-Native)', gamescope_stream: 'Gamescope Stream',
   host_virtual_display: 'Host Virtual Display', desktop_takeover: 'Desktop Takeover',
   desktop_display: 'Mirror Desktop',
 }

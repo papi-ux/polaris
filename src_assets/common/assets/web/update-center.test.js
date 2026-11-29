@@ -376,7 +376,7 @@ describe('Update Center release awareness', () => {
     for (const includePrereleases of [false, true]) {
       const state = buildUpdateCenterState({ currentVersion: '1.4.13', latestRelease, prereleaseRelease, includePrereleases, host })
       expect(state.status, `includePrereleases=${includePrereleases}`).toBe('current')
-      expect(state.statusLabel).toBe('Current release')
+      expect(state.statusLabel).toBe('Current Release')
     }
     // The next release is newer on the number alone, and is offered as usual.
     const next = buildUpdateCenterState({ currentVersion: '1.4.13', latestRelease: { ...release, tag_name: 'v1.4.14', name: 'v1.4.14' }, host })
@@ -1151,7 +1151,7 @@ describe('beta channel status line', () => {
     for (const prereleaseRelease of [oldBeta, null]) {
       const state = buildUpdateCenterState({ currentVersion: '1.4.13', latestRelease: stable, prereleaseRelease, includePrereleases: 'enabled' })
       expect(state.status).toBe('current')
-      expect(state.statusLabel).toBe('Current release')
+      expect(state.statusLabel).toBe('Current Release')
       expect(state.primaryActionSummary).toBe('No beta newer than 1.4.13 is published yet, so stable 1.4.13 is the newest build.')
       expect(state.channelNote).toBe(state.primaryActionSummary)
     }

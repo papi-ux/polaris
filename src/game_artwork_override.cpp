@@ -1,6 +1,7 @@
 #include "game_artwork_override.h"
 
 #include "game_artwork.h"
+#include "library_catalog_artwork_activity.h"
 
 #include <algorithm>
 #include <array>
@@ -604,7 +605,9 @@ namespace game_artwork {
       return false;
     }
 
-    return recover_interrupted_artwork_override_unlocked(appdata, metadata.uuid);
+    const bool committed = recover_interrupted_artwork_override_unlocked(appdata,metadata.uuid);
+    if (committed) library_catalog::autofill::notify();
+    return committed;
   }
 
   namespace {
@@ -746,7 +749,7 @@ namespace game_artwork {
     if (!ensure_live_artwork_game_directory(appdata, uuid)) return false;
     if (!write_automatic_lookup_off(appdata, uuid)) return false;
     bool success = clear_artwork_override_unlocked(appdata, uuid);
-    for (const auto source : {source_e::steam, source_e::steamgriddb}) {
+    for (const auto source : {source_e::steam, source_e::steamgriddb, source_e::catalog}) {
       if (!remove_cached_source_assets(appdata, uuid, source)) success = false;
     }
     return success;

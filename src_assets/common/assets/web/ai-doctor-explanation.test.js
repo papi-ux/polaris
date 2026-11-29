@@ -47,8 +47,8 @@ describe('AI Doctor explanation payload', () => {
 
     expect(payload).not.toHaveProperty('provider')
     expect(payload.categories).toEqual([
-      'Doctor diagnosis and evidence',
-      'Fix My Stream checklist',
+      'Doctor Diagnosis and Evidence',
+      'Fix My Stream Checklist',
       'Current stream/session metrics',
       'Recent redacted warning/error summaries',
     ])

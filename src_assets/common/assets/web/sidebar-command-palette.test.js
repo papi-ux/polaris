@@ -38,7 +38,7 @@ async function mountShell(platform, { collapsed = false } = {}) {
   return wrapper
 }
 
-const paletteRow = (wrapper) => wrapper.get('button[aria-label^="Open command palette"]')
+const paletteRow = (wrapper) => wrapper.get('button[aria-label^="Open Command Palette"]')
 
 function layout(wrapper) {
   const row = paletteRow(wrapper).element
@@ -83,7 +83,7 @@ describe('sidebar Command Palette row (#672)', () => {
     // Focus, name and hint are unchanged.
     expect(row.attributes('type')).toBe('button')
     expect(row.classes()).toContain('focus-ring')
-    expect(row.attributes('aria-label')).toBe(`Open command palette (${shortcut})`)
+    expect(row.attributes('aria-label')).toBe(`Open Command Palette (${shortcut})`)
     expect(row.attributes('title')).toBe(shortcut)
 
     wrapper.unmount()
@@ -110,7 +110,7 @@ describe('sidebar Command Palette row (#672)', () => {
     expect(icon.tagName.toLowerCase()).toBe('svg')
     expect(kbd.tagName).toBe('KBD')
     expect(kbd.textContent.trim()).toBe('K')
-    expect(row.attributes('aria-label')).toBe(`Open command palette (${shortcut})`)
+    expect(row.attributes('aria-label')).toBe(`Open Command Palette (${shortcut})`)
 
     wrapper.unmount()
   })

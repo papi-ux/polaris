@@ -8,6 +8,8 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.25" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8" /><path d="M12 17.2h.01" stroke-width="2.4" /></svg>
         </a>
       </div>
+      <router-link to="/setup" :data-continue-setup="resumeSetup ? '' : undefined" :data-open-setup="resumeSetup ? undefined : ''"
+        class="focus-ring mt-2 inline-flex min-h-11 items-center rounded px-1 text-sm text-ice underline" >{{ t(resumeSetup ? 'guided.resume' : 'guided.reopen') }}</router-link>
       <!-- Director's own greeting is its exact theme name. -->
       <p v-if="directorGreeting" class="page-subtitle mc-greeting" data-director-greeting><span class="mc-bracket">&lt;</span> {{ directorGreeting }} <span class="mc-bracket">&gt;</span></p>
       <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-mission-status>{{ missionStatusLabel }}</p>
@@ -164,7 +166,7 @@
           </div>
           <SignalStrip
             v-else-if="stageMode === 'live'"
-            aria-label="Live stream telemetry summary"
+            aria-label="Live Stream Telemetry Summary"
             :cells="liveCells"
             charts
             :prefers-reduced-motion="prefersReducedMotion"
@@ -178,7 +180,8 @@
         </template>
       </MissionStage>
 
-      <!-- The shelf: recent titles as posters. A poster features its title on the stage; Play launches it. -->
+      <!-- The shelf: recent titles as posters. A poster or its title opens that saved game's Library page,
+           by its UUID, so a namesake opens its own; Play launches it from here. -->
       <section v-if="stageMode === 'idle' && recentApps.length" class="mc-shelf" data-dashboard-play-rail aria-labelledby="mc-shelf-title">
         <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <h2 id="mc-shelf-title" class="mc-panel-label"><span class="mc-bracket" aria-hidden="true">&lt;</span> {{ $t('dashboard.recent_games') }} <span class="mc-bracket" aria-hidden="true">&gt;</span></h2>
@@ -188,15 +191,13 @@
         <ul class="mc-film" @pointerdown.capture="notePlayPress">
           <li v-for="app in recentApps" :key="app.uuid" class="dashboard-play-tile">
             <div class="mc-film-art">
-              <PosterImage class="w-full" :name="app.name" :src="appCoverSrc(app)" aria-hidden="true" />
-              <button
-                type="button"
+              <PosterImage class="w-full" :name="app.name" :src="libraryArtwork.poster(app)" aria-hidden="true" />
+              <router-link
+                :to="gamePageRoute(app)"
                 class="focus-ring mc-film-pick"
-                :aria-label="t('mission_control.feature_title', { name: app.name })"
-                :aria-pressed="featuredApp?.app.uuid === app.uuid ? 'true' : 'false'"
-                :data-dashboard-feature-app="app.uuid"
-                @click="featureApp(app)"
-              ></button>
+                :aria-label="t('mission_control.open_title', { name: app.name })"
+                :data-dashboard-open-app="app.uuid"
+              ></router-link>
               <button
                 type="button"
                 class="focus-ring dashboard-action-button dashboard-action-button-primary mc-film-play"
@@ -210,7 +211,9 @@
                 {{ launchingUuid === app.uuid ? $t('dashboard.launching') : $t('dashboard.launch') }}
               </button>
             </div>
-            <div class="mc-film-name" :title="app.name">{{ app.name }}</div>
+            <!-- The same page for a pointer on the name; the poster above is its one stop for keyboard and screen readers. -->
+            <router-link :to="gamePageRoute(app)" class="mc-film-name no-underline" :title="app.name" tabindex="-1" aria-hidden="true"
+              :data-dashboard-open-title="app.uuid">{{ app.name }}</router-link>
           </li>
         </ul>
       </section>
@@ -277,7 +280,7 @@
           <template v-if="stageMode === 'idle'">
             <details class="mc-panel mc-vitals" v-if="gpu" data-dashboard-idle-vitals>
               <summary class="focus-ring flex cursor-pointer flex-wrap items-center justify-between gap-3 text-sm text-silver">
-                <span>Host vitals · {{ gpu.name }}</span>
+                <span>Host Vitals · {{ gpu.name }}</span>
                 <span class="flex flex-wrap gap-x-3 gap-y-1 font-mono text-sm text-support" data-dashboard-vitals-summary>
                   <span :class="idleVitals.temperature.tone" data-vitals-temperature>{{ idleVitals.temperature.text }}</span>
                   <span :class="idleVitals.gpu.tone" data-vitals-gpu>{{ idleVitals.gpu.text }}</span>
@@ -397,7 +400,7 @@
                       :to="readyChecksPrimaryIssue.to"
                       class="focus-ring dashboard-degraded-action"
                     >
-                      Open priority fix
+                      Open Priority Fix
                     </router-link>
                   </div>
                   <ul class="mc-checks">
@@ -489,13 +492,15 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue'
+import { setupProgress } from '../guided-setup.js'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import { sourceLabel } from '../library-source-names'
 import { useLiveTuning } from '../composables/useLiveTuning'
 import { useStreamStats } from '../composables/useStreamStats'
 import { useSystemStats } from '../composables/useSystemStats'
 import { useSessionHistory, formatDuration } from '../composables/useSessionHistory'
-import { usePostSessionReport } from '../composables/usePostSessionReport'
+import { useCompletedSessionSnapshot } from '../composables/useCompletedSessionSnapshot.js'
 import { useAiOptimizer } from '../composables/useAiOptimizer'
 import { useFavicon } from '../composables/useFavicon'
 import Skeleton from '../components/Skeleton.vue'
@@ -504,6 +509,7 @@ import { useSpacesSnapshot } from '../composables/useSpacesSnapshot.js'
 import { summarizeDashboardSpaces } from '../dashboard-spaces.js'
 import GaugeArc from '../components/GaugeArc.vue'
 import PosterImage from '../components/PosterImage.vue'
+import { useLibraryArtwork } from '../composables/useLibraryArtwork.js'
 import MissionStage from '../components/MissionStage.vue'
 import SignalStrip from '../components/SignalStrip.vue'
 import RoutePanel from '../components/RoutePanel.vue'
@@ -534,7 +540,6 @@ import {
 } from '../dashboard-summary'
 import {
   appArtworkSrc,
-  appCoverSrc,
   dynamicRangeLabel,
   featuredLibraryApp,
   formatReportAge,
@@ -574,6 +579,7 @@ const idleVitals = computed(() => {
 const { sessions, clearHistory, activeStartedAt } = useSessionHistory(stats)
 
 // Apps catalog: recents for the play rail plus the running app for the hero.
+const libraryArtwork = useLibraryArtwork()
 let appsRequestRevision = 0
 async function refreshApps() {
   const revision = ++appsRequestRevision
@@ -582,6 +588,7 @@ async function refreshApps() {
     if (res.ok) {
       const data = await res.json()
       if (revision !== appsRequestRevision) return
+      libraryArtwork.accept(data)
       readinessSources.value.apps = Array.isArray(data.apps) ? 'ready' : 'unavailable'
       hostUuid.value = typeof data.host_uuid === 'string' ? data.host_uuid : ''
       hostName.value = typeof data.host_name === 'string' ? data.host_name : ''
@@ -594,8 +601,6 @@ async function refreshApps() {
       appCatalogCount.value = apps.length
       recentApps.value = apps.slice(0, 8)
       // A featured pick lasts while its title is on the shelf and differs from the default.
-      if (selectedFeaturedUuid.value && (!recentApps.value.some(app => app.uuid === selectedFeaturedUuid.value) ||
-        recentApps.value[0]?.uuid === selectedFeaturedUuid.value)) selectedFeaturedUuid.value = ''
     } else if (revision === appsRequestRevision) {
       readinessSources.value.apps = 'unavailable'
       currentAppAvailable.value = false
@@ -923,19 +928,20 @@ function captureReasonMessage(reason) {
   return messages[key] || 'The active capture and encoder path is mixed or not fully classified.'
 }
 
-function modeLabelFromBool(value) {
-  return value ? 'Private Stream' : 'Private Stream (windowed)'
+function modeLabelFromBool(value, streaming) {
+  if (value) return 'Private Stream'
+  return streaming ? 'Private Stream (Windowed)' : '--'
 }
 
 function humanizeStreamPathId(id) {
   const map = {
     headless_stream: 'Private Stream',
-    windowed_stream: 'Private Stream (GPU-native)',
+    windowed_stream: 'Private Stream (GPU-Native)',
     host_virtual_display: 'Host Virtual Display',
     desktop_takeover: 'Desktop Takeover',
     desktop_display: 'Mirror Desktop',
     gamescope_stream: 'Gamescope Stream',
-    family_isolated: 'Family Mode (isolated)',
+    family_isolated: 'Family Mode (Isolated)',
     headless_evdi: 'Headless EVDI',
     headless_dongle: 'Headless Dongle',
   }
@@ -947,15 +953,15 @@ function streamDisplayModeLabel(statsPayload) {
   const label = statsPayload?.stream_display_mode
   if (label && !String(label).includes('_')) return label
   const pathId = statsPayload?.stream_display_mode_id || statsPayload?.stream_path_id || label
-  if (pathId) return humanizeStreamPathId(pathId) || modeLabelFromBool(Boolean(statsPayload?.runtime_effective_headless))
-  return modeLabelFromBool(Boolean(statsPayload?.runtime_effective_headless))
+  if (pathId) return humanizeStreamPathId(pathId) || modeLabelFromBool(Boolean(statsPayload?.runtime_effective_headless), statsPayload?.streaming)
+  return modeLabelFromBool(Boolean(statsPayload?.runtime_effective_headless), statsPayload?.streaming)
 }
 
 
 
 const runtimeEffectiveMode = computed(() => {
   if (!stats.value?.streaming) {
-    // Idle: still show configured path when stats expose it.
+    // Older hosts can supply this literal idle fallback. Keep the wire spelling for comparison.
     const idleLabel = streamDisplayModeLabel(stats.value)
     return idleLabel && idleLabel !== 'Private Stream (windowed)' ? idleLabel : '--'
   }
@@ -1499,6 +1505,11 @@ const launchingUuid = ref('')
 // the player's hands; in a browser the host starts it.
 const inNova = embeddedClient() === 'nova'
 const hostUuid = ref('')
+const resumeSetup = ref(false)
+watch([hostUuid, () => readinessSources.value.clients, pairedClients], ([host, clientState, count]) => {
+  const stage = setupProgress(host, Date.now(), clientState === 'ready' ? count : null)
+  resumeSetup.value = Boolean(stage && stage !== 'done')
+})
 const hostName = ref('')
 // Nova takes a launch only for the host it knows; without this host's id, Play waits rather than
 // starting the title on the host behind the player's back.
@@ -1523,7 +1534,6 @@ async function launchRecentApp(app) {
     if (response.ok && result?.status === true) {
       showToast(t('dashboard.launched', { name: app.name }), 'success')
       // The stage moves once, to the title that just launched.
-      selectedFeaturedUuid.value = ''
       refreshApps()
     } else {
       const message = typeof result?.error === 'string' && result.error ? result.error : `HTTP ${response.status}`
@@ -1766,15 +1776,16 @@ const directorGreeting = computed(() => {
 
 // ── Stage content ──
 const hostDisplayName = computed(() => String(readinessConfig.value?.sunshine_name || '').trim() || t('mission_control.this_host'))
-// A poster picked from the shelf takes the stage until a launch, a refresh without it, or a stream.
-const selectedFeaturedUuid = ref('')
-const featuredApp = computed(() => featuredLibraryApp(recentApps.value, selectedFeaturedUuid.value))
+// The stage features the most recent title. The shelf's posters open their games' pages instead.
+const featuredApp = computed(() => featuredLibraryApp(recentApps.value))
 const missionStage = ref(null)
-watch(stageMode, mode => { if (mode !== 'idle') selectedFeaturedUuid.value = '' })
+// A saved game's own page in the Library, by its UUID. Back returns here, to the same poster.
+const router = inject(routerKey, null)
+const gamePageRoute = app => ({ path: '/apps', query: { game: app.uuid } })
 
 // Play launches only a press that began on it while it was shown. A tap on a hover-capable screen
 // reveals Play as it lands, so its click can arrive on a Play that was hidden and took no hit when
-// the finger went down; that tap meant the poster, so it features the title. Keyboard activation
+// the finger went down; that tap meant the poster, so it opens the game's page. Keyboard activation
 // (detail 0) has no press and launches.
 let playPress = ''
 function notePlayPress(event) {
@@ -1783,18 +1794,10 @@ function notePlayPress(event) {
 function playClicked(app, event) {
   const pressed = playPress === app.uuid
   playPress = ''
-  if (event?.detail && !pressed) featureApp(app)
+  if (event?.detail && !pressed) router?.push(gamePageRoute(app))
   else launchRecentApp(app)
 }
 
-// Featuring never moves focus; it only brings the stage back into view when it has scrolled away.
-function featureApp(app) {
-  selectedFeaturedUuid.value = app.uuid === recentApps.value[0]?.uuid ? '' : app.uuid
-  const stage = missionStage.value?.$el
-  if (stage?.getBoundingClientRect?.().top < 0) {
-    stage.scrollIntoView?.({ block: 'start', behavior: prefersReducedMotion.value ? 'auto' : 'smooth' })
-  }
-}
 const streamFormat = computed(() => streamFormatLabel(stats.value || {}))
 
 const liveCells = computed(() => liveSignalCells({
@@ -1846,7 +1849,7 @@ function settleLastSessionRecap() {
   }
   clearLastSessionRecap()
 }
-usePostSessionReport(stats, computed(() => streamStatsConnected?.value === true), ref(''), {
+useCompletedSessionSnapshot(stats, computed(() => streamStatsConnected?.value === true), ref(''), {
   onCompleted: (snapshot, idle) => {
     const lastSession = idle?.last_session
     // useSessionHistory writes its entry for the same report; read it once both have run.
@@ -1910,7 +1913,7 @@ const gpuRows = computed(() => {
   return [
     { label: 'GPU', value: device.name || missing },
     { label: 'Temperature', value: temperature === null ? missing : `${shown(temperature)} °C` },
-    { label: 'GPU load', value: load === null ? missing : `${shown(load)}%` },
+    { label: 'GPU Load', value: load === null ? missing : `${shown(load)}%` },
     { label: 'Encoder', value: encoder === null ? missing : `${shown(encoder)}%` },
     { label: 'VRAM', value: used === null || total === null ? missing : `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GB` },
   ]
@@ -2016,7 +2019,8 @@ const stageView = computed(() => {
   }
   if (mode === 'live') {
     const app = currentApp.value
-    const artSrc = appCoverSrc(app)
+    const revision = libraryArtwork.revision(app?.uuid)
+    const artSrc = libraryArtwork.poster(app)
     return {
       slate: dashboardSpaces.value.hasActivity ? t('dashboard_spaces.host_telemetry') : t('mission_control.live'),
       timecode: '',
@@ -2024,10 +2028,11 @@ const stageView = computed(() => {
       title: currentAppName.value || liveSessionTitle.value,
       meta: [app?.source && app.source !== 'manual' ? sourceLabel(app.source) : '', runtimeEffectiveMode.value !== '--' ? runtimeEffectiveMode.value : '', viewerCountLabel.value],
       note: showPreview.value ? '' : (artSrc ? t('mission_control.art_note') : t('mission_control.capture_note')),
-      noteTone: '', artSrc, heroSrc: appArtworkSrc(app, 'hero'), logoSrc: appArtworkSrc(app, 'logo'),
+      noteTone: '', artSrc, heroSrc: appArtworkSrc(app, 'hero', revision), logoSrc: appArtworkSrc(app, 'logo', revision),
     }
   }
   const featured = featuredApp.value
+  const revision = libraryArtwork.revision(featured?.app.uuid)
   const display = readyCheckDisplay.value
   return {
     slate: t('mission_control.standby'),
@@ -2038,9 +2043,9 @@ const stageView = computed(() => {
       featured.launchedAt ? t('mission_control.last_launched', { when: relativeDay(featured.launchedAt, nowMs.value) }) : ''] : [],
     note: idleNote.value,
     noteTone: display.attention > 0 ? 'text-warning-bright' : '',
-    artSrc: appCoverSrc(featured?.app),
-    heroSrc: appArtworkSrc(featured?.app, 'hero'),
-    logoSrc: appArtworkSrc(featured?.app, 'logo'),
+    artSrc: libraryArtwork.poster(featured?.app),
+    heroSrc: appArtworkSrc(featured?.app, 'hero', revision),
+    logoSrc: appArtworkSrc(featured?.app, 'logo', revision),
   }
 })
 

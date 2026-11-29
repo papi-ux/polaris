@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 const read = (path) => readFileSync(join(process.cwd(), path), 'utf8')
 
-const currentNotes = () => read('docs/release-notes/v1.5.0.md')
+const historicalNotes = () => read('docs/release-notes/v1.5.0.md')
 
 const section = (notes, heading, next) => {
   const start = notes.indexOf(heading)
@@ -40,30 +40,9 @@ const requiredBinaryAssets = () => {
   return list.trim().split(/\s+/).sort()
 }
 
-describe('v1.5.0 release contract', () => {
-  // These four are what the source says it builds, not what the last release was. Two of them are
-  // only read during a package build, so a mismatch surfaces as a failed SteamOS job rather than as
-  // a failed test, which is why they are pinned here where a local run sees them. They moved here
-  // from the v1.4.13 contract when 1.4.14 opened, and followed the release when it was renumbered 1.5.0 at beta.2.
-  it('pins the version every packaging surface agrees on', () => {
-    expect(read('CMakeLists.txt')).toContain('project(Polaris VERSION 1.5.0')
-    expect(read('docs/benchmark-control-openapi.json')).toContain('"collector_version": "1.5.0"')
-    expect(read('packaging/linux/SteamOS/namcap-reviewed-warnings.txt')).toContain(
-      'usr/bin/polaris-1.5.0',
-    )
-    expect(read('scripts/ci/build-steamos-package.sh')).toContain('EXPECTED_PKGVER="1.5.0${POLARIS_PRERELEASE_LABEL}-1"')
-  })
-
-  // The release workflow refuses a tag whose notes file is missing or empty, and a beta reads the
-  // notes of the release it precedes, so this file has to exist from the moment the version opens.
-  it('has curated notes a beta can publish', () => {
-    const notes = currentNotes()
-    expect(notes.split('\n')[0]).toBe('# Polaris v1.5.0')
-    expect(notes.trim().length).toBeGreaterThan(0)
-  })
-
+describe('historical v1.5.0 release contract', () => {
   it('ships exactly the six supported packages and installs them from this tag', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     for (const asset of expectedAssets) {
       expect(notes).toContain(asset)
       expect(notes).toContain(
@@ -80,7 +59,7 @@ describe('v1.5.0 release contract', () => {
   it('offers the capture helper for every distro, and the debug packages Arch and SteamOS ship', () => {
     // A release asset is the only way to install the helper on SteamOS and Ubuntu, which have no
     // package repository. The debug packages have shipped since 1.4.13, whose notes never said so.
-    const notes = currentNotes()
+    const notes = historicalNotes()
     for (const asset of expectedAssets) {
       expect(notes).toContain(asset.replace('Polaris-', 'Polaris-kms-'))
     }
@@ -95,7 +74,7 @@ describe('v1.5.0 release contract', () => {
   // built for a while before these notes named it. The three asset lines name exactly the binaries
   // the release job requires.
   it('names exactly the fifteen binaries the release job requires, each once', () => {
-    const lines = currentNotes().split('\n')
+    const lines = historicalNotes().split('\n')
     const lineFor = (prefix) => {
       const line = lines.find((candidate) => candidate.startsWith(prefix))
       expect(line).toBeDefined()
@@ -118,7 +97,7 @@ describe('v1.5.0 release contract', () => {
     const lines = template.split('\n').filter((line) => line.includes('X.Y.Z is in beta'))
     expect(lines).toHaveLength(1)
     const betaLine = lines[0].replace('X.Y.Z', '1.5.0').replace(/ \(Beta notes only[^)]*\)$/, '')
-    const notes = currentNotes()
+    const notes = historicalNotes()
     expect(notes.split('\n')).not.toContain(betaLine)
     expect(notes).not.toMatch(/\bwhile\s+1\.5\.0\s+is\s+(?:still\s+)?in\s+beta\b/i)
     expect(notes).not.toMatch(/the\s+prerelease\s+you\s+are\s+reading/i)
@@ -129,7 +108,7 @@ describe('v1.5.0 release contract', () => {
   // Nova ships on its own schedule, and nothing at tag time can show that a Nova release named
   // here is out, which is how the 1.4.13 notes came to claim a pair that was not.
   it('never calls the release matched with a Nova release', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     expect(notes).not.toMatch(/matched\s+(?:(?:with|to)\s+)?nova/i)
     expect(notes).not.toMatch(/matching\s+nova\s+(?:release|version|v?\d)/i)
     expect(notes).not.toMatch(/matched\s+pair/i)
@@ -137,13 +116,13 @@ describe('v1.5.0 release contract', () => {
 
   // Moonlight users read the release page too, and Play Setup is a Nova screen they do not have.
   it('sends no reader to a screen only Nova has', () => {
-    expect(currentNotes()).not.toContain('Play Setup')
+    expect(historicalNotes()).not.toContain('Play Setup')
   })
 
   // Each of these changes what a host does for someone who changed nothing, so each has to be in
   // the heads up, with the setting that brings the old behaviour back where there is one.
   it('names in the heads up what changes under someone who updates', () => {
-    const headsUp = currentNotes().slice(currentNotes().indexOf('**Heads up'))
+    const headsUp = historicalNotes().slice(historicalNotes().indexOf('**Heads up'))
     for (const fact of [
       'On AMD, Auto now tries Vulkan Video first on Gamescope Stream through the portal',
       'It costs AV1 and HDR there, and a client that picked AV1 fails as it starts when its ' +
@@ -165,7 +144,7 @@ describe('v1.5.0 release contract', () => {
 
   // 1.4.13 shipped six changes its notes never mentioned. This release is where a reader finds out.
   it('announces the six changes 1.4.13 shipped without a word', () => {
-    const carried = section(currentNotes(), '**Shipped in 1.4.13, announced now**', '**Heads up')
+    const carried = section(historicalNotes(), '**Shipped in 1.4.13, announced now**', '**Heads up')
     for (const fact of [
       '`100.64.0.0/10`',
       'streaming uses `wan_encryption_mode`',
@@ -182,7 +161,7 @@ describe('v1.5.0 release contract', () => {
   // Private app close requests are implemented, but an accepted End request is not proof of exit.
   // Host Virtual Display's retained-owner fence does not solve unverified Heroic ownership.
   it('describes private close requests without promising verified Heroic shutdown', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     const visible = notes.replace(/<!--[\s\S]*?-->/g, '')
     expect(visible).not.toContain('PLACEHOLDER')
     expect(visible).not.toContain('Ending a Private Stream quits the app the way a player would')
@@ -196,7 +175,7 @@ describe('v1.5.0 release contract', () => {
   })
 
   it('describes the live Epic checklist and the observed NVENC fallback', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     expect(notes).toContain('**Epic Private Stream setup** checklist')
     expect(notes).toContain('Prerequisite support is unknown, so a selected title is never labelled ready.')
     expect(notes).toContain('Polaris checks again when you launch.')
@@ -208,7 +187,7 @@ describe('v1.5.0 release contract', () => {
   // the changelog have to keep saying it is off by default, set only in the config file, and not yet
   // qualified on devices. Current Nova builds still request no VRR.
   it('keeps the native trial a config-file opt-in and client VRR requests out of the shipped scope', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     // The section is headed `## v1.5.0`, and gains ` - YYYY-MM-DD` on the day it is published.
     const unreleased = read('docs/changelog.md').split(/\n## v1\.5\.0(?: - \d{4}-\d{2}-\d{2})?\n/)[1].split('\n## ')[0]
     expect(notes).toContain('off by default and turned on only by `adaptive_bitrate_native_downward` in `polaris.conf`')
@@ -223,7 +202,7 @@ describe('v1.5.0 release contract', () => {
   })
 
   it('names the one-time default migration consistently', () => {
-    for (const text of [currentNotes(), read('docs/changelog.md'), read('docs/live-tuning.md')]) {
+    for (const text of [historicalNotes(), read('docs/changelog.md'), read('docs/live-tuning.md')]) {
       expect(text).toContain('`live_tuning_on_by_default`')
       expect(text).toContain('`settings_migrations.json`')
     }
@@ -233,7 +212,7 @@ describe('v1.5.0 release contract', () => {
   // Every figure is quoted with what it assumes. The PyroWave advice figures are the rows the
   // reference page computes from the model, so the two cannot drift apart unseen.
   it('quotes each number with the conditions it holds under', () => {
-    const notes = currentNotes()
+    const notes = historicalNotes()
     const reference = read('docs/pyrowave-reference.md')
     expect(reference).toContain('| 1920x1080 at 60 fps, 4:2:0 | 101 Mbps | 246 Mbps |')
     expect(reference).toContain('| 1920x1080 at 60 fps, 4:4:4 | 109 Mbps | 298 Mbps |')
@@ -297,7 +276,7 @@ describe('v1.5.0 release contract', () => {
     expect(notes).not.toContain("Live Tuning's own loss handling is unchanged in this release.")
     // Live Tuning acts on the loss in each media report by the rule src/live_tuning_policy.h states, and
     // cuts for a queue, not for one high round trip reading.
-    const loss = section(currentNotes(), '**Live Tuning, on and acting on lost frames**', '**PyroWave gets the bits it needs**')
+    const loss = section(historicalNotes(), '**Live Tuning, on and acting on lost frames**', '**PyroWave gets the bits it needs**')
     expect(loss).toContain('in two of three reports, each losing 3% of its frames or more')
     expect(loss).toContain('Live Tuning treats a sustained rise in round trip time as queue evidence and lowers the bitrate while checking whether it drains.')
     expect(loss).toContain('Doctor takes no bitrate step of its own for sustained loss.')

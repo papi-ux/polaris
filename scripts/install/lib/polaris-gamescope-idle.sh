@@ -13,7 +13,6 @@ width="${POLARIS_HDR_WIDTH:-3840}"
 height="${POLARIS_HDR_HEIGHT:-2160}"
 refresh="${POLARIS_HDR_REFRESH:-120}"
 rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-gs="${POLARIS_GAMESCOPE_BIN:-gamescope}"
 marker="$rt/polaris-gamescope.pid"
 child=""
 child_start=""
@@ -37,10 +36,6 @@ if [ -f "$nested_claim" ]; then
   esac
 fi
 
-command -v "$gs" >/dev/null 2>&1 || {
-  echo "polaris-gamescope-idle: gamescope not found (set POLARIS_GAMESCOPE_BIN)" >&2
-  exit 1
-}
 
 cleanup() {
   if [ -n "$child" ] && polaris_read_marker "$marker" &&
@@ -103,7 +98,9 @@ if [ -f "$rt/polaris-gamescope-force" ]; then
   force="$(tr -d '[:space:]' <"$rt/polaris-gamescope-force" || true)"
 fi
 hdr_flags=()
-if [ "$force" = 1 ] || [ "$force" = true ]; then
+if [ "$force" = true ]; then force=1; fi
+polaris_session_build polaris-gamescope-idle "$force" || exit 1
+if [ "$gs_hdr" = 1 ]; then
   echo "polaris-gamescope-idle: HDR mode" >&2
   hdr_flags=(
     --hdr-enabled
@@ -126,7 +123,7 @@ if polaris_gamescope_composite_cursor_enabled "$gs" polaris-gamescope-idle; then
   cursor_flags=(--pipewire-composite-cursor)
 fi
 
-setsid "$gs" \
+setsid env -u ENABLE_GAMESCOPE_WSI -u ENABLE_HDR_WSI "${gs_child_unset[@]}" "${gs_child_env[@]}" "$gs" \
   --backend headless \
   --expose-wayland \
   --steam \

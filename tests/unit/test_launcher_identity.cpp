@@ -2,9 +2,12 @@
  * @file tests/unit/test_launcher_identity.cpp
  * @brief Test the Lutris runner → platform/runtime mapping the library serves.
  */
-#include "../tests_common.h"
-
+#include <array>
+#include <gtest/gtest.h>
+#include <src/file_handler.h>
+#include <src/library_catalog.h>
 #include <src/process.h>
+#include <src/uuid.h>
 
 TEST(LauncherIdentityTests, RunnersThatDetermineTheAnswerAreMapped) {
   using proc::launcher_identity_from_lutris_runner;
@@ -124,6 +127,42 @@ TEST(LauncherIdentityTests, HeroicApiLeavesUnknownFieldsAbsentAndUsesNovaPlatfor
   app.lutris_runner = "wine"; // Unrelated imported fields cannot supply a missing Heroic runtime.
   EXPECT_EQ(proc::launcher_metadata_for_app(app, snapshot), (nlohmann::json {{"platform", "macos"}}));
   EXPECT_TRUE(proc::launcher_metadata_for_app(app, {}).empty());
+}
+
+TEST(LauncherIdentityTests, ReviewedHeroicPlatformSurvivesReloadInTheOrdinaryGameProjection) {
+  using json = nlohmann::json;
+  const auto path = std::filesystem::temp_directory_path() / (uuid_util::uuid_t::generate().string() + ".json");
+  auto cleanup = util::fail_guard([&] { std::error_code ec; std::filesystem::remove(path, ec); });
+  json saved = {{"version",15},{"apps",json::array()}};
+  const std::array cases {
+    std::pair{"WiN32","windows"}, std::pair{"linux","linux"}, std::pair{"mac","macos"},
+    std::pair{"unknown",""}, std::pair{"",""}
+  };
+  for (const auto &[value, expected] : cases) {
+    json row = {{"uuid",uuid_util::uuid_t::generate().string()},{"name","Namesake"},{"source","heroic"},
+                {"heroic-app-name","Fixture"},{"heroic-store","epic"},{"heroic-runner","legendary"},
+                {"heroic-install",std::string_view(expected) == "linux" ? "flatpak" : "native"},
+                {"catalog-region","Player region"},{"catalog-platform","Player classification"}};
+    if (*value) row["heroic-platform"] = value;
+    saved["apps"].push_back(row);
+  }
+  const auto manual_id = uuid_util::uuid_t::generate().string();
+  saved["apps"].push_back({{"uuid",manual_id},{"name","Manual"},{"source","manual"},{"heroic-platform","windows"}});
+  const auto initial = saved.dump();
+  file_handler::write_file(path.string().c_str(), initial);
+  auto host = proc::parse(path.string());
+  ASSERT_TRUE(host);
+  const auto games = host->get_apps(library_catalog::state {});
+  ASSERT_GE(games.size(), saved.at("apps").size());
+  for (size_t i = 0; i < cases.size(); ++i) {
+    ASSERT_EQ(games[i].uuid,saved.at("apps")[i].at("uuid").get<std::string>());
+    EXPECT_EQ(games[i].catalog_metadata,(json{{"platform","Player classification"},{"region","Player region"}}));
+    const auto expected = *cases[i].second ? json{{"platform",cases[i].second}} : json::object();
+    EXPECT_EQ(proc::launcher_metadata_for_app(games[i], {}),expected);
+  }
+  ASSERT_EQ(games[cases.size()].uuid,manual_id);
+  EXPECT_TRUE(proc::launcher_metadata_for_app(games[cases.size()], {}).empty());
+  EXPECT_EQ(file_handler::read_file(path.string().c_str()), initial);
 }
 
 TEST(LauncherIdentityTests, SharedApiMetadataPreservesLutrisEmulatorAndManualFields) {

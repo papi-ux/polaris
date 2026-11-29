@@ -495,7 +495,7 @@ describe('theme picker', () => {
     const wrapper = mount(ThemeToggle, { props: { collapsed: true } })
 
     const button = wrapper.find('button[aria-haspopup="listbox"]')
-    expect(button.attributes('aria-label')).toBe('Choose theme')
+    expect(button.attributes('aria-label')).toBe('Choose Theme')
     expect(button.text()).toBe('')
     expect(button.attributes('title')).toBe('Theme: High Contrast')
     wrapper.unmount()

@@ -1,0 +1,17 @@
+{
+  "api": 9,
+  "id": "rom-folders",
+  "kind": "source",
+  "name": "ROM Folders",
+  "publisher": "Polaris",
+  "version": "1.0.0",
+  "store": "rom-folders",
+  "installations": [
+    "native",
+    "flatpak"
+  ],
+  "recipe": {
+    "files": "player-chosen-rom-folders",
+    "format": "rom-filenames-v1"
+  }
+}

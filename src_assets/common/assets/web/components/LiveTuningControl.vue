@@ -4,7 +4,7 @@ import { useLiveTuning } from '../composables/useLiveTuning'
 defineProps({ compact: Boolean })
 const { state, saving, error, confirmed, setEnabled, label } = useLiveTuning()
 const bitrate = computed(() => state.value?.applied_bitrate_kbps > 0
-  ? `${(state.value.applied_bitrate_kbps / 1000).toFixed(1)} / ${(state.value.quality_limit_kbps / 1000).toFixed(1)} Mbps limit` : '')
+  ? `${(state.value.applied_bitrate_kbps / 1000).toFixed(1)} / ${(state.value.quality_limit_kbps / 1000).toFixed(1)} Mbps Limit` : '')
 </script>
 <template>
   <div class="rounded-xl border border-storm/20 bg-deep/35 p-3" data-live-tuning>

@@ -375,6 +375,26 @@ TEST(NovaContractTests, NewLibraryFeaturesAreDeclaredInCapabilities) {
   }
 }
 
+TEST(NovaContractTests, LibraryTimeCapabilitiesMatchAvailableData) {
+  const auto source = read_source_file("src/nvhttp.cpp");
+  const auto begin = source.find("auto polarisCapabilities = [");
+  const auto end = source.find("auto polarisPyroWaveAdvice = [", begin);
+  ASSERT_NE(begin, std::string::npos);
+  ASSERT_NE(end, std::string::npos);
+  const auto handler = source.substr(begin, end - begin);
+
+  for (const std::string flag : {"library_playtime_v1", "library_beat_times_v1", "library_beat_times_lookup"}) {
+    SCOPED_TRACE(flag);
+    const auto key = "features[\"" + flag + "\"]";
+    const auto pos = handler.find(key);
+    ASSERT_NE(pos, std::string::npos);
+    EXPECT_EQ(handler.find(key, pos + key.size()), std::string::npos);
+    EXPECT_EQ(brace_depth(handler, 0, pos), 1);
+    const auto assignment = key + (flag == "library_beat_times_lookup" ? " = false;" : " = true;");
+    EXPECT_EQ(handler.substr(pos, assignment.size()), assignment);
+  }
+}
+
 TEST(NovaContractTests, BitrateUnitsAreAnnouncedAndServedForEveryStream) {
   // A client reads bitrate_units only once capabilities announce it, and reads it on every codec, so
   // the flag and the statement that serves the object sit directly in their handler's body, under no

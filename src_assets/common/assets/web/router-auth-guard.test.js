@@ -69,8 +69,15 @@ async function loadGuard(fetchImpl) {
   harness.beforeEach.mockClear()
   window.fetch = fetchImpl
   await import('./main.js')
-  expect(harness.beforeEach).toHaveBeenCalledOnce()
-  return harness.beforeEach.mock.calls[0][0]
+  // Vue Router stops at the first redirect or cancellation. Exercise the
+  // registered guards in order, including redirects from older settings URLs.
+  const guards = harness.beforeEach.mock.calls.map(([guard]) => guard)
+  return async (to, from) => {
+    for (const guard of guards) {
+      const decision = await guard(to, from)
+      if (decision !== undefined && decision !== true) return decision
+    }
+  }
 }
 
 describe('router authentication guard', () => {
@@ -155,6 +162,16 @@ describe('router authentication guard', () => {
     await expect(guard({ path: '/apps', fullPath: '/apps' }, {})).resolves.toEqual({
       path: '/reconnecting',
       query: { redirect: '/apps' },
+    })
+  })
+
+  it('requires authentication before opening the Marketplace from a saved artwork-key link', async () => {
+    const target = { path: '/config', hash: '#steamgriddb_api_key', query: {}, fullPath: '/config#steamgriddb_api_key' }
+    const unauthenticated = await loadGuard(vi.fn().mockResolvedValue(response(401)))
+    await expect(unauthenticated(target, {})).resolves.toEqual({ path: '/login', query: { redirect: target.fullPath } })
+    const authenticated = await loadGuard(vi.fn().mockResolvedValue(response(200)))
+    await expect(authenticated(target, {})).resolves.toEqual({
+      path: '/plugins', query: { filter: 'artwork', focus: 'steamgriddb', key: 'setup' }, replace: true,
     })
   })
 

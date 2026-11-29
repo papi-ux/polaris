@@ -11,6 +11,7 @@ fail() {
 work="$(mktemp -d "${TMPDIR:-/tmp}/polaris-gamescope-session-stop.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/run" "$work/proc"
+: >"$work/proc/locks"
 actions="$work/actions"
 : >"$actions"
 

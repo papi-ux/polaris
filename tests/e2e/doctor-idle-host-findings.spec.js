@@ -126,7 +126,7 @@ test('shows the current configured-host findings before a stream, under a neutra
   await expect(diagnosis(page)).toContainText('Waiting for a stream')
   await expect(page.locator('[data-ai-doctor-explanation]')).toHaveCount(0)
   await expect(cards(page)).toHaveCount(2)
-  await expect(cards(page).nth(0)).toContainText('Host configuration')
+  await expect(cards(page).nth(0)).toContainText('Host Configuration')
   await expect(cards(page).nth(0)).toContainText('Check')
   await expect(cards(page).nth(0)).toContainText(unavailable.message)
   await expect(cards(page).nth(0)).toContainText(unavailable.action)

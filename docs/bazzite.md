@@ -214,6 +214,43 @@ world-writable device permissions.
 
 ## Update
 
+If DRM/KMS capture is on, check `/etc/group` before you update:
+
+```bash
+grep '^polaris-kms:' /etc/group
+```
+
+If that prints a line, take it out first, or the update fails. `--enable-kms`
+in Polaris 1.5.0 copied that line there, and so do the usual steps for joining a
+group that lives in `/usr/lib/group`. While it is there, rpm-ostree refuses
+every change with `polaris-kms` layered, system updates included:
+
+```text
+error: While applying overrides for pkg polaris-kms: Could not find group 'polaris-kms' in group file
+```
+
+Give your account the group through systemd's userdb, then take the line out.
+Run these as that account, not in a root shell, since `$USER` names it:
+
+```bash
+sudo install -m 0644 -o root -g root /dev/null "/etc/userdb/$USER:polaris-kms.membership"
+sudo cp -a /etc/group /etc/group.before-polaris
+sudo groupdel polaris-kms
+systemctl reboot
+```
+
+If `/etc/userdb` does not exist, create it first with
+`sudo install -d -m 0755 /etc/userdb`. If `/etc/group.before-polaris` is
+already there, give the copy another name, such as
+`/etc/group.before-polaris.1`, so the earlier one stays. `groupdel` takes out only the line in
+`/etc/group`; the group itself stays in `/usr/lib/group`, where the package
+keeps it. If it prints `cannot remove entry 'polaris-kms' from /etc/group`,
+there was no line to take out. If the line named other accounts too, make the
+same file for each of them before `groupdel`.
+After the reboot `id -nG` lists `polaris-kms` again and the update goes through.
+With 1.5.0 installed, do not run `--enable-kms` again after this: it copies the
+line back. From 1.5.1 it uses that membership file itself.
+
 Download the newer matching RPM, then replace the old local package request in
 one transaction:
 
@@ -264,9 +301,10 @@ nothing otherwise. This guide made that copy during every install until Polaris
 capture. A copy under `/usr/local` is outside the deployment and does not change
 with an RPM update or rollback, so `rpm -q polaris` can report the new version
 while the service, and so the console, keeps running the old one. A copy made
-before 1.4.8 cannot report this itself. With `polaris-kms` layered,
-`--setup-host` moves the service onto the packaged helper and removes the copy,
-as [Optional DRM/KMS capture](#optional-drmkms-capture) describes. Without it,
+before 1.4.8 cannot report this itself. With `polaris-kms` layered and you in
+the `polaris-kms` group, `--setup-host` moves the service onto the packaged
+helper and removes the copy, as [Optional DRM/KMS capture](#optional-drmkms-capture)
+describes; from 1.5.1 that takes `--enable-kms` and a new login first. Without it,
 `--setup-host` refreshes a stale copy from the packaged binary, as it has since
 1.4.12, and asks you to install `polaris-kms`.
 
@@ -335,27 +373,50 @@ restart it. Headless boot turns lingering on, and other user services can too;
 readable only by the `polaris-kms` group, `--enable-kms` adds you to it, and a
 session picks up its groups when it starts. Running the command again is safe.
 
-Bazzite can define the `polaris-kms` group in `/usr/lib/group` alone, where
-`usermod` cannot add anyone to it. `--enable-kms` then first copies that
-group's exact `polaris-kms:` line into `/etc/group`. If it cannot, it stops
-and prints the two commands to run by hand:
+On Bazzite the `polaris-kms` group lives in `/usr/lib/group`, which rpm-ostree
+builds again on every change from the packages that are layered. So
+`--enable-kms` does not join you with `usermod`, which would put the group in
+`/etc/group`, where it makes every later rpm-ostree change fail, system updates
+included. It writes `/etc/userdb/$USER:polaris-kms.membership` instead, a file
+systemd reads at login, and `id -nG` shows the group after your next login.
+That takes systemd 249 or later, and an `/etc/nsswitch.conf` whose `group:`
+line names `altfiles` and `systemd`, as Bazzite's does; on a host where login
+would not ask systemd, `--enable-kms` stops before it changes anything and says
+which line decided. If `/etc/group` already has a `polaris-kms` line,
+`--enable-kms` keeps copies of `/etc/group` and `/etc/gshadow` as
+`/etc/group.before-polaris` and `/etc/gshadow.before-polaris` (with `.1`, `.2`
+and so on when those names are taken), gives every account on that line its
+own membership file, and takes the line out with `groupdel`. Names on the line
+with no account, and `root`, get no file and are left out. If login still does
+not give the group after that, it puts the line back exactly as it was, so
+nothing is lost. This needs Polaris 1.5.1; on 1.5.0, `--enable-kms` copies the
+line into `/etc/group`, and [Update](#update) shows how to take it out.
 
-```bash
-sudo sh -c 'grep ^polaris-kms: /usr/lib/group >> /etc/group'
-sudo usermod -aG polaris-kms "$USER"
-```
+Do not join `polaris-kms` with Bazzite's
+[add-user-to-group steps](https://docs.bazzite.gg/Advanced/add-user-to-group/)
+or with the two lines the 1.5.0 guide printed. Both copy the group into
+`/etc/group`. That is fine for a group the image ships, like
+`input`, but `polaris-kms` comes with a layered package, and a copy of it there
+stops every update.
 
 That is the whole recipe now. Updates and rollbacks leave it alone, because the
 package owns the file that carries the capability.
 
 If this host followed the older recipe, which copied the binary to
-`/usr/local/bin/polaris-kms` by hand, run plain `sudo -H polaris --setup-host`
-after the reboot instead of `--enable-kms`. In 1.4.13, with `polaris-kms`
-layered, that moves the host across: it adds you to the `polaris-kms` group,
-points the service at the packaged helper, removes the copy, and takes the
-capability off `/usr/bin/polaris`. `--enable-kms` skips that move and leaves the
-copy in place. The move also leaves the old recipe's drop-in behind, still
-naming the deleted copy, so remove it:
+`/usr/local/bin/polaris-kms` by hand, plain `sudo -H polaris --setup-host`
+moves the host across once you are in the `polaris-kms` group: it points the
+service at the packaged helper, removes the copy, and takes the capability off
+`/usr/bin/polaris`. In 1.4.13 the plain run also added you to the group. From
+1.5.1 it no longer does on Bazzite, so after the reboot run
+`sudo -H polaris --setup-host --enable-kms` first, log out and back in (or
+reboot where lingering is on), and then run plain `sudo -H polaris --setup-host`.
+`--enable-kms` on its own skips the move: until the new login it parks its
+drop-in and the copy keeps capturing. If it says DRM/KMS capture is on straight
+away, the copy is no longer used, and the plain run will not remove it; remove
+it by hand with `sudo rm -f /usr/local/bin/polaris-kms` after the drop-in below.
+The move in 1.4.13 left the old recipe's drop-in behind, still naming the
+deleted copy; from 1.5.0 the move removes it too. If it is still there, remove
+it:
 
 ```bash
 rm -f ~/.config/systemd/user/polaris.service.d/10-bazzite-kms.conf
@@ -373,7 +434,8 @@ The capability grants the access KMS needs; it does not select a capture backend
 or validate Game Mode streaming.
 
 To return to the packaged executable, ask Polaris to take the whole recipe back out. It removes its
-drop-in, the copy and the capability on the packaged binary. In 1.4.13 it removes only the drop-in
+drop-in, the copy, the capability on the packaged binary and, from 1.5.1, the membership file
+`--enable-kms` wrote. In 1.4.13 it removes only the drop-in
 that currently sets `ExecStart`, so on a host moved across from the older recipe, remove
 `10-bazzite-kms.conf` first as shown above, or the service is left naming the deleted copy:
 
@@ -383,7 +445,7 @@ systemctl --user daemon-reload
 systemctl --user restart polaris
 ```
 
-By hand it is the same three pieces:
+By hand it is the same pieces:
 
 ```bash
 systemctl --user stop polaris
@@ -392,6 +454,7 @@ rm -f ~/.config/systemd/user/polaris.service.d/20-polaris-kms.conf
 systemctl --user daemon-reload
 systemctl --user start polaris
 sudo rm -f /usr/local/bin/polaris-kms
+sudo rm -f "/etc/userdb/$USER:polaris-kms.membership"
 ```
 
 Other custom service overrides may still select another binary; inspect
@@ -492,8 +555,13 @@ GPU do not certify every released package, GPU, or Steam launch path. See [Compa
   from an earlier install: `systemctl --user cat polaris | grep ExecStart` shows
   `/usr/local/bin/polaris-kms`. That copy is outside the deployment, so no update
   ever touches it. `sudo -H polaris --setup-host` moves the host onto the
-  packaged helper and removes it, which is what stops this happening again.
+  packaged helper and removes it, which is what stops this happening again,
+  once you are in the `polaris-kms` group: from 1.5.1 run
+  `sudo -H polaris --setup-host --enable-kms` and log in again first.
   Do not repeat first-run signup.
+- **`Could not find group 'polaris-kms' in group file`:** every rpm-ostree
+  change, system updates included, fails with this while `/etc/group` has a
+  `polaris-kms` line. Take it out as the start of [Update](#update) shows.
 - **Black screen or unexpected Mirror Desktop:** inspect the active launch mode
   and capture decision. A physical connector name alone does not diagnose an
   app-routing failure; use the session's actual backend and compositor records.

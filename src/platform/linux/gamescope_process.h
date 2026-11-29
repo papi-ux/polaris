@@ -31,10 +31,11 @@ namespace stream_runtime::gamescope_process {
     std::function<void()> before_socket_unlink_for_tests;
     std::function<void()> before_x11_return_for_tests;
     std::function<void()> before_socket_ownership_return_for_tests;
+    std::filesystem::path selected_gamescope;  ///< Launch choice pinned for the lifetime of an owned generation.
   };
 
-  std::optional<marker_t> read_marker(const std::filesystem::path &path);
-  bool write_marker(const std::filesystem::path &path, const marker_t &marker);
+  std::optional<marker_t> read_marker(const std::filesystem::path &path, const lookup_paths_t &paths = {});
+  bool write_marker(const std::filesystem::path &path, const marker_t &marker, const lookup_paths_t &paths = {});
 
   /** Capture PID generation after validating gamescope --backend headless argv. */
   std::optional<marker_t> marker_for_pid(
@@ -60,6 +61,13 @@ namespace stream_runtime::gamescope_process {
   bool process_has_argument(
     const marker_t &marker,
     std::string_view argument,
+    const lookup_paths_t &paths = {}
+  );
+
+  /** Match this generation's Steam focus mode using the compositor's arguments before the child separator. */
+  bool process_matches_steam_integration(
+    const marker_t &marker,
+    bool expected,
     const lookup_paths_t &paths = {}
   );
 

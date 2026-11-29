@@ -29,7 +29,7 @@ const button = name => wrapper.findAll('button').find(b => b.text() === name)
 describe('lazy Epic checklist', () => {
   it('has an explicit zero-title entry, and opening reads status without scanning', async () => {
     host()
-    expect(wrapper.find('summary').text()).toBe('Epic Private Stream setup')
+    expect(wrapper.find('summary').text()).toBe('Epic Private Stream Setup')
     expect(fetchMock).not.toHaveBeenCalled()
     await open()
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -41,7 +41,7 @@ describe('lazy Epic checklist', () => {
   })
   it('retains focus and emits no repeated live-summary mutation when only sample age/revision changes', async () => {
     host(); await open()
-    const retry = button('Check again'); retry.element.focus()
+    const retry = button('Check Again'); retry.element.focus()
     const summary = wrapper.find('[aria-live="polite"]'), changed = vi.fn()
     const observer = new MutationObserver(changed); observer.observe(summary.element, { childList: true, characterData: true, subtree: true })
     fetchMock.mockResolvedValueOnce(epicReply(epicSample({ revision: '5', sample_age_ms: 20 })))
@@ -54,7 +54,7 @@ describe('lazy Epic checklist', () => {
   it('keeps focused controls mounted and named while requests are pending, then Escape returns to the entry', async () => {
     host(); await open()
     const slow = deferredEpic(); fetchMock.mockReturnValueOnce(slow.promise)
-    const retry = button('Check again'); retry.element.focus(); await retry.trigger('click')
+    const retry = button('Check Again'); retry.element.focus(); await retry.trigger('click')
     expect(retry.attributes('aria-disabled')).toBe('true')
     expect(retry.attributes('disabled')).toBeUndefined()
     expect(document.activeElement).toBe(retry.element)
@@ -104,7 +104,7 @@ describe('lazy Epic checklist', () => {
     await wrapper.setProps({ switching: true }); expect(wrapper.text()).toContain('paused')
     await wrapper.setProps({ switching: false }); await flushPromises()
     const slow = deferredEpic(); fetchMock.mockReturnValueOnce(slow.promise)
-    await button('Check again').trigger('click')
+    await button('Check Again').trigger('click')
     const signal = fetchMock.mock.calls.at(-1)[1].signal
     await wrapper.setProps({ games: [{ ...game, install: 'changed-install' }] })
     expect(signal.aborted).toBe(true)
@@ -117,7 +117,7 @@ describe('lazy Epic checklist', () => {
   ])('keeps update, restart and active-session outcomes visible: %j', async override => {
     host(); await open()
     fetchMock.mockResolvedValueOnce(epicReply(epicSample(override)))
-    await button('Check again').trigger('click'); await flushPromises()
+    await button('Check Again').trigger('click'); await flushPromises()
     expect(wrapper.text()).toMatch(/changed or updated|restarted|stream is active or changing/)
   })
   it('clears host facts immediately on logout', async () => {

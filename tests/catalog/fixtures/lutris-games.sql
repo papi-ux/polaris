@@ -1,0 +1,26 @@
+-- Lutris v0.5.22, database/schema.py, games table (159d7a21).
+CREATE TABLE games (
+  id INTEGER PRIMARY KEY,
+  name TEXT,
+  sortname TEXT,
+  slug TEXT,
+  installer_slug TEXT,
+  parent_slug TEXT,
+  platform TEXT,
+  runner TEXT,
+  executable TEXT,
+  directory TEXT,
+  updated DATETIME,
+  lastplayed INTEGER,
+  installed INTEGER,
+  installed_at INTEGER,
+  year INTEGER,
+  configpath TEXT,
+  has_custom_banner INTEGER,
+  has_custom_icon INTEGER,
+  has_custom_coverart_big INTEGER,
+  playtime REAL,
+  service TEXT,
+  service_id TEXT,
+  discord_id TEXT
+);

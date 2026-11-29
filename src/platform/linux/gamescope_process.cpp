@@ -3,6 +3,7 @@
  * @brief Exact-generation gamescope ownership and XWayland discovery helpers.
  */
 #include "gamescope_process.h"
+#include "gamescope_build.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -24,6 +26,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -78,47 +81,161 @@ namespace stream_runtime::gamescope_process {
       int fd_;
     };
 
-    bool process_holds_deleted_path(const fs::path &proc_root, const fs::path &path, uid_t owner) {
-      const auto expected = path.string() + " (deleted)";
-      std::error_code ec;
-      for (const auto &process : fs::directory_iterator(proc_root, ec)) {
-        if (ec) {
-          return true;
+    template<typename T>
+    std::optional<T> parse_integer(std::string_view value, int base = 10);
+
+    std::vector<std::string> split_words(std::string_view value);
+
+    /// One lock the kernel lists as held: the process that took it and the locked inode.
+    struct held_lock_t {
+      long pid = 0;
+      std::uint64_t inode = 0;
+    };
+
+    /**
+     * The locks held on `device`, from the kernel's lock table (<proc_root>/locks); nothing when
+     * the table cannot be read or parsed. A waiter's row ("->") holds nothing and is skipped.
+     */
+    std::optional<std::vector<held_lock_t>> held_locks_on(const fs::path &proc_root, dev_t device) {
+      std::ifstream table(proc_root / "locks");
+      if (!table) {
+        return std::nullopt;
+      }
+      std::vector<held_lock_t> held;
+      for (std::string line; std::getline(table, line);) {
+        // "1: FLOCK  ADVISORY  WRITE 4157 00:43:123 0 EOF": the device is hexadecimal, the inode decimal.
+        const auto words = split_words(line);
+        if (words.empty()) {
+          continue;
         }
-        const auto name = process.path().filename().string();
+        if (words.size() < 6) {
+          return std::nullopt;
+        }
+        if (words[1] == "->") {
+          continue;
+        }
+        const std::string_view location {words[5]};
+        const auto first = location.find(':');
+        const auto second = first == std::string_view::npos ? first : location.find(':', first + 1);
+        if (second == std::string_view::npos) {
+          return std::nullopt;
+        }
+        const auto major_number = parse_integer<unsigned int>(location.substr(0, first), 16);
+        const auto minor_number = parse_integer<unsigned int>(location.substr(first + 1, second - first - 1), 16);
+        const auto inode = parse_integer<std::uint64_t>(location.substr(second + 1));
+        const auto pid = parse_integer<long>(words[4]);
+        if (!major_number || !minor_number || !inode || !pid) {
+          return std::nullopt;
+        }
+        if (*major_number == major(device) && *minor_number == minor(device)) {
+          held.push_back({.pid = *pid, .inode = *inode});
+        }
+      }
+      if (table.bad()) {
+        return std::nullopt;
+      }
+      return held;
+    }
+
+    /// Inodes with a name under `directory` on `device`; nothing when the walk fails or runs long.
+    std::optional<std::set<std::uint64_t>> inodes_named_under(const fs::path &directory, dev_t device) {
+      constexpr std::size_t walk_limit = 100000;
+      std::set<std::uint64_t> named;
+      std::error_code ec;
+      fs::recursive_directory_iterator entry(directory, fs::directory_options::skip_permission_denied, ec);
+      std::size_t walked = 0;
+      for (; !ec && entry != fs::recursive_directory_iterator {}; entry.increment(ec)) {
+        if (++walked > walk_limit) {
+          return std::nullopt;
+        }
+        struct stat entry_stat {};
+        if (lstat(entry->path().c_str(), &entry_stat) == 0 && entry_stat.st_dev == device) {
+          named.insert(entry_stat.st_ino);
+        }
+      }
+      if (ec) {
+        return std::nullopt;
+      }
+      return named;
+    }
+
+    /**
+     * Whether a process may still hold an unlinked predecessor of the Wayland lock at `path`: a
+     * lock that no longer has this name and so cannot serialize with its replacement.
+     *
+     * Only evidence that can be read counts (#796). A same-UID process whose fd table is hidden
+     * (on KDE kwin_wayland, (sd-pam), polkit-kde-auth, ssh-agent and sshd-session are not
+     * dumpable, and readlink is refused under systemd --user) is not a holder by being hidden; that
+     * refused every reclaim there, and the next launch got 503. What still fails closed:
+     * - a readable fd naming "<path> (deleted)";
+     * - a process list or lock table that cannot be read;
+     * - a lock the kernel lists as held on this filesystem, on an inode with no name under the
+     *   lock's directory, whose holder's fd table could not be read in full.
+     */
+    bool process_holds_deleted_path(const fs::path &proc_root, const fs::path &path, const struct stat &lock_stat) {
+      const auto expected = path.string() + " (deleted)";
+      std::set<long> fully_read;
+      std::error_code ec;
+      fs::directory_iterator process(proc_root, ec);
+      for (; !ec && process != fs::directory_iterator {}; process.increment(ec)) {
+        const auto name = process->path().filename().string();
         if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char ch) { return std::isdigit(ch); })) {
           continue;
         }
         struct stat process_stat {};
-        if (lstat(process.path().c_str(), &process_stat) != 0) {
-          return true;
-        }
-        if (process_stat.st_uid != owner) {
+        if (lstat(process->path().c_str(), &process_stat) != 0 || process_stat.st_uid != lock_stat.st_uid) {
+          // Gone, or not this lock's owner: nothing here names this lock now. The lock table
+          // below still sees any lock such a process holds.
           continue;
         }
         std::error_code fd_ec;
-        for (const auto &entry : fs::directory_iterator(process.path() / "fd", fd_ec)) {
-          if (fd_ec) {
-            return true;
-          }
+        fs::directory_iterator fd(process->path() / "fd", fd_ec);
+        bool complete = !fd_ec;
+        for (; !fd_ec && fd != fs::directory_iterator {}; fd.increment(fd_ec)) {
           std::error_code link_ec;
-          const auto target = fs::read_symlink(entry.path(), link_ec);
+          const auto target = fs::read_symlink(fd->path(), link_ec);
           if (link_ec) {
-            if (link_ec == std::errc::no_such_file_or_directory) {
-              continue;
-            }
-            return true;
+            complete = complete && link_ec == std::errc::no_such_file_or_directory;
+            continue;
           }
           if (target == expected) {
             return true;
           }
         }
-        if (fd_ec) {
-          return true;
+        if (complete && !fd_ec) {
+          if (const auto pid = parse_integer<long>(name)) {
+            fully_read.insert(*pid);
+          }
         }
       }
       if (ec) {
         return true;
+      }
+
+      const auto locks = held_locks_on(proc_root, lock_stat.st_dev);
+      if (!locks) {
+        return true;
+      }
+      std::optional<std::set<std::uint64_t>> named;
+      for (const auto &held : *locks) {
+        if (held.inode == lock_stat.st_ino) {
+          // The current lock: its holder is the binder the non-blocking flock refuses.
+          continue;
+        }
+        if (!named) {
+          named = inodes_named_under(path.parent_path(), lock_stat.st_dev);
+          if (!named) {
+            return true;
+          }
+        }
+        if (named->contains(held.inode)) {
+          continue;
+        }
+        // A lock on a file deleted from here. A holder whose fd table was read in full showed no
+        // link to this lock above; any other holder might be the unlinked predecessor.
+        if (!fully_read.contains(held.pid)) {
+          return true;
+        }
       }
       return false;
     }
@@ -128,7 +245,7 @@ namespace stream_runtime::gamescope_process {
       if (lstat(lock_path.c_str(), &lock_stat) != 0 || !S_ISREG(lock_stat.st_mode)) {
         return true;
       }
-      return process_holds_deleted_path(proc_root, lock_path, lock_stat.st_uid);
+      return process_holds_deleted_path(proc_root, lock_path, lock_stat);
     }
 
     std::optional<locked_fd_t> lock_wayland_socket_path(
@@ -154,9 +271,9 @@ namespace stream_runtime::gamescope_process {
     }
 
     template<typename T>
-    std::optional<T> parse_integer(std::string_view value) {
+    std::optional<T> parse_integer(std::string_view value, int base) {
       T parsed {};
-      const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), parsed);
+      const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), parsed, base);
       if (ec != std::errc {} || end != value.data() + value.size()) {
         return std::nullopt;
       }
@@ -310,11 +427,27 @@ namespace stream_runtime::gamescope_process {
                                         process.executable.filename() == expected;
     }
 
-    bool is_headless_gamescope(const process_t &process) {
-      if (!executable_named(process, "gamescope")) {
+    // A renamed executable needs affirmative identity from the selected build.
+    // The existing procfs-permission fallback only admits the two legacy names.
+    bool selected_executable(const fs::path &exe, const lookup_paths_t &paths) {
+      if (!paths.selected_gamescope.empty()) {
+        return platf::gamescope_build::same_build(paths.selected_gamescope, exe);
+      }
+#ifdef __linux__
+      if (!gamescope_executable_name(exe) && std::getenv("POLARIS_GAMESCOPE_BIN")) {
+        return platf::gamescope_build::same_build(platf::gamescope_build::resolve_default().executable, exe);
+      }
+#endif
+      return gamescope_executable_name(exe);
+    }
+
+    bool is_headless_gamescope(const process_t &process, const lookup_paths_t &paths) {
+      if (!selected_executable(process.executable, paths) ||
+          (!executable_named(process, "gamescope") && process.argv.front() != process.executable)) {
         return false;
       }
       for (std::size_t i = 1; i < process.argv.size(); ++i) {
+        if (process.argv[i] == "--") break;
         if (process.argv[i] == "--backend=headless") {
           return true;
         }
@@ -336,12 +469,12 @@ namespace stream_runtime::gamescope_process {
       const marker_t &marker,
       const lookup_paths_t &paths
     ) {
-      if (!marker.executable.is_absolute() || !gamescope_executable_name(marker.executable)) {
+      if (!marker.executable.is_absolute()) {
         return std::nullopt;
       }
       const auto process = read_process(paths, marker.pid);
       if (!process || process->start_time != marker.start_time ||
-          process->executable != marker.executable || !is_headless_gamescope(*process)) {
+          process->executable != marker.executable || !is_headless_gamescope(*process, paths)) {
         return std::nullopt;
       }
       return process;
@@ -569,7 +702,7 @@ namespace stream_runtime::gamescope_process {
 
   }  // namespace
 
-  std::optional<marker_t> read_marker(const fs::path &path) {
+  std::optional<marker_t> read_marker(const fs::path &path, const lookup_paths_t &paths) {
     std::ifstream input(path);
     std::string pid_text;
     std::string start_time_text;
@@ -583,7 +716,7 @@ namespace stream_runtime::gamescope_process {
     const auto start_time = parse_integer<std::uint64_t>(start_time_text);
     const fs::path executable {executable_text};
     if (!pid || *pid <= 0 || !start_time || *start_time == 0 || !valid_role(role) ||
-        !executable.is_absolute() || !gamescope_executable_name(executable)) {
+        !executable.is_absolute() || !selected_executable(executable, paths)) {
       return std::nullopt;
     }
     return marker_t {
@@ -594,9 +727,9 @@ namespace stream_runtime::gamescope_process {
     };
   }
 
-  bool write_marker(const fs::path &path, const marker_t &marker) {
+  bool write_marker(const fs::path &path, const marker_t &marker, const lookup_paths_t &paths) {
     if (marker.pid <= 0 || marker.start_time == 0 || !valid_role(marker.role) ||
-        !marker.executable.is_absolute() || !gamescope_executable_name(marker.executable) ||
+        !marker.executable.is_absolute() || !selected_executable(marker.executable, paths) ||
         marker.executable.string().find_first_of(" \t\r\n") != std::string::npos) {
       return false;
     }
@@ -636,7 +769,7 @@ namespace stream_runtime::gamescope_process {
       return std::nullopt;
     }
     const auto process = read_process(paths, pid);
-    if (!process || !is_headless_gamescope(*process)) {
+    if (!process || !is_headless_gamescope(*process, paths)) {
       return std::nullopt;
     }
     return marker_t {
@@ -659,7 +792,7 @@ namespace stream_runtime::gamescope_process {
     std::string_view expected_role,
     const lookup_paths_t &paths
   ) {
-    const auto marker = read_marker(path);
+    const auto marker = read_marker(path, paths);
     if (!marker || (!expected_role.empty() && marker->role != expected_role) ||
         !validate_process(*marker, paths)) {
       return std::nullopt;
@@ -673,7 +806,23 @@ namespace stream_runtime::gamescope_process {
     const lookup_paths_t &paths
   ) {
     const auto process = validate_process(marker, paths);
-    return process && std::find(process->argv.begin(), process->argv.end(), argument) != process->argv.end();
+    if (!process) return false;
+    const auto end = std::find(process->argv.begin(), process->argv.end(), "--");
+    return std::find(process->argv.begin(), end, argument) != end;
+  }
+
+  bool process_matches_steam_integration(
+    const marker_t &marker,
+    bool expected,
+    const lookup_paths_t &paths
+  ) {
+    const auto process = validate_process(marker, paths);
+    if (!process) {
+      return false;
+    }
+    const auto end = std::find(process->argv.begin(), process->argv.end(), "--");
+    const bool enabled = std::find(process->argv.begin(), end, "--steam") != end;
+    return enabled == expected;
   }
 
   bool process_tree_owns_socket(
@@ -923,6 +1072,12 @@ namespace stream_runtime::gamescope_process {
       return std::nullopt;
     }
 
+    auto selected = paths.selected_gamescope;
+#ifdef __linux__
+    if (selected.empty() && std::getenv("POLARIS_GAMESCOPE_BIN")) {
+      selected = platf::gamescope_build::resolve_default().executable;
+    }
+#endif
     for (const auto &entry : iterator) {
       const auto pid = parse_integer<int>(entry.path().filename().string());
       if (!pid) {
@@ -931,7 +1086,7 @@ namespace stream_runtime::gamescope_process {
 
       std::error_code link_ec;
       const auto executable = fs::read_symlink(entry.path() / "exe", link_ec);
-      if (link_ec || !gamescope_executable_name(executable)) {
+      if (link_ec || (!gamescope_executable_name(executable) && executable != selected)) {
         continue;
       }
 

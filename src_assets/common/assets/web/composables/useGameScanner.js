@@ -74,6 +74,7 @@ export function useGameScanner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           games: selected.map(g => ({
+            ...(g.batch_review ? { batch_review: g.batch_review } : {}),
             name: g.name,
             appid: g.appid || '',
             source: g.source,

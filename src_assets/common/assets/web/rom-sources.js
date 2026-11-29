@@ -66,7 +66,7 @@ export function romSourcePayload(form = {}) {
 
 /** "Eden via Flatpak", "Eden at ~/Apps/Eden.AppImage", "Eden not found". */
 export function romSourceInstallLabel(source = {}) {
-  if (source.emulator === CUSTOM_EMULATOR) return 'Custom command'
+  if (source.emulator === CUSTOM_EMULATOR) return 'Custom Command'
   const label = source.label || source.emulator || 'Emulator'
   switch (source.install?.kind) {
     case 'native':

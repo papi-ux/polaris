@@ -45,7 +45,7 @@ describe('Mission Control dashboard summary helpers', () => {
 
     expect(score).toBeGreaterThanOrEqual(90)
     expect(grade).toBe('A')
-    expect(summary.qualityDetail).toBe('Locked in')
+    expect(summary.qualityDetail).toBe('Locked In')
     expect(summary.bitrate).toBe('45.0 Mbps')
   })
 

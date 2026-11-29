@@ -69,13 +69,13 @@ describe('AppsView Library Quick Launch rail', () => {
   })
 
   it('blocks launch and stop during unavailable app identity and recovers with the new app', async () => {
-    const appA = { uuid: 'app-a', name: 'Control A', cmd: 'run-a' }
-    const appB = { uuid: 'app-b', name: 'Control B', cmd: 'run-b' }
+    const appA = { uuid: 'app-a', name: 'Control A', cmd: 'run-a', 'last-launched': 1780000000 }
+    const appB = { uuid: 'app-b', name: 'Control B', cmd: 'run-b', 'last-launched': 1781000000 }
     const wrapper = mountAppsView({ apps: [appA], currentApp: appA.uuid })
     await flushAppsViewLoad()
     wrapper.vm.requestCloseApp(appA)
     await nextTick()
-    expect(wrapper.text()).toContain('Confirm stop')
+    expect(wrapper.text()).toContain('Confirm Stop')
     global.fetch.mockResolvedValueOnce({ json: async () => ({ apps: [appA], current_app: '', current_app_available: false }) })
     await wrapper.vm.loadApps()
     await nextTick()
@@ -87,9 +87,9 @@ describe('AppsView Library Quick Launch rail', () => {
     await flushAppsViewLoad()
     expect(global.fetch.mock.calls).toHaveLength(before)
     expect(confirm).not.toHaveBeenCalled()
-    expect(wrapper.text()).not.toContain('Confirm stop')
-    expect(wrapper.find('[data-quick-launch-app="app-a"] .control-chip').text()).toBe('Checking status')
-    expect(wrapper.find('[data-quick-launch-app="app-a"] a').attributes('aria-disabled')).toBe('true')
+    expect(wrapper.text()).not.toContain('Confirm Stop')
+    expect(wrapper.find('[data-quick-status="app-a"] span').text()).toBe('Checking Status')
+    expect(wrapper.find('[data-quick-launch-app="app-a"] [data-quick-launch]').attributes('aria-disabled')).toBe('true')
 
     let resolveLate
     const lateBody = new Promise(resolve => { resolveLate = resolve })
@@ -109,13 +109,23 @@ describe('AppsView Library Quick Launch rail', () => {
     await wrapper.vm.loadApps()
     await nextTick()
     expect(wrapper.find('[data-quick-launch-app="app-a"]').exists()).toBe(false)
-    expect(wrapper.find('[data-quick-launch-app="app-b"] .control-chip').text()).toBe('Ready')
-    await wrapper.find('[data-quick-launch-app="app-b"] a').trigger('click')
+    expect(wrapper.find('[data-quick-status="app-b"] span').text()).toBe('Recent')
+    await wrapper.find('[data-quick-launch-app="app-b"] [data-quick-launch]').trigger('click')
     expect(global.fetch.mock.calls.some(([url, options]) => url === './api/apps/launch' && JSON.parse(options.body).uuid === appB.uuid)).toBe(true)
     wrapper.unmount()
   })
 
-  it('renders a compact quick launch rail before the published app list', async () => {
+  it('stays away from a fresh collection with nothing running, pinned or played', async () => {
+    const wrapper = mountAppsView({ apps: [
+      { uuid: 'one', name: 'One', cmd: 'run-one' }, { uuid: 'two', name: 'Two', cmd: 'run-two' },
+      { uuid: 'three', name: 'Three', cmd: 'run-three' },
+    ] })
+    await flushAppsViewLoad()
+    expect(wrapper.find('.library-quick-launch-rail').exists()).toBe(false)
+    expect(wrapper.findAll('[data-library-app]')).toHaveLength(3)
+  })
+
+  it('renders a compact cover shelf before the collection, with one action per game and no counts or explanation', async () => {
     const wrapper = mountAppsView({
       apps: [
         { uuid: 'broken-favorite', name: 'Broken Favorite', favorite: true },
@@ -127,41 +137,46 @@ describe('AppsView Library Quick Launch rail', () => {
     await flushAppsViewLoad()
 
     const source = wrapper.html()
-    expect(source.indexOf('library-quick-launch-rail')).toBeLessThan(source.indexOf('Library Surface'))
-    expect(wrapper.find('.library-quick-launch-rail').text()).toContain('3 ready / 4 shown')
-    expect(wrapper.find('.library-quick-launch-rail').text()).toContain('Favorites and recently played games, ready to launch.')
+    expect(source.indexOf('library-quick-launch-rail')).toBeLessThan(source.indexOf('data-library-body'))
+    const shelf = wrapper.get('.library-quick-launch-rail')
+    expect(shelf.get('h2').text()).toBe('Jump Back In')
+    expect(shelf.text()).not.toMatch(/ready \/|shown|Quick Launch|ready to launch/)
+    expect(shelf.findAll('[data-quick-media-open]')).toHaveLength(0)
 
+    // An ordinary saved game with no play, pin or favorite stays in the collection only.
     expect(wrapper.findAll('[data-quick-launch-app]').map((node) => node.attributes('data-quick-launch-app'))).toEqual([
       'favorite-recent',
       'recent-ready',
-      'ready-basic',
       'broken-favorite',
     ])
 
+    // Each cover has its title (which opens the game), one status line and exactly one action.
     const recentCard = wrapper.find('[data-quick-launch-app="recent-ready"]')
-    expect(recentCard.find('.control-chip').text()).toBe('Ready')
-    expect(recentCard.findAll('.meta-pill').filter((pill) => pill.text() === 'Recent')).toHaveLength(1)
-    expect(recentCard.find('.library-quick-launch-action').classes()).not.toContain('w-full')
+    expect(recentCard.get('[data-quick-open]').text()).toBe('Recent Ready')
+    expect(recentCard.get('.quick-entry-meta').text()).toBe('Recent')
+    expect(recentCard.findAll('.library-quick-launch-action')).toHaveLength(1)
+    expect(recentCard.get('[data-quick-launch]').attributes('aria-label')).toBe('Launch Recent Ready')
+    expect(wrapper.get('[data-quick-status="favorite-recent"]').text()).toBe('Favorite')
+    expect(wrapper.get('[data-quick-launch-app="broken-favorite"] [data-quick-fix]').attributes('aria-label')).toBe('Fix Entry for Broken Favorite')
   })
 
   it('names each source on a launch card', async () => {
     const wrapper = mountAppsView({ apps: [
-      { uuid: 'a', name: 'Alan Wake 2', cmd: 'x', source: 'epic_launcher' },
-      { uuid: 'b', name: 'Hades', cmd: 'y', source: 'steam' },
+      { uuid: 'a', name: 'Alan Wake 2', cmd: 'x', source: 'epic_launcher', 'last-launched': 1780000000 },
+      { uuid: 'b', name: 'Hades', cmd: 'y', source: 'steam', 'last-launched': 1770000000 },
     ] })
     await flushAppsViewLoad()
     await flushAppsViewLoad()
-    const pills = wrapper.findAll('.library-quick-launch-rail .meta-pill').map((pill) => pill.text())
-    expect(pills).toContain('Epic')
-    expect(pills).toContain('Steam')
-    expect(pills).not.toContain('epic_launcher')
+    const meta = uuid => wrapper.get(`[data-quick-launch-app="${uuid}"] .quick-entry-meta`).findAll('span').map(span => span.text())
+    expect(meta('a')).toEqual(['Recent', 'Epic'])
+    expect(meta('b')).toEqual(['Recent', 'Steam'])
   })
 
   it('pins the running app and routes broken entries to repair copy instead of launch', async () => {
     const wrapper = mountAppsView({
       currentApp: 'ready-basic',
       apps: [
-        { uuid: 'broken-entry', name: 'Broken Entry' },
+        { uuid: 'broken-entry', name: 'Broken Entry', favorite: true },
         { uuid: 'ready-basic', name: 'Ready Basic', cmd: 'run-basic' },
         { uuid: 'recent-ready', name: 'Recent Ready', cmd: 'run-recent', 'last-launched': 1780000000 },
       ],
@@ -174,10 +189,10 @@ describe('AppsView Library Quick Launch rail', () => {
       'recent-ready',
       'broken-entry',
     ])
-    expect(cards[0].text()).toContain('Live')
-    expect(cards[0].text()).toContain('Stop stream')
-    expect(cards[2].text()).toContain('Needs fix')
-    expect(cards[2].text()).toContain('Fix entry')
+    expect(cards[0].get('.quick-entry-meta span').text()).toBe('Live')
+    expect(cards[0].get('[data-quick-stop]').attributes('aria-label')).toBe('Stop Stream for Ready Basic')
+    expect(cards[2].get('.quick-entry-meta span').text()).toBe('Needs Fix')
+    expect(cards[2].get('[data-quick-fix]').attributes('aria-label')).toBe('Fix Entry for Broken Entry')
   })
 
   it("uses inline confirmation for Stop stream and reloads after confirmed close", async () => {
@@ -190,15 +205,16 @@ describe('AppsView Library Quick Launch rail', () => {
     })
     await flushAppsViewLoad()
 
-    const stopButton = wrapper.find("[data-quick-launch-app=ready-basic] button")
+    const stopButton = wrapper.find("[data-quick-launch-app=ready-basic] [data-quick-stop]")
     await stopButton.trigger("click")
     await nextTick()
 
     expect(confirmSpy).not.toHaveBeenCalled()
     expect(global.fetch.mock.calls.some(([url]) => String(url).includes("./api/apps/close"))).toBe(false)
-    expect(wrapper.find("[data-quick-launch-app=ready-basic] button").text()).toContain("Confirm stop")
+    expect(wrapper.find("[data-quick-launch-app=ready-basic] [data-quick-stop]").text()).toContain("Confirm Stop")
+    expect(wrapper.find("[data-quick-launch-app=ready-basic] [data-quick-stop]").attributes("aria-label")).toBe("Confirm Stop for Ready Basic")
 
-    await wrapper.find("[data-quick-launch-app=ready-basic] button").trigger("click")
+    await wrapper.find("[data-quick-launch-app=ready-basic] [data-quick-stop]").trigger("click")
     await flushAppsViewLoad()
 
     const closeCall = global.fetch.mock.calls.find(([url]) => String(url).includes("./api/apps/close"))

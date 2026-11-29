@@ -4,9 +4,9 @@ Polaris speaks the Moonlight protocol, so any Moonlight client can pair with it:
 Moonlight apps on Android, iOS, Windows, macOS, and Linux, the Steam Deck build, and forks such as
 Artemis. This guide takes a standard Moonlight client from install to a tuned stream. Nova, the
 client built alongside Polaris for Android and for Linux, has its own
-[quick start](https://papi-ux.com/docs/nova/quickstart/) and adds what the Moonlight protocol cannot
-carry: a launch mode per launch, Play Setup, Spaces, PyroWave, watching another player's stream, and
-live tuning from the client. [What each client gets](compatibility.md#clients) compares them row by
+[quick start](https://papi-ux.com/docs/nova/quickstart/) and offers features that stock Moonlight lacks, including
+a launch mode per launch, Play Setup, Spaces, PyroWave, watching another player's stream, and live
+tuning from the client. [What each client gets](compatibility.md#clients) compares them row by
 row, and says what the host can set for a Moonlight player instead.
 
 ## 1. Install Moonlight on the device

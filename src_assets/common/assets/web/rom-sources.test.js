@@ -83,7 +83,7 @@ describe('ROM folder forms', () => {
     expect(romSourceInstallLabel({ emulator: 'eden', label: 'Eden', install: { kind: 'flatpak', location: 'dev.eden_emu.eden' } })).toBe('Eden via Flatpak')
     expect(romSourceInstallLabel({ emulator: 'eden', label: 'Eden', install: { kind: 'launcher', location: '/opt/Eden.AppImage' } })).toBe('Eden at /opt/Eden.AppImage')
     expect(romSourceInstallLabel({ emulator: 'eden', label: 'Eden', install: { kind: 'missing', location: '' } })).toBe('Eden not found')
-    expect(romSourceInstallLabel({ emulator: CUSTOM_EMULATOR, label: 'Custom command' })).toBe('Custom command')
+    expect(romSourceInstallLabel({ emulator: CUSTOM_EMULATOR, label: 'Custom Command' })).toBe('Custom Command')
     expect(romSourceCountLabel({})).toBe('Scan to count')
     expect(romSourceCountLabel({ rom_count: 1 })).toBe('1 game')
     expect(romSourceCountLabel({ rom_count: 12 })).toBe('12 games')

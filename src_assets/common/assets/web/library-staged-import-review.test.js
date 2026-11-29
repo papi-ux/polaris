@@ -102,6 +102,15 @@ function resetScannerState() {
   scannerState.toggleAll.mockClear()
 }
 
+// The import review opens from Add games → Review Games. An empty Library opens Add games by itself.
+async function openImport(wrapper) {
+  if (!wrapper.find('[data-library-add-review]').exists()) {
+    await wrapper.get('[data-library-add]').trigger('click')
+    await flushPromises()
+  }
+  await wrapper.get('[data-library-add-review]').trigger('click')
+}
+
 describe('AppsView staged import review', () => {
   afterEach(() => {
     markWebUiUnauthenticated()
@@ -110,26 +119,20 @@ describe('AppsView staged import review', () => {
     document.body.innerHTML = ''
   })
 
-  it('mounts the Linux zero-title setup entry only in visible Import without scanning or changing staging', async () => {
+  it('keeps unavailable official Epic discovery closed on Linux without reading setup or changing staging', async () => {
     resetScannerState()
     scannerState.epicGames.value = []
     markWebUiAuthenticated({ platform: 'linux' })
     const wrapper = mountAppsView(url => url.includes('/api/epic/setup') ? Promise.resolve(epicReply(epicSample())) : null, true)
     await flushPromises()
     expect(wrapper.find('[data-epic-private-setup]').exists()).toBe(false)
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await flushPromises()
     await vi.dynamicImportSettled()
     await flushPromises()
-    const setup = wrapper.find('[data-epic-private-setup]')
-    expect(setup.find('summary').text()).toBe('Epic Private Stream setup')
-    expect(scannerState.scan).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-epic-private-setup]').exists()).toBe(false)
     expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/api/epic/setup'))).toHaveLength(0)
     const staged = scannerState.steamGames.value[0]
-    setup.element.open = true
-    await setup.trigger('toggle'); await flushPromises()
-    expect(setup.text()).toContain('choose a game to check its setup')
-    expect(setup.text()).toContain('after Polaris restarts or Epic updates')
     expect(scannerState.steamGames.value[0]).toBe(staged)
     expect(staged.selected).toBe(true)
     expect(scannerState.scan).not.toHaveBeenCalled()
@@ -144,7 +147,7 @@ describe('AppsView staged import review', () => {
     const wrapper = mountAppsView(url => url.includes('./api/config')
       ? Promise.resolve({ json: async () => ({ platform: 'windows' }) }) : null, true)
     await flushPromises()
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await vi.dynamicImportSettled(); await flushPromises()
     expect(wrapper.find('[data-epic-private-setup]').exists()).toBe(false)
     expect(scannerState.scan).not.toHaveBeenCalled()
@@ -161,7 +164,7 @@ describe('AppsView staged import review', () => {
     ]
     const wrapper = mountAppsView()
     await flushAppsViewLoad()
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await nextTick()
 
     const cards = wrapper.findAll('.library-import-game-card')
@@ -180,7 +183,7 @@ describe('AppsView staged import review', () => {
     scannerState.epicGames.value = []
   })
 
-  it('gives an imported Epic title a named source badge in its own colour', async () => {
+  it('gives an imported Epic title a named source label in its own colour', async () => {
     resetScannerState()
     const wrapper = mountAppsView((url) => (url.includes('./api/apps') ? Promise.resolve({
       json: () => Promise.resolve({
@@ -196,7 +199,7 @@ describe('AppsView staged import review', () => {
     }) : null))
     await flushAppsViewLoad()
     await flushAppsViewLoad()
-    const badge = (uuid) => wrapper.find(`[data-library-app="${uuid}"] h3 + span`)
+    const badge = (uuid) => wrapper.find(`[data-library-source-label="${uuid}"]`)
     expect(badge('a').text()).toBe('Epic')
     expect(badge('a').classes()).toContain('text-ice')
     expect(badge('b').text()).toBe('Steam')
@@ -210,7 +213,7 @@ describe('AppsView staged import review', () => {
     const wrapper = mountAppsView()
     await flushAppsViewLoad()
 
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await nextTick()
 
     const summary = wrapper.find('.library-import-staged-summary')
@@ -218,7 +221,7 @@ describe('AppsView staged import review', () => {
     expect(summary.text()).toContain('2 games staged')
     expect(summary.text()).toContain('Steam 1')
     expect(summary.text()).toContain('Heroic 1')
-    expect(summary.text()).toContain('Import 2 staged games')
+    expect(summary.text()).toContain('Import 2 Staged Games')
   })
 
   it('reviews staged games and can remove one item or clear all staged entries', async () => {
@@ -226,7 +229,7 @@ describe('AppsView staged import review', () => {
     const wrapper = mountAppsView()
     await flushAppsViewLoad()
 
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await nextTick()
     await wrapper.find('[data-import-review-open]').trigger('click')
     await nextTick()
@@ -241,12 +244,14 @@ describe('AppsView staged import review', () => {
     await wrapper.find('[data-import-stage-remove="1808500"]').trigger('click')
     await nextTick()
     expect(scannerState.steamGames.value[0].selected).toBe(false)
+    expect(wrapper.find('.library-import-staged-summary').text()).toContain('Import 1 Staged Game')
     expect(wrapper.find('.library-import-staged-summary').text()).toContain('1 game staged')
 
     await wrapper.find('[data-import-stage-clear-all]').trigger('click')
     await nextTick()
     expect(scannerState.heroicGames.value[0].selected).toBe(false)
     expect(wrapper.find('.library-import-staged-summary').text()).toContain('No games staged')
+    expect(wrapper.find('.library-import-staged-summary').text()).toContain('Import Staged Games')
   })
 })
 
@@ -302,14 +307,14 @@ describe('AppsView ROM folder emulator install', () => {
     })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await flushAppsViewLoad()
     await flushAppsViewLoad()
 
     const card = () => wrapper.find('[data-rom-folder]')
     expect(card().text()).toContain('Eden not found')
     expect(card().text()).toContain('will not start until it is')
-    expect(wrapper.find('[data-rom-folder-install]').text()).toBe('Install From Flathub')
+    expect(wrapper.find('[data-rom-folder-install]').text()).toBe('Install from Flathub')
 
     await wrapper.find('[data-rom-folder-install]').trigger('click')
     await flushAppsViewLoad()
@@ -348,10 +353,10 @@ describe('AppsView ROM folder emulator install', () => {
       }),
     })
 
-    // Import Games reads the folder list and sees the install running; then the player leaves.
+    // Review Games reads the folder list and sees the install running; then the player leaves.
     const first = mountAppsView(sources)
     await flushAppsViewLoad()
-    await first.find('button').trigger('click')
+    await openImport(first)
     await flushAppsViewLoad()
     await flushAppsViewLoad()
     first.unmount()
@@ -362,7 +367,7 @@ describe('AppsView ROM folder emulator install', () => {
     await flushAppsViewLoad()
     await flushAppsViewLoad()
 
-    // Without opening Import Games: the list is read again and the finish rescans once.
+    // Without opening the review: the list is read again and the finish rescans once.
     expect(global.fetch.mock.calls.filter(([url]) => url === './api/library/sources')).toHaveLength(1)
     expect(scannerState.scan.mock.calls.length).toBe(scansBefore + 1)
     second.unmount()
@@ -389,11 +394,11 @@ describe('AppsView ROM folder emulator install', () => {
       return hostFetch(url, options)
     })
 
-    await wrapper.find('button').trigger('click')
+    await openImport(wrapper)
     await flushAppsViewLoad()
     await flushAppsViewLoad()
 
     expect(wrapper.find('[data-rom-folder-install-failed]').text()).toBe('Installing DuckStation from Flathub failed: Nothing matches org.duckstation.DuckStation in remote flathub')
-    expect(wrapper.find('[data-rom-folder-install]').text()).toBe('Install From Flathub')
+    expect(wrapper.find('[data-rom-folder-install]').text()).toBe('Install from Flathub')
   })
 })

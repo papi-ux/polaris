@@ -93,4 +93,24 @@ namespace file_handler {
    * @examples_end
    */
   int write_file(const char *path, const std::string_view &contents);
+
+  /// What stops write_file from rewriting a file in place, as far as the file itself shows.
+  struct write_obstacle_t {
+    bool is_link = false;  ///< the path is a symbolic link
+    std::filesystem::path link_target;  ///< where the link points, made absolute; empty for a regular file
+    bool owner_writable = true;  ///< the file, or the link's target, carries its owner's write bit
+  };
+
+  /**
+   * @brief Name the case that keeps a file from being rewritten in place, with its path.
+   * @details write_file opens the existing path and follows links, so two cases stop it on a host:
+   *          a regular file without its owner's write bit, and a link whose target is read-only,
+   *          as a library a Home Manager configuration links into the Nix store is. Pure, so the
+   *          wording is testable for any path.
+   * @return One plain sentence naming the case and the path, or empty when the file shows neither.
+   */
+  std::string unwritable_file_reason(const std::filesystem::path &path, const write_obstacle_t &obstacle);
+
+  /// The same, read from the file as it is on disk now. Empty when it cannot be read.
+  std::string unwritable_file_reason(const std::filesystem::path &path);
 }  // namespace file_handler

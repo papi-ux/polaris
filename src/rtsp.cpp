@@ -1520,6 +1520,48 @@ namespace rtsp_stream {
     respond(sock, session, resp);
   }
 
+  void cmd_announce(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req);
+  void cmd_describe(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req);
+
+#ifdef POLARIS_TESTS
+  static std::string exchange_for_tests(launch_session_t &session, std::string raw, const cmd_func_t &handler) {
+    msg_t req {new msg_t::element_type {}};
+    if (parseRtspMessage(req.get(), raw.data(), raw.size())) return {};
+    boost::asio::io_context io;
+    tcp::acceptor acceptor {io, tcp::endpoint {boost::asio::ip::address_v4::loopback(), 0}};
+    tcp::socket client {io};
+    tcp::socket server_side {io};
+    client.connect(acceptor.local_endpoint());
+    acceptor.accept(server_side);
+    handler(&server, server_side, session, std::move(req));
+    boost::asio::streambuf reply;
+    boost::system::error_code ec;
+    server_side.shutdown(tcp::socket::shutdown_send, ec);
+    boost::asio::read(client, reply, ec);
+    std::ostringstream out;
+    out << &reply;
+    return out.str();
+  }
+
+  std::string describe_for_tests(launch_session_t &session) {
+    return exchange_for_tests(session, "DESCRIBE rtsp://127.0.0.1/ RTSP/1.0\r\nCSeq: 1\r\n\r\n", cmd_describe);
+  }
+
+  int announce_for_tests(launch_session_t &session, const std::string &sdp, std::string *reason) {
+    auto raw = "ANNOUNCE streamid=control/13/0 RTSP/1.0\r\nCSeq: 7\r\nContent-type: application/sdp\r\n"
+               "Content-length: " + std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
+    std::istringstream in {exchange_for_tests(session, std::move(raw), cmd_announce)};
+    std::string protocol;
+    int status = -1;
+    in >> protocol >> status;
+    if (reason && in) {
+      in.get();  // Space between the status code and the reason phrase.
+      std::getline(in, *reason, '\r');
+    }
+    return status;
+  }
+#endif
+
   void cmd_not_found(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
     respond(sock, session, nullptr, 404, "NOT FOUND", req->sequenceNumber, {});
   }
@@ -1534,6 +1576,16 @@ namespace rtsp_stream {
     option.content = const_cast<char *>(seqn_str.c_str());
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
+  }
+
+  int launch_session_t::refuse_declared_pyrowave_hdr(bool requested_hdr) const {
+    if (!requested_hdr || requested_video_codec != "pyrowave" || input_only || watch_only ||
+        pyrowave_sdr_source == pyrowave_availability::sdr_source_e::none) {
+      return 0;
+    }
+    return launch_failure::refuse(503, "pyrowave_hdr_capture_unavailable",
+      std::string {pyrowave_availability::sdr_source_message(pyrowave_sdr_source)},
+      "Turn off HDR for this stream or choose a route that can capture HDR10.");
   }
 
   std::uint32_t session_feature_flags(const launch_session_t &launch, std::uint32_t host_flags) {
@@ -1615,7 +1667,8 @@ namespace rtsp_stream {
       // would let a "-v1" client accept a "-v10" host, and matching the whole value would make
       // offering a second token break every client that only knows the first.
       ss << "a=fmtp:99 "sv << pyrowave_encode::profile_token;
-      if (pyrowave_encode::hdr_available()) {
+      if (session.pyrowave_sdr_source == pyrowave_availability::sdr_source_e::none &&
+          pyrowave_encode::hdr_available()) {
         ss << ' ' << pyrowave_encode::hdr_profile_token;
       }
       ss << std::endl;
@@ -2001,10 +2054,10 @@ namespace rtsp_stream {
       // Every judgement this request needs that does not touch a display, in one pure function so it
       // can be tested without a client. See the note above about not probing the runtime from here.
       if (const auto refusal = video::pyrowave_announce_refusal(config.monitor, can_pyrowave,
-                                                               can_pyrowave_hdr)) {
+                                                               can_pyrowave_hdr, session.pyrowave_sdr_source)) {
         BOOST_LOG(warning) << *refusal;
 
-        respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+        respond(sock, session, &option, 400, refusal->c_str(), req->sequenceNumber, {});
         return;
       }
     }

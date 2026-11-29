@@ -47,7 +47,7 @@ const messages = {
   'config.pending_changes_kicker': 'Pending changes',
   'config.pending_changes_title': 'Review local edits before saving',
   'config.pending_changes_desc': ({ count }) => `${count} local edit${count === 1 ? '' : 's'} ready to review.`,
-  'config.pending_changes_empty_title': 'No local edits yet',
+  'config.pending_changes_empty_title': 'No Local Edits Yet',
   'config.pending_changes_empty_desc': 'Changed settings will appear here before you save.',
   'config.pending_changes_before': 'Before',
   'config.pending_changes_after': 'After',
@@ -278,7 +278,7 @@ describe('ConfigView pending changes review', () => {
     await flushConfigLoad()
 
     expect(wrapper.find('.settings-pending-review').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('No local edits yet')
+    expect(wrapper.text()).not.toContain('No Local Edits Yet')
 
     wrapper.vm.config.sunshine_name = 'Changed Host'
     await nextTick()

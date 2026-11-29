@@ -15,7 +15,7 @@ const config = ref(props.config)
     <section class="settings-section settings-section-compact">
       <div class="settings-section-header">
         <div class="section-kicker">Apple Hardware Encoding</div>
-        <h3 class="settings-section-title">VideoToolbox profile</h3>
+        <h3 class="settings-section-title">VideoToolbox Profile</h3>
         <p class="settings-section-copy">Define entropy coding, whether Polaris can fall back to software, and whether the encode path should stay realtime-focused.</p>
       </div>
 

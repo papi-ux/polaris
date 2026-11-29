@@ -1,4 +1,4 @@
-import { judgedVideoFrameLoss } from './diagnostics-export.js'
+import { judgedVideoFrameLoss } from './session-evidence.js'
 
 // Presentation helpers for the Mission Control stage. They only reshape data the dashboard
 // already reads; a reading the host has not reported becomes a dash with a reason, never a zero.
@@ -55,17 +55,20 @@ export function missionStageMode({ unavailable = false, statsLoaded = false, str
   return 'idle'
 }
 
-// The library cover for an app, or '' when the host has none for it.
-export function appCoverSrc(app) {
-  if (!app || !app.name || !app['image-path']) return ''
-  return './api/covers/image?name=' + encodeURIComponent(app.name)
+// Saved artwork can exist without a legacy cover path. Names may be shared by several games.
+export function appCoverSrc(app, revision) {
+  return appArtworkSrc(app, 'poster', revision)
 }
 
 // An app's background (hero) or logo from the host artwork cache, by uuid. The host answers 404
 // when it has none yet, and the stage then keeps the cover and the title text.
-export function appArtworkSrc(app, kind) {
+export function appArtworkSrc(app, kind, revision) {
   if (!app?.uuid) return ''
-  return `./api/apps/${encodeURIComponent(app.uuid)}/artwork/${kind}`
+  const url = `./api/apps/${encodeURIComponent(app.uuid)}/artwork/${kind}`
+  const query = new URLSearchParams()
+  if (kind === 'poster') query.set('media', 'current')
+  if (revision) query.set('v', revision)
+  return query.size ? url + '?' + query : url
 }
 
 // SDR is named only when the host reports an SDR mode; a missing mode stays unnamed.

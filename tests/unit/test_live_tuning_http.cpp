@@ -77,6 +77,7 @@ void ConfigSaveHttp::run(const std::function<void(SimpleWeb::Client<SimpleWeb::H
     server.config.port = 0;
     server.config.timeout_request = 5;
     server.config.timeout_content = 5;
+    server.resource["^/api/config$"]["GET"] = confighttp::getConfig;
     server.resource["^/api/config$"]["POST"] = confighttp::saveConfig;
     server.resource["^/api/config$"]["PATCH"] = confighttp::patchConfig;
     std::atomic<unsigned short> port {0};
@@ -124,10 +125,14 @@ TEST_P(ConfigSaveHttp, RedactedWriteOnlySecretsSurviveAndExplicitClearStillWorks
     EXPECT_EQ(after.at("api_key"), "test-api-secret");
     save(client, {{"clear_steamgriddb_api_key", true}, {"clear_ai_api_key", true}});
     after = variables();
-    // The existing clear path writes a blank assignment; the legacy parser
-    // can retain its trailing space. Neither credential may survive it.
-    EXPECT_TRUE(!after.contains("steamgriddb_api_key") || after.at("steamgriddb_api_key").find_first_not_of(" \t\r\n") == std::string::npos);
-    EXPECT_TRUE(!after.contains("ai_api_key") || after.at("ai_api_key").find_first_not_of(" \t\r\n") == std::string::npos);
+    EXPECT_FALSE(after.contains("steamgriddb_api_key"));
+    EXPECT_FALSE(after.contains("ai_api_key"));
+    const auto response = client.request("GET", "/api/config", "",
+      {{"Authorization", "Bearer isolated-test-api-key"}});
+    ASSERT_EQ(std::stoi(response->status_code), 200);
+    const auto state = nlohmann::json::parse(response->content.string());
+    EXPECT_EQ(state.at("has_steamgriddb_api_key"), false);
+    EXPECT_EQ(state.at("has_ai_api_key"), false);
     EXPECT_EQ(after.at("api_key"), "test-api-secret");
   });
 }

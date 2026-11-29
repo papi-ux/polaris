@@ -20,6 +20,10 @@
 #include <sstream>
 #include <gtest/gtest.h>
 
+#ifdef __linux__
+  #include <src/platform/linux/stream_runtime.h>
+#endif
+
 namespace pt = boost::property_tree;
 
 TEST(LaunchResponseStatus, FillsMissingStatusCodeOnAPartiallyBuiltTree) {
@@ -140,6 +144,41 @@ TEST(LaunchRefusal, ActionIsOptionalInTheStatusMessage) {
 }
 
 #ifdef __linux__
+TEST(LaunchRefusal, PrivateCompositorStartupReportsTheSelectedRuntime) {
+  const struct {
+    const char *backend;
+    const char *message;
+    const char *action;
+  } cases[] = {
+    {"gamescope", "Gamescope did not start on the host.", "Check the host journal for the Gamescope startup error."},
+    {"labwc", "The private stream compositor did not start on the host.", "Check that labwc is installed on the host; the host journal has the compositor error, and the Doctor names the private runtime."},
+    {"unknown", "The private stream compositor did not start on the host.", "Check the host journal for the compositor startup error."},
+  };
+  for (const auto &entry : cases) {
+    SCOPED_TRACE(entry.backend);
+    launch_failure::clear();
+    const int status = stream_runtime::refuse_start_failure(entry.backend);
+    pt::ptree reply;
+    nvhttp::put_launch_refusal_for_tests(reply, status, "fallback");
+    EXPECT_EQ(reply.get<int>("root.<xmlattr>.status_code"), 503);
+    EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.error_code"), "private_runtime_start_failed");
+    EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.status_message"), std::string(entry.message) + " " + entry.action);
+    EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.error_action"), entry.action);
+  }
+}
+
+TEST(LaunchRefusal, PrivateCompositorStartupKeepsTheSpecificRefusal) {
+  launch_failure::clear();
+  launch_failure::refuse(503, "encoder_probe_failed", "No encoder could start.", "Check the host Doctor.");
+  const int status = stream_runtime::refuse_start_failure("gamescope");
+  pt::ptree reply;
+  nvhttp::put_launch_refusal_for_tests(reply, status, "fallback");
+  EXPECT_EQ(reply.get<int>("root.<xmlattr>.status_code"), 503);
+  EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.error_code"), "encoder_probe_failed");
+  EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.status_message"), "No encoder could start. Check the host Doctor.");
+  EXPECT_EQ(reply.get<std::string>("root.<xmlattr>.error_action"), "Check the host Doctor.");
+}
+
 TEST(LaunchRefusal, AFailedProbeNamesTheCaptureCauseBeforeTheEncoder) {
   launch_failure::clear();
 
@@ -318,6 +357,31 @@ TEST(LaunchRefusal, ACaptureSettingOnlyNvencCanUseRefusesPyroWaveAndNamesIt) {
   EXPECT_NE(refusal->message.find("nvfbc"), std::string::npos) << refusal->message;
 }
 #endif
+
+TEST(LaunchRefusal, ADeclaredPyroWaveHdrLaunchReceivesTheSelectedSourcesReason) {
+  rtsp_stream::launch_session_t launch {};
+  launch.requested_video_codec = "pyrowave";
+  launch.pyrowave_sdr_source = pyrowave_availability::sdr_source_e::private_labwc;
+  ASSERT_EQ(launch.refuse_declared_pyrowave_hdr(true), 503);
+  pt::ptree tree;
+  nvhttp::put_launch_refusal_for_tests(tree, 503, "fallback");
+  EXPECT_EQ(tree.get<std::string>("root.<xmlattr>.error_code"), "pyrowave_hdr_capture_unavailable");
+  EXPECT_NE(tree.get<std::string>("root.<xmlattr>.status_message").find("Private Stream"), std::string::npos);
+  EXPECT_FALSE(tree.get<std::string>("root.<xmlattr>.error_action").empty());
+
+  EXPECT_EQ(launch.refuse_declared_pyrowave_hdr(false), 0);
+  launch.watch_only = true;
+  EXPECT_EQ(launch.refuse_declared_pyrowave_hdr(true), 0);
+  launch.watch_only = false;
+  launch.input_only = true;
+  EXPECT_EQ(launch.refuse_declared_pyrowave_hdr(true), 0);
+  launch.input_only = false;
+  launch.requested_video_codec = "hevc";
+  EXPECT_EQ(launch.refuse_declared_pyrowave_hdr(true), 0);
+  launch.requested_video_codec = "pyrowave";
+  launch.pyrowave_sdr_source = pyrowave_availability::sdr_source_e::none;
+  EXPECT_EQ(launch.refuse_declared_pyrowave_hdr(true), 0);
+}
 
 TEST(PyroWaveOffer, CapabilitiesSaysWhyPyroWaveIsMissingInTheContractShape) {
   // The field names and reason ids are what Nova builds against: capture.pyrowave_unavailable is

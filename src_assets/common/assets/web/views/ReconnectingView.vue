@@ -8,9 +8,9 @@
       class="glass relative w-full max-w-lg rounded-[28px] border border-storm/30 p-8 text-center shadow-2xl"
     >
       <div class="flex items-center justify-center gap-3">
-        <img :src="polarisWordmarkSrc" class="h-12 w-auto" alt="Polaris">
+        <PolarisWordmark class="h-12 w-auto max-w-full" />
       </div>
-      <div class="mt-5 text-[10px] font-semibold uppercase tracking-eyebrow text-storm/85">Host connection</div>
+      <div class="mt-5 text-[10px] font-semibold uppercase tracking-eyebrow text-storm/85">Host Connection</div>
       <h1 class="mt-3 text-3xl font-bold text-silver">Host reconnecting…</h1>
       <p class="mt-4 text-sm leading-relaxed text-storm">
         Polaris is temporarily unavailable. Your session has not been cleared.
@@ -21,17 +21,18 @@
       </div>
       <button
         type="button"
-        class="mt-6 inline-flex h-10 items-center justify-center rounded-xl border border-storm/30 bg-deep/55 px-4 text-sm font-semibold text-silver transition-colors hover:border-ice/40 hover:bg-deep/75 disabled:cursor-not-allowed disabled:opacity-50"
+        class="focus-ring settings-action-button settings-action-button-secondary mt-6"
         :disabled="checking"
         @click="retryNow"
       >
-        {{ checking ? 'Checking…' : 'Retry now' }}
+        {{ checking ? 'Checking…' : 'Retry Now' }}
       </button>
     </section>
   </main>
 </template>
 
 <script setup>
+import PolarisWordmark from '../components/PolarisWordmark.vue'
 
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -161,5 +162,4 @@ onUnmounted(() => {
   clearRetryTimer()
 })
 
-const polarisWordmarkSrc = "/images/polaris-wordmark.svg?v=20260726"
 </script>

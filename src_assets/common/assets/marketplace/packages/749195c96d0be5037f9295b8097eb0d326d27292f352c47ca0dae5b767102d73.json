@@ -1,0 +1,17 @@
+{
+  "api": 2,
+  "id": "workshop-shelf",
+  "kind": "source",
+  "name": "Workshop Shelf",
+  "publisher": "Polaris kit examples",
+  "version": "1.0.1",
+  "input": {
+    "capability": "json-object-values",
+    "id_key": "edition",
+    "title_key": "caption"
+  },
+  "launch": {
+    "action": "desktop-id",
+    "target_key": "application"
+  }
+}

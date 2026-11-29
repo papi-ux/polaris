@@ -10,7 +10,7 @@
         class="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-storm/40 bg-deep/95 shadow-2xl"
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label="Command Palette"
       >
         <div class="border-b border-storm/20 px-4 py-4 sm:px-5">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -29,7 +29,7 @@
               v-model="query"
               type="text"
               role="combobox"
-              aria-label="Search commands"
+              aria-label="Search Commands"
               :aria-expanded="filteredActions.length > 0"
               :placeholder="t('command_palette.placeholder')"
               class="flex-1 bg-transparent text-silver outline-none placeholder-storm"
@@ -98,7 +98,7 @@
       :pending-label="pendingDangerousAction.confirmation.pendingLabel"
       :pending="confirmPending"
       :error="confirmError"
-      eyebrow="Command palette confirmation"
+      eyebrow="Command Palette Confirmation"
       impact-label="Stream impact"
       @confirm="confirmDangerousAction"
       @cancel="cancelDangerousAction"

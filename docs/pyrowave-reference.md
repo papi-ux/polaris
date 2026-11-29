@@ -496,12 +496,11 @@ outgrow its error correction ([Frame budget and FEC](#frame-budget-and-fec)).
   cannot yet convert KWin's HDR format for this codec.
 - **Spaces cannot use it.**
 - **Auto never selects it**, on any client.
-- **Among published clients, only the Nova for Android beta can use it**
-  ([Is it for you?](pyrowave.md#is-it-for-you)). The Nova for Linux PyroWave build is unpublished
-  and negotiates SDR 4:2:0 only.
-- **Other clients are unaffected.** Polaris adds PyroWave to the codecs it offers every client, when
-  its GPU can run the encoder and the session is not a Space. Moonlight and stable Nova ignore it and
-  keep using H.264, HEVC or AV1.
+- **Nova Beta on Android supports PyroWave 4:4:4.** Nova for Linux and Steam Deck supports
+  PyroWave in SDR 4:2:0 ([client requirements](pyrowave.md#is-it-for-you)).
+- **Stock Moonlight uses the standard codecs.** Polaris advertises PyroWave when its GPU can run the
+  encoder and the session is outside a Space. A client must recognize the offered profile and request
+  it. Stock Moonlight can stream from Polaris using H.264, HEVC or AV1, depending on the device.
 - **It costs bandwidth.** It is intra only, so every frame is a key frame. From Polaris 1.5.0 the
   host quotes the codec author's own model, which asks about 101 to 761 Mbps across the modes in
   [How Polaris advises and tunes PyroWave](#how-polaris-advises-and-tunes-pyrowave), and recommends

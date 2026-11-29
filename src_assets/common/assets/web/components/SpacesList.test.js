@@ -61,7 +61,7 @@ describe('Spaces management', () => {
     await wrapper.setProps({ activity: [{ profile_id: 'space-a', client_id: 'handheld', state: 'stopping' }] })
     expect(wrapper.text()).toContain('Stopping on Retroid Pocket 6')
     await wrapper.setProps({ activity: null })
-    expect(wrapper.get('article [role=status]').text()).toBe('Status unknown')
+    expect(wrapper.get('article [role=status]').text()).toBe('Status Unknown')
     await wrapper.setProps({ activity: [] })
     expect(wrapper.get('article [role=status]').text()).toBe('Ready')
     expect(wrapper.get('article [role=status]').classes()).toContain('text-success')
@@ -153,7 +153,7 @@ describe('Spaces management', () => {
     expect(dialog().textContent).not.toContain('This does not free disk space')
     expect(dialog().textContent).toContain('Type Alex to confirm')
     const button = () => dialog().querySelector('[data-confirm-confirm]')
-    expect(button().textContent.trim()).toBe('Remove for good')
+    expect(button().textContent.trim()).toBe('Remove for Good')
     expect(button().disabled).toBe(true)
     for (const typed of ['alex', 'Alex ', ' Alex', 'Ale']) {
       await typeName(typed)
@@ -209,7 +209,7 @@ describe('Spaces management', () => {
     expect(alert).toContain('Remove it for good again from Archived Spaces to finish.')
     expect(alert).toContain('Docker volume pv-space-a')
     expect(wrapper.text()).not.toContain('was removed for good')
-    expect(wrapper.get('[aria-label="Remove Alex for good"]').exists()).toBe(true)
+    expect(wrapper.get('[aria-label="Remove Alex for Good"]').exists()).toBe(true)
   })
 
   it('offers Remove for good beside Restore for an archived Space', async () => {
@@ -217,7 +217,7 @@ describe('Spaces management', () => {
     start({ removalAvailable: true, profiles: [{ ...space(), archived: true, clients: [] }, second()],
       refresh: async () => { await wrapper.setProps({ profiles: [second()] }); return true } })
     expect(wrapper.get('[aria-label="Restore Alex"]').exists()).toBe(true)
-    await wrapper.get('[aria-label="Remove Alex for good"]').trigger('click')
+    await wrapper.get('[aria-label="Remove Alex for Good"]').trigger('click')
     await flushPromises()
     expect(dialog().querySelector('[data-remove-choice]')).toBeNull()
     expect(dialog().textContent).toContain('Remove Alex for good?')
@@ -255,7 +255,7 @@ describe('Spaces management', () => {
     dialog().querySelector('[data-confirm-cancel]').click()
     await flushPromises()
     await wrapper.setProps({ profiles: [{ ...space(), archived: true, clients: [] }] })
-    await wrapper.get('[aria-label="Remove Alex for good"]').trigger('click')
+    await wrapper.get('[aria-label="Remove Alex for Good"]').trigger('click')
     await flushPromises()
     expect(dialog().querySelector('[data-remove-last]')).not.toBeNull()
     expect(dialog().querySelector('[data-remove-name]')).toBeNull()
@@ -272,7 +272,7 @@ describe('Spaces management', () => {
     expect(dialog().querySelector('[data-confirm-confirm]').textContent.trim()).toBe('Remove Space')
     dialog().querySelector('[data-confirm-cancel]').click()
     await flushPromises()
-    expect(wrapper.find('[aria-label="Remove Sam for good"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Remove Sam for Good"]').exists()).toBe(false)
   })
 
   it('restores without silently reassigning the previous devices', async () => {

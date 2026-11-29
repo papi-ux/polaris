@@ -176,6 +176,21 @@ namespace platf::gamescope_session_helper {
     return resolution;
   }
 
+  fs::path bundled_runtime_library() {
+    const auto exe = running_executable();
+    if (exe) {
+      const auto relative = fs::path("assets/gamescope") / runtime_lib_name;
+      const auto beside = exe->parent_path() / relative;
+      if (regular_file(beside)) return beside;
+      // CMake puts the native suites in <build>/tests.
+      if (exe->parent_path().filename() == "tests") {
+        const auto build = exe->parent_path().parent_path() / relative;
+        if (regular_file(build)) return build;
+      }
+    }
+    return bundled_asset(std::nullopt, runtime_lib_name);
+  }
+
   resolution_t resolve_default() {
     std::optional<fs::path> executable_dir;
     if (const auto exe = running_executable()) {

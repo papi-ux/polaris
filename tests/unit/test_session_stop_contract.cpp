@@ -945,12 +945,12 @@ TEST(SessionStopContractTests, OwnedRuntimeDrainsPrivateGroupBeforeClearingState
   const auto missing_marker_return = stop_body.find("return;", missing_marker_guard);
   const auto owned_marker_branch = stop_body.find("if (owned_ && marker_)", missing_marker_return);
   const auto raw_marker = stop_body.find(
-    "const auto marker_on_disk = gp::read_marker(marker_path())",
+    "const auto marker_on_disk = gp::read_marker(marker_path(), lookup_)",
     owned_marker_branch
   );
   const auto retry_gate = stop_body.find("if (!owned_group_drained_)", raw_marker);
-  const auto live_marker = stop_body.find("gp::validated_marker(marker_path(), \"runtime\")", retry_gate);
-  const auto drain_group = stop_body.find("drain_private_process_group(", live_marker);
+  const auto live_marker = stop_body.find("gp::validated_marker(marker_path(), \"runtime\", lookup_)", retry_gate);
+  const auto drain_group = stop_body.find("drain_private_process_group_leader_first(marker_->pid, leader_pidfd_", live_marker);
   const auto mark_drained = stop_body.find("owned_group_drained_ = true", drain_group);
   const auto reclaim_sockets = stop_body.find(
     "reclaim_owned_gamescope_sockets_after_drain_unlocked()",
@@ -1009,7 +1009,7 @@ TEST(SessionStopContractTests, OwnedRuntimeDrainsPrivateGroupBeforeClearingState
   const auto acquisition = start_body.find("owner_transition_lock_t acquisition_lock");
   const auto reclaim = start_body.find("reclaim_orphan_gamescope_sockets()");
   const auto spawn = start_body.find("const pid_t child = fork()");
-  const auto marker_write = start_body.find("gp::write_marker(marker_path(), *marker_)");
+  const auto marker_write = start_body.find("gp::write_marker(marker_path(), *marker_, lookup_)");
   ASSERT_NE(acquisition, std::string::npos);
   ASSERT_NE(reclaim, std::string::npos);
   ASSERT_NE(spawn, std::string::npos);
@@ -1026,7 +1026,7 @@ TEST(SessionStopContractTests, OwnedRuntimeDrainsPrivateGroupBeforeClearingState
   EXPECT_NE(source.find("try_attach_gamescope0(params, true)"), std::string::npos);
 
   const auto attach_start = source.find("bool try_attach_gamescope0(");
-  const auto attach_end = source.find("static bool idle_hdr_flags_match_force()", attach_start);
+  const auto attach_end = source.find("static bool restart_or_start_idle_unit()", attach_start);
   ASSERT_NE(attach_start, std::string::npos);
   ASSERT_NE(attach_end, std::string::npos);
   const auto attach_body = source.substr(attach_start, attach_end - attach_start);
@@ -1989,49 +1989,57 @@ TEST(SessionLifecycleGateTests, EpicSetupIdleSampleDoesNotReserveOrWaitForTheHos
 
 #ifdef __linux__
 namespace {
-  void epic_setup_metadata_does_not_hold_lifecycle(bool scan) {
+  void verify_unavailable_epic_setup_with_busy_lifecycle(bool scan) {
     using namespace std::chrono_literals;
     proc::proc_t subject {boost::process::v1::environment {}, {}};
-    std::promise<void> metadata_entered, release_metadata;
-    auto entered = metadata_entered.get_future();
-    const auto release = release_metadata.get_future().share();
+    std::atomic_uint metadata_calls {0};
     subject.set_epic_setup_metadata_for_tests(
-      [](const auto &) { return epic_library::snapshot_t {true, {}, {}}; },
-      [&] { metadata_entered.set_value(); release.wait(); });
-    proc::epic_scan_result_t scanned;
-    proc::epic_setup_read_t read;
-    auto preparation = std::async(std::launch::async, [&] {
-      if (scan) scanned = subject.scan_epic_library({});
-      else read = subject.read_epic_setup();
-    });
-    // Release even if a deadline fails, before async future destruction can join.
-    auto unblock = util::fail_guard([&] { release_metadata.set_value(); });
-    ASSERT_EQ(entered.wait_for(5s), std::future_status::ready);
+      [&](const auto &) { ++metadata_calls; return epic_library::snapshot_t {}; },
+      [&] { ++metadata_calls; });
+    std::promise<void> locked, release;
+    auto held = locked.get_future();
+    auto unlock = release.get_future();
     auto lifecycle = std::async(std::launch::async, [&] {
       subject.with_session_lifecycle_lock_for_tests([&] {
-        EXPECT_TRUE(subject.begin_session_stop_for_tests());
-        subject.finish_session_stop_for_tests(true);
+        locked.set_value();
+        unlock.wait();
       });
     });
-    const auto acquired = lifecycle.wait_for(1s);
-    // Do not ASSERT before releasing the blocked metadata worker: that would deadlock
-    // the test's future destructors precisely when the lock-contention regression exists.
-    release_metadata.set_value();
-    unblock.disable();
+    auto unlock_on_exit = util::fail_guard([&] { release.set_value(); });
+    ASSERT_EQ(held.wait_for(5s), std::future_status::ready);
+    auto request = std::async(std::launch::async, [&] {
+      if (scan) {
+        const auto result = subject.scan_epic_library({});
+        EXPECT_FALSE(result.snapshot.available);
+        EXPECT_TRUE(result.snapshot.games.empty());
+        EXPECT_FALSE(result.snapshot.warnings.empty());
+        EXPECT_EQ(result.receipt_revision, 0u);
+      } else {
+        const auto result = subject.read_epic_setup();
+        EXPECT_FALSE(result.supported);
+        EXPECT_FALSE(result.metadata_available);
+        EXPECT_EQ(result.facts.reason, "source_unavailable");
+        EXPECT_EQ(result.receipt_revision, 0u);
+      }
+    });
+    const auto finished_while_locked = request.wait_for(2s);
+    release.set_value();
+    unlock_on_exit.disable();
     lifecycle.get();
-    preparation.get();
-    EXPECT_EQ(acquired, std::future_status::ready);
-    if (scan) EXPECT_EQ(scanned.state, platf::epic::scan_state_t::session_busy);
-    else EXPECT_EQ(read.facts.reason, "setup_generation_changed");
+    request.get();
+    EXPECT_EQ(finished_while_locked, std::future_status::ready);
+    EXPECT_EQ(metadata_calls.load(), 0u);
+    ASSERT_TRUE(subject.begin_session_stop_for_tests());
+    subject.finish_session_stop_for_tests(true);
   }
 }
 
-TEST(SessionLifecycleGateTests, EpicSetupReceiptComparisonDoesNotHoldLifecycleMutex) {
-  epic_setup_metadata_does_not_hold_lifecycle(false);
+TEST(SessionLifecycleGateTests, UnavailableEpicSetupReturnsWithoutMetadataOrLifecycleWait) {
+  verify_unavailable_epic_setup_with_busy_lifecycle(false);
 }
 
-TEST(SessionLifecycleGateTests, EpicSetupScanPreparationDoesNotHoldLifecycleMutex) {
-  epic_setup_metadata_does_not_hold_lifecycle(true);
+TEST(SessionLifecycleGateTests, UnavailableEpicScanReturnsWithoutMetadataOrLifecycleWait) {
+  verify_unavailable_epic_setup_with_busy_lifecycle(true);
 }
 #endif
 
@@ -2796,4 +2804,131 @@ TEST(SessionLifecycleGateTests, ThrowingCancelReleasesOnlyTheWaitingClaimAndPres
   EXPECT_NE(after, before); // no refund for cancellation effects or an uncertain partial attempt
   EXPECT_TRUE(gate.try_begin_rtsp_launch(*after));
   gate.finish_launch();
+}
+
+#ifdef __linux__
+namespace {
+  /// One line of the fake gamescope's shutdown: who acted ('L' leader, 'C' child) and who signalled it.
+  struct shutdown_record_t {
+    char who;
+    pid_t from;
+  };
+
+  int fake_gamescope_report_fd = -1;
+  volatile sig_atomic_t fake_gamescope_asked = 0;
+
+  void fake_gamescope_leader_on_term(int) {
+    fake_gamescope_asked = 1;
+  }
+
+  void fake_xwayland_on_term(int, siginfo_t *info, void *) {
+    const shutdown_record_t record {'C', info->si_pid};
+    (void) write(fake_gamescope_report_fd, &record, sizeof(record));
+    _exit(0);
+  }
+}  // namespace
+#endif
+
+TEST(SessionStopContractTests, OwnedRuntimeStopsTheGamescopeLeaderBeforeItsGroup) {
+  // #797: SIGTERM to the whole group killed Xwayland under a compositor still reading from it, and
+  // gamescope aborted in handle_io_error with its sockets left behind. The owned stop asks the
+  // leader alone first, as gamescope then ends its own Xwayland and children.
+#ifdef __linux__
+  scoped_fixture_subreaper_t reaper;
+  ASSERT_TRUE(reaper.installed);
+  int ready[2] {-1, -1};
+  int report[2] {-1, -1};
+  ASSERT_EQ(pipe(ready), 0);
+  ASSERT_EQ(pipe(report), 0);
+  const pid_t leader = fork();
+  ASSERT_GE(leader, 0);
+  if (leader == 0) {
+    close(ready[0]);
+    close(report[0]);
+    if (setsid() < 0) _exit(125);
+    fake_gamescope_report_fd = report[1];
+    struct sigaction leader_action {};
+    leader_action.sa_handler = fake_gamescope_leader_on_term;
+    sigemptyset(&leader_action.sa_mask);
+    if (sigaction(SIGTERM, &leader_action, nullptr) != 0) _exit(126);
+    const pid_t xwayland = fork();
+    if (xwayland < 0) _exit(127);
+    if (xwayland == 0) {
+      struct sigaction child_action {};
+      child_action.sa_sigaction = fake_xwayland_on_term;
+      child_action.sa_flags = SA_SIGINFO;
+      sigemptyset(&child_action.sa_mask);
+      if (sigaction(SIGTERM, &child_action, nullptr) != 0) _exit(128);
+      const pid_t own_pid = getpid();
+      (void) write(ready[1], &own_pid, sizeof(own_pid));
+      close(ready[1]);
+      for (;;) pause();
+    }
+    close(ready[1]);
+    sigset_t term_blocked;
+    sigset_t waiting;
+    sigemptyset(&term_blocked);
+    sigaddset(&term_blocked, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term_blocked, &waiting);
+    sigdelset(&waiting, SIGTERM);
+    while (!fake_gamescope_asked) sigsuspend(&waiting);
+    const shutdown_record_t record {'L', 0};
+    (void) write(report[1], &record, sizeof(record));
+    (void) kill(xwayland, SIGTERM);
+    (void) waitpid(xwayland, nullptr, 0);
+    _exit(0);
+  }
+  owned_fixture_child_t leader_guard {leader};
+  ASSERT_GE(leader_guard.fd, 0);
+  close(ready[1]);
+  close(report[1]);
+  pid_t xwayland = -1;
+  ASSERT_EQ(read(ready[0], &xwayland, sizeof(xwayland)), sizeof(xwayland));
+  close(ready[0]);
+  owned_fixture_child_t xwayland_guard {xwayland, &leader_guard};
+  ASSERT_GE(xwayland_guard.fd, 0);
+
+  const bool drained = stream_runtime::drain_gamescope_leader_first_for_tests(leader, 3s);
+  EXPECT_TRUE(drained);
+  shutdown_record_t first {};
+  shutdown_record_t second {};
+  ASSERT_EQ(read(report[0], &first, sizeof(first)), sizeof(first));
+  ASSERT_EQ(read(report[0], &second, sizeof(second)), sizeof(second));
+  close(report[0]);
+  EXPECT_EQ(first.who, 'L') << "the leader is asked first";
+  EXPECT_EQ(second.who, 'C');
+  EXPECT_EQ(second.from, leader) << "Xwayland is ended by its gamescope, not by a group-wide signal";
+  EXPECT_TRUE(xwayland_guard.exit_and_reap_observed());
+#endif
+}
+
+TEST(SessionStopContractTests, OwnedRuntimeStillEndsALeaderThatIgnoresItsShutdown) {
+#ifdef __linux__
+  scoped_fixture_subreaper_t reaper;
+  ASSERT_TRUE(reaper.installed);
+  int ready[2] {-1, -1};
+  ASSERT_EQ(pipe(ready), 0);
+  const pid_t leader = fork();
+  ASSERT_GE(leader, 0);
+  if (leader == 0) {
+    close(ready[0]);
+    if (setsid() < 0) _exit(125);
+    signal(SIGTERM, SIG_IGN);
+    const pid_t own_pid = getpid();
+    (void) write(ready[1], &own_pid, sizeof(own_pid));
+    close(ready[1]);
+    for (;;) pause();
+  }
+  owned_fixture_child_t leader_guard {leader};
+  ASSERT_GE(leader_guard.fd, 0);
+  close(ready[1]);
+  pid_t started = -1;
+  ASSERT_EQ(read(ready[0], &started, sizeof(started)), sizeof(started));
+  close(ready[0]);
+  const auto asked = std::chrono::steady_clock::now();
+  EXPECT_TRUE(stream_runtime::drain_gamescope_leader_first_for_tests(leader, 200ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - asked, 200ms) << "the leader gets its grace first";
+  errno = 0;
+  EXPECT_TRUE(kill(leader, 0) == -1 || waitpid(leader, nullptr, WNOHANG) == leader);
+#endif
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import HostUpdateFlow from './components/HostUpdateFlow.vue'
 import { buildUpdateCenterState, describeHostUpdate, hostUpdatePollDelay, selectedReleaseLabel } from './update-center.js'
+import { helperPackageLabel } from './update-plan-label.js'
 
 const installed = (version = '1.5.0') => ({ polaris: { state: 'installed', version }, 'polaris-kms': { state: 'installed', version } })
 const plan = () => ({ route: 'helper', review_id: '12345678-1234-4234-8234-123456789abc', channel: 'stable', version: '1.5.1', update_needed: true,
@@ -19,6 +20,24 @@ const unqualified = guidedPlan('family_unqualified', 'Polaris can install update
 
 describe('Host update journey', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+  it('names the Fedora release the update helper picked the package pair for', () => {
+    // The helper's plan carries the release it qualified in host, and the pair is named after it.
+    for (const release of ['44', '45']) {
+      const helperPlan = { ...plan(), host: { id: 'fedora', version_id: release, arch: 'x86_64' } }
+      helperPlan.assets = helperPlan.assets.map((asset) => ({ ...asset, name: asset.name.replace('fedora44', `fedora${release}`),
+        url: asset.url.replace('fedora44', `fedora${release}`) }))
+      expect(helperPackageLabel(helperPlan)).toBe(`Fedora ${release} RPM Release Assets`)
+      const state = buildUpdateCenterState({ currentVersion: '1.5.0', hostPlan: helperPlan })
+      expect(state.asset.name).toBe(`Polaris-fedora${release}-x86_64.rpm`)
+      expect(state.kmsAsset.name).toBe(`Polaris-kms-fedora${release}-x86_64.rpm`)
+      // The shared state claims no release of its own; the System page reads it from the plan.
+      expect(state.packageLabel).toBe('')
+    }
+    // A plan that does not say which release gets no number, never another release's.
+    expect(helperPackageLabel(plan())).toBe('Fedora RPM Release Assets')
+    expect(helperPackageLabel({ ...plan(), host: { id: 'fedora', version_id: '' } })).toBe('Fedora RPM Release Assets')
+  })
 
   it('uses the host-selected release even when browser metadata selects a different release', () => {
     const state = buildUpdateCenterState({ currentVersion: '1.5.0', hostPlan: plan(), latestRelease: { tag_name: 'v9.0.0', assets: [] } })
@@ -87,7 +106,7 @@ describe('Host update journey', () => {
       expect(view.hasJob).toBe(false)
       const headline = buildUpdateCenterState({ currentVersion: '1.5.1', hostPlan: next, hostJourney: view })
       expect(headline.status).toBe('update_available')
-      expect(headline.primaryActionLabel).toBe('Review update')
+      expect(headline.primaryActionLabel).toBe('Review Update')
       expect(describeHostUpdate({ ...snapshot(null, installed('1.5.1')), running_version: '1.5.1' }, next,
         { finishTarget: '1.5.1' }).finished).toBe(false)
     }
@@ -115,7 +134,7 @@ describe('Host update journey', () => {
   it('labels selected stable, beta and release candidates and slows idle or timed-out polling', () => {
     expect(selectedReleaseLabel({ channel: 'beta', version: '1.5.1' })).toBe('Stable')
     expect(selectedReleaseLabel({ version: '1.5.1-beta.2' })).toBe('Beta')
-    expect(selectedReleaseLabel({ version: '1.5.1-rc.2' })).toBe('Release candidate')
+    expect(selectedReleaseLabel({ version: '1.5.1-rc.2' })).toBe('Release Candidate')
     expect(hostUpdatePollDelay()).toBe(60000)
     expect(hostUpdatePollDelay({ active: true })).toBe(3000)
     expect(hostUpdatePollDelay({ reviewing: true })).toBe(5000)

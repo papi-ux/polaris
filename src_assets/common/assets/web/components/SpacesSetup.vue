@@ -40,7 +40,7 @@
           <li v-for="check in visibleChecks" :key="check.id" class="min-w-0 rounded-xl border bg-deep/40 p-4"
               :class="waitingCheck(check) ? 'border-storm/20' : statusTone(checkStatus(check)).card" :data-setup-check="check.id">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-sm font-semibold text-silver">{{ check.title }}</h3>
+              <h3 class="text-sm font-semibold text-silver">{{ setupCheckTitle(check, t) }}</h3>
               <span v-if="waitingCheck(check)" class="meta-pill border border-storm/30 bg-deep/40 text-storm" data-check-waiting>
                 {{ $t('spaces.check_waiting_runtime') }}
               </span>
@@ -59,7 +59,7 @@
               <template v-if="offersHostAction(check) && !(hostWorking && hostJobFor(check))">
                 <div class="flex flex-wrap items-center gap-3">
                   <Button variant="outline" size="sm" :loading="hostSending === check.host_action" :disabled="hostBlocked"
-                          :aria-label="hostActionLabel(check) + ': ' + check.title" data-host-action-start @click="startHostAction(check)">
+                          :aria-label="hostActionLabel(check) + ': ' + setupCheckTitle(check, t)" data-host-action-start @click="startHostAction(check)">
                     {{ hostActionLabel(check) }}
                   </Button>
                 </div>
@@ -73,7 +73,7 @@
               <p v-if="runtimeError" class="text-sm text-warning-bright" role="alert">{{ runtimeError }}</p>
               <div v-if="canDownload(check) || runtime?.download?.can_cancel" class="flex flex-wrap items-center gap-3">
                 <Button v-if="canDownload(check)" variant="outline" size="sm" :loading="runtimeSending" :disabled="downloadBlocked"
-                        :aria-label="downloadLabel(check) + ': ' + check.title" data-runtime-download @click="startDownload(check)">
+                        :aria-label="downloadLabel(check) + ': ' + setupCheckTitle(check, t)" data-runtime-download @click="startDownload(check)">
                   {{ downloadLabel(check) }}
                 </Button>
                 <Button v-if="runtime?.download?.can_cancel" variant="ghost" size="sm" class="text-warning-bright"
@@ -122,7 +122,7 @@ import Button from './Button.vue'
 import StatusBadge from './StatusBadge.vue'
 import SpacesFirstSetup from './SpacesFirstSetup.vue'
 import { statusTone } from '../status-tones.js'
-import { guideHref, setupSteps, validSetup } from '../spaces-setup.js'
+import { guideHref, setupCheckTitle, setupSteps, validSetup } from '../spaces-setup.js'
 import { hostActions, hostActionWorking, validHostActionSnapshot } from '../spaces-job.js'
 
 const emit = defineEmits(['state', 'runtime-waiting'])

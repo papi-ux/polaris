@@ -24,9 +24,9 @@ host reads it from the device's pairing record when the device launches or resum
 page does, so it cannot tell Nova for Android from Nova for Linux, or Moonlight from Artemis. For a
 Moonlight-protocol client the row says what it cannot use. Polaris gets no media loss from it, so
 the **Network** verdict rests on round-trip time, and the **Client** verdict needs decode and render
-timing that only Nova for Android measures. PyroWave, Live Tuning from the client and choosing the
-launch mode per launch are Nova only, though Artemis can ask for Host Virtual Display on an app whose Launch as
-is Host default; Live Tuning on Mission Control still tunes the stream. Diagnostics carry `client_family` for the stream and for
+timing that only Nova for Android measures. Stock Moonlight cannot play PyroWave. Live Tuning from the client and
+choosing the launch mode per launch are Nova only, though Artemis can ask for Host Virtual Display
+on an app whose Launch as is Host default. Live Tuning on Mission Control still tunes the stream. Diagnostics carry `client_family` for the stream and for
 each client, and Session Snapshot on **Doctor & Support** shows it as **Client type** ([what each
 client gets](compatibility.md#clients)). Its **Network path** tile and the **Tailscale peer** readout say
 how the client reached the host; the Tailscale readout asks the host's own tailscaled and describes the

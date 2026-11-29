@@ -14,7 +14,7 @@ vi.mock('./composables/useGameScanner', () => ({
 
 const i18n = { t(key, params = {}) {
   if (key === 'apps.launch_as_host_default_now') return `Host default, now ${params.mode}`
-  if (key === 'apps.launch_as_host_default') return 'Host default'
+  if (key === 'apps.launch_as_host_default') return 'Host Default'
   if (key === 'apps.launch_as_saved_unavailable') return `This app is set to ${params.mode}: ${params.reason}`
   if (key === 'apps.launch_as_unknown') return `Unknown launch mode: ${params.value}`
   if (key === 'apps.launch_as_pill') return `Launch as ${params.mode}`
@@ -26,10 +26,13 @@ const baseEntry = { name: 'Game', uuid: 'game-1', cmd: 'game', 'image-path': '',
 const catalogue = fixture.values.slice(1).map(({ id, label }) => ({ value: id, label, available: true }))
 
 describe('Launch as shared fixture', () => {
-  it('keeps exact fixture ids, labels and descriptions and excludes the host-only dongle', () => {
+  it('retains fixture IDs and descriptions and presents their console labels', () => {
     expect(LAUNCH_AS_ORDER).toEqual(fixture.values.map(({ id }) => id))
     const options = launchAsOptions(catalogue)
-    expect(options.map(({ id, label }) => ({ id, label }))).toEqual(fixture.values)
+    const consoleLabels = { host_default: 'Host Default', windowed_stream: 'Private Stream (GPU-Native)' }
+    expect(options.map(({ id, label }) => ({ id, label }))).toEqual(
+      fixture.values.map(({ id, label }) => ({ id, label: consoleLabels[id] ?? label })),
+    )
     expect(options.every(({ id, descKey }) => descKey === `apps.launch_as_${id}_desc`)).toBe(true)
   })
   it('preserves all non-legacy payload fields without mutating the loaded entry', () => {
@@ -69,6 +72,26 @@ function savedBody() {
 
 describe('approved per-app Launch as editor', () => {
   afterEach(() => { vi.restoreAllMocks(); delete global.fetch; document.body.innerHTML = '' })
+
+  it('posts and reopens the exact player-entered name and Region', async () => {
+    const entry = { ...baseEntry, name: 'My Flatpak name', 'catalog-region': 'Player shelf' }
+    const wrapper = await editor({ entry })
+    try {
+      expect(wrapper.get('#appRegion').element.value).toBe('Player shelf')
+      await wrapper.get('#appName').setValue('miXeD demoShelf')
+      await wrapper.get('#appRegion').setValue('Player Shelf')
+      await wrapper.get('.page-actions-primary button').trigger('click')
+      await flushPromises()
+      const saved = savedBody()
+      expect(saved).toMatchObject({ uuid: entry.uuid, cmd: entry.cmd, name: 'miXeD demoShelf', 'catalog-region': 'Player Shelf' })
+      wrapper.vm.editApp(saved)
+      await nextTick()
+      expect(wrapper.get('#appName').element.value).toBe('miXeD demoShelf')
+      expect(wrapper.get('#appRegion').element.value).toBe('Player Shelf')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 
   it('renders exactly the seven fixture choices in order and names the saved host default', async () => {
     const wrapper = await editor()

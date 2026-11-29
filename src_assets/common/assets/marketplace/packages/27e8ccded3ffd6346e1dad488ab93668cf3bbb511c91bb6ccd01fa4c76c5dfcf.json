@@ -1,0 +1,20 @@
+{
+  "api": 13,
+  "id": "steamgriddb",
+  "kind": "artwork",
+  "name": "SteamGridDB",
+  "publisher": "Polaris",
+  "version": "1.1.0",
+  "provider": "steamgriddb",
+  "permissions": [
+    "lookup-selected-game",
+    "read-provider-artwork",
+    "fill-missing-artwork"
+  ],
+  "roles": [
+    "poster",
+    "hero",
+    "logo",
+    "icon"
+  ]
+}

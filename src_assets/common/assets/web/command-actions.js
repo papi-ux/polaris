@@ -4,17 +4,17 @@ const RECENT_COMMANDS_KEY = 'polaris:recent-commands'
 const MAX_RECENT_COMMANDS = 5
 
 const SETTINGS_ACTIONS = [
-  { id: 'audio', group: 'Settings', icon: '🔊', labelKey: 'command_palette.actions.audio', fallbackLabel: 'Audio settings', description: 'Jump straight to audio sink and output tuning.', hint: 'Audio', aliases: ['audio', 'sound', 'sink'], to: '/config#audio_sink' },
-  { id: 'display', group: 'Settings', icon: '🖥️', labelKey: 'command_palette.actions.display', fallbackLabel: 'Display settings', description: 'Jump to display device configuration and mode control.', hint: 'Display', aliases: ['display', 'monitor', 'resolution', 'headless'], to: '/config#dd_configuration_option' },
-  { id: 'ai', group: 'Settings', icon: '✨', labelKey: 'command_palette.actions.ai', fallbackLabel: 'AI optimization', description: 'Review AI optimization and provider settings.', hint: 'AI', aliases: ['ai', 'optimizer', 'quality', 'codex'], to: '/config#ai_enabled' },
-  { id: 'network', group: 'Settings', icon: '🌐', labelKey: 'command_palette.actions.network', fallbackLabel: 'Network access', description: 'Review pairing access, trusted subnets, and exposure.', hint: 'Network', aliases: ['network', 'subnets', 'lan', 'pairing access'], to: '/config#trusted_subnets' },
+  { id: 'audio', group: 'Settings', icon: '🔊', labelKey: 'command_palette.actions.audio', fallbackLabel: 'Audio Settings', description: 'Jump straight to audio sink and output tuning.', hint: 'Audio', aliases: ['audio', 'sound', 'sink'], to: '/config#audio_sink' },
+  { id: 'display', group: 'Settings', icon: '🖥️', labelKey: 'command_palette.actions.display', fallbackLabel: 'Display Settings', description: 'Jump to display device configuration and mode control.', hint: 'Display', aliases: ['display', 'monitor', 'resolution', 'headless'], to: '/config#dd_configuration_option' },
+  { id: 'ai', group: 'Settings', icon: '✨', labelKey: 'command_palette.actions.ai', fallbackLabel: 'AI Optimization', description: 'Review AI optimization and provider settings.', hint: 'AI', aliases: ['ai', 'optimizer', 'quality', 'codex'], to: '/config#ai_enabled' },
+  { id: 'network', group: 'Settings', icon: '🌐', labelKey: 'command_palette.actions.network', fallbackLabel: 'Network Access', description: 'Review pairing access, trusted subnets, and exposure.', hint: 'Network', aliases: ['network', 'subnets', 'lan', 'pairing access'], to: '/config#trusted_subnets' },
 ]
 
 // Spaces owns availability, permissions, stream locks and confirmations (including
 // the exact name required for deletion). Open that flow rather than duplicating it.
 const SPACES_ACTIONS = [
-  { id: 'spaces-manage', group: 'Spaces', icon: '＋', labelKey: 'command_palette.actions.spaces_manage', fallbackLabel: 'Create or manage Spaces', description: 'Open Spaces to create, rename, archive, restore or remove a Space with its required checks.', hint: 'Spaces', aliases: ['create space', 'new space', 'rename space', 'archive space', 'restore space', 'delete space', 'remove space'], to: '/spaces' },
-  { id: 'spaces-device-access', group: 'Spaces', icon: '→', labelKey: 'command_palette.actions.spaces_device_access', fallbackLabel: 'Spaces device access', description: 'Open Spaces to choose which Spaces a paired device can open and its Default Space.', hint: 'Device Access', aliases: ['spaces device access', 'assign space', 'default space', 'space permissions'], to: '/spaces' },
+  { id: 'spaces-manage', group: 'Spaces', icon: '＋', labelKey: 'command_palette.actions.spaces_manage', fallbackLabel: 'Create or Manage Spaces', description: 'Open Spaces to create, rename, archive, restore or remove a Space with its required checks.', hint: 'Spaces', aliases: ['create space', 'new space', 'rename space', 'archive space', 'restore space', 'delete space', 'remove space'], to: '/spaces' },
+  { id: 'spaces-device-access', group: 'Spaces', icon: '→', labelKey: 'command_palette.actions.spaces_device_access', fallbackLabel: 'Spaces Device Access', description: 'Open Spaces to choose which Spaces a paired device can open and its Default Space.', hint: 'Device Access', aliases: ['spaces device access', 'assign space', 'default space', 'space permissions'], to: '/spaces' },
 ]
 
 function translate(t, key, fallback) {
@@ -116,7 +116,7 @@ function createHostActions(t, fetchImpl, toast, signOutNavigate = defaultSignOut
       id: 'sign-out',
       group: 'Host Controls',
       icon: '🚪',
-      label: translate(t, 'command_palette.actions.sign_out', 'Sign out'),
+      label: translate(t, 'command_palette.actions.sign_out', 'Sign Out'),
       description: 'End this web session and return to the login page.',
       hint: 'POST /api/logout',
       aliases: ['sign out', 'log out', 'logout', 'end session'],

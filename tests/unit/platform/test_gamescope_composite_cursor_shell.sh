@@ -35,6 +35,10 @@ make_gamescope() {
   cat >"$dir/gamescope" <<'EOF'
 #!/usr/bin/env bash
 dir="$(cd "$(dirname "$0")" && pwd)"
+if [ "${1:-}" = --version ]; then
+  printf 'gamescope version 3.16.25%s (gcc 16)\n' "$(cat "$dir/stamp" 2>/dev/null)" >&2
+  exit 0
+fi
 if [ "${1:-}" = --help ]; then
   printf '%s\n' "$dir" >>"$POLARIS_TEST_PROBES"
   [ -e "$dir/hangs" ] && sleep 30
@@ -48,6 +52,7 @@ if [ "${1:-}" = --help ]; then
   exit "$(cat "$dir/help-status")"
 fi
 printf '%s\n' "$@" >"$POLARIS_TEST_ARGS"
+printf '%s\n' "${VK_ADD_IMPLICIT_LAYER_PATH:-}" "${VK_IMPLICIT_LAYER_PATH:-}" "$PATH" "${DISABLE_GAMESCOPE_WSI:-unset}" >"$POLARIS_TEST_ARGS.env"
 for arg in "$@"; do
   [ "$arg" = -- ] && break
   if [ "$arg" = --pipewire-composite-cursor ] && [ ! -e "$dir/lists-option" ]; then
@@ -227,6 +232,7 @@ run_launcher() {
   shift 2
   rm -rf "$work/run" "$args"
   mkdir -p "$work/run"
+  chmod 700 "$work/run"
   : >"$probes"
   local -a command=(bash "$idle_script")
   [ "$launcher" = session ] && command=(bash "$session_script" start)
@@ -272,6 +278,55 @@ expect_launch() {
   grep -qF -- "polaris-gamescope-$launcher: composite cursor $said" "$launcher_log" ||
     fail "$launcher did not log 'composite cursor $said': $(grep 'composite cursor' "$launcher_log" || true)"
 }
+
+# Only the stamped compositor gets the HDR flag; its private WSI search path stays
+# with it. Stock gamescope without the flag is an SDR producer, so an HDR request
+# becomes an SDR session there (#799): the force file and Steam's HDR variables say
+# SDR, and capture never asks that producer for PQ.
+run_launcher session stock POLARIS_CLIENT_HDR=true
+! grep -qxF -- --hdr-enabled "$args" || fail "stock gamescope received --hdr-enabled"
+[ "$(cat "$work/run/polaris-gamescope-force")" = 0 ] || fail "stock launch kept an HDR request its gamescope cannot serve"
+grep -qF "polaris-gamescope-session: HDR requested, but $work/stock/gamescope (stamp unstamped) is not a Polaris HDR build; this session is SDR" "$launcher_log" ||
+  fail "the stock HDR launch did not say it is SDR: $(grep 'HDR' "$launcher_log" || true)"
+make_gamescope staged/bin yes 0
+printf '+polhdr2' >"$work/staged/bin/stamp"
+layers="$work/staged/share/vulkan/implicit_layer.d"
+mkdir -p "$layers" "$work/staged/lib64" "$work/other"
+manifest="$layers/VkLayer_FROG_gamescope_wsi.$(uname -m).json"
+touch "$work/staged/lib64/wsi.so" "$work/staged/bin/gamescopereaper"
+chmod +x "$work/staged/bin/gamescopereaper"
+printf '{"layer":{"name":"VK_LAYER_FROG_gamescope_wsi_x86_64","library_path":"%s"}}' "$work/staged/lib64/wsi.so" >"$manifest"
+cp "$manifest" "$work/other/renamed-system-layer.json"
+printf '{"layer":{"name":"VK_LAYER_unrelated"}}' >"$work/other/other.json"
+desktop_layers="${VK_IMPLICIT_LAYER_PATH:-}"
+# #798: the session lists private directories in loader order, one manifest in
+# each, because pressure-vessel reads only directories from the variable and a
+# native app's loader reads a directory unsorted. Print the link targets in order.
+layer_targets() {
+  local dir member
+  local -a dirs targets=()
+  IFS=: read -r -a dirs <<<"$1"
+  for dir in "${dirs[@]}"; do
+    [[ "$dir" == "$work/run/polaris-gamescope-layers/"*/[0-9][0-9][0-9] && -d "$dir" && ! -L "$dir" ]] || return 1
+    [ "$(find "$dir" -mindepth 1 | wc -l)" = 1 ] || return 1
+    for member in "$dir"/*.json; do targets+=("$(readlink -- "$member")"); done
+  done
+  local IFS=:
+  printf '%s' "${targets[*]}"
+}
+run_launcher session staged/bin POLARIS_CLIENT_HDR=true VK_ADD_IMPLICIT_LAYER_PATH="$work/other" DISABLE_GAMESCOPE_WSI=1
+[ "$(sed -n '4p' "$args.env")" = unset ] || fail "desktop WSI disable reached the private compositor"
+grep -qxF -- --hdr-enabled "$args" || fail "private gamescope omitted --hdr-enabled"
+[ "$(cat "$work/run/polaris-gamescope-force")" = 1 ] || fail "the HDR-enabled private gamescope lost its HDR request"
+layer_search="$(layer_targets "$(sed -n '2p' "$args.env")")" ||
+  fail "session layer path is not its private layer directory: $(sed -n '2p' "$args.env")"
+[[ "$layer_search" == "$manifest:"* && "$layer_search" == *"$work/other/other.json"* &&
+   "$layer_search" != *renamed-system-layer* ]] || fail "session did not isolate its matching private WSI: $layer_search"
+[ "${VK_IMPLICIT_LAYER_PATH:-}" = "$desktop_layers" ] || fail "private layer leaked to desktop environment"
+run_launcher session staged/bin POLARIS_CLIENT_HDR=false VK_IMPLICIT_LAYER_PATH="$work/other"
+! grep -qxF -- --hdr-enabled "$args" || fail "SDR session received --hdr-enabled"
+[ "$(layer_targets "$(sed -n '2p' "$args.env")")" = "$manifest:$work/other/other.json" ] ||
+  fail "inherited layer override hid the private layer"
 
 for launcher in idle session; do
   expect_launch "$launcher" stock off 1 "off ($work/stock/gamescope does not list"

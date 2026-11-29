@@ -7,11 +7,17 @@
 #ifdef __linux__
 
 #include <src/platform/linux/gamescope_session_helper.h>
+#include <src/platform/linux/gamescope_build.h>
+#include <src/platform/linux/session_launch_linux.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace std::literals;
 namespace fs = std::filesystem;
@@ -52,9 +58,217 @@ namespace {
     }
   };
 
+  // Points XDG_RUNTIME_DIR at a private scratch directory and restores it.
+  struct runtime_dir_t {
+    fs::path path;
+    std::optional<std::string> previous;
+
+    explicit runtime_dir_t(fs::path where):
+        path(std::move(where)) {
+      if (const char *value = std::getenv("XDG_RUNTIME_DIR")) previous = value;
+      fs::create_directories(path);
+      fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace);
+      setenv("XDG_RUNTIME_DIR", path.c_str(), 1);
+    }
+
+    ~runtime_dir_t() {
+      if (previous) setenv("XDG_RUNTIME_DIR", previous->c_str(), 1);
+      else unsetenv("XDG_RUNTIME_DIR");
+    }
+  };
+
+  // The session's layer list in order: each entry is a directory holding exactly one manifest,
+  // given as entry -> (manifest name, link target). Two manifests in one entry fail the test.
+  std::vector<std::pair<fs::path, std::pair<std::string, fs::path>>> layer_entries(const std::string &value) {
+    std::vector<std::pair<fs::path, std::pair<std::string, fs::path>>> entries;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+      const auto end = std::min(value.find(':', start), value.size());
+      const fs::path directory = value.substr(start, end - start);
+      const std::vector<fs::directory_entry> members {fs::directory_iterator {directory}, fs::directory_iterator {}};
+      EXPECT_EQ(members.size(), 1u) << directory << " must hold exactly one manifest";
+      if (!members.empty()) {
+        const auto &member = members.front();
+        entries.emplace_back(directory, std::make_pair(member.path().filename().string(),
+                                                       member.is_symlink() ? fs::read_symlink(member.path()) : fs::path {}));
+      }
+      start = end + 1;
+    }
+    return entries;
+  }
+
   const std::string module_body = "#!/bin/bash\n# shared body\nset -euo pipefail\necho session\n"s;
   const std::string library_body = "polaris_validate_marker() { :; }\n"s;
 }  // namespace
+
+namespace gb = platf::gamescope_build;
+
+TEST(GamescopeBuildTests, ResolvesOverrideThenPackageThenPathAndReportsEachInvalidOverride) {
+  scratch_t scratch;
+  const auto lib = fs::path(POLARIS_SOURCE_DIR) / "nix/modules/polaris-gamescope-runtime-lib.sh";
+  const auto stock = scratch.file("system/gamescope", "#!/bin/sh\necho 'gamescope version 3.16.25' >&2\n", true);
+  const auto pkg = scratch.file("companion/bin/gamescope",
+    "#!/bin/sh\necho '[gamescope] console: gamescope version ff6b924++polhdr2 (gcc)' >&2\nexit 1\n", true);
+  const auto admin = scratch.file("custom/prod", "#!/bin/sh\necho 'gamescope version 3.16+polhdr1 (gcc)'\n", true);
+  const auto other = scratch.file("other", "#!/bin/sh\necho 'notgamescope version 3.16+polhdr2'\n", true);
+  const auto disabled = scratch.file("disabled", "gamescope version +polhdr2", false);
+
+  EXPECT_EQ(gb::resolve(lib, "", pkg, stock).executable, fs::canonical(pkg));
+  const auto choice = gb::resolve(lib, admin, pkg, stock);
+  EXPECT_EQ(choice.executable, fs::canonical(admin));
+  EXPECT_EQ(choice.source, "override");
+  EXPECT_EQ(choice.stamp, "+polhdr1");
+  EXPECT_TRUE(choice.diagnostic.empty());
+
+  for (const auto &invalid : {other, disabled, scratch.root / "absent"}) {
+    const auto fallback = gb::resolve(lib, invalid, pkg, stock);
+    EXPECT_EQ(fallback.executable, fs::canonical(pkg));
+    EXPECT_EQ(fallback.stamp, "+polhdr2");
+    EXPECT_NE(fallback.diagnostic.find(invalid.string()), std::string::npos);
+    EXPECT_NE(fallback.diagnostic.find("fallback: packaged " + fs::canonical(pkg).string()), std::string::npos);
+  }
+  const auto distro = gb::resolve(lib, "", {}, stock);
+  EXPECT_EQ(distro.executable, fs::canonical(stock));
+  EXPECT_EQ(distro.stamp, "unstamped");
+  EXPECT_FALSE(distro.hdr_enabled(true));
+  const auto empty_version = scratch.file("fedora/gamescope", "#!/bin/sh\necho 'gamescope version  (gcc 16.2.1)' >&2\n", true);
+  const auto fedora = gb::resolve(lib, "", {}, empty_version);
+  EXPECT_EQ(fedora.executable, fs::canonical(empty_version));
+  EXPECT_EQ(fedora.stamp, "unstamped");
+  EXPECT_FALSE(fedora.hdr_enabled(true));
+  const auto unidentified = scratch.file("unknown/gamescope", "#!/bin/sh\necho 'gamescope version  (development build)' >&2\n", true);
+  const auto unknown = gb::resolve(lib, "", {}, unidentified);
+  EXPECT_EQ(unknown.executable, fs::canonical(unidentified));
+  EXPECT_EQ(unknown.stamp, "unknown");
+  EXPECT_FALSE(unknown.hdr_enabled(true));
+  const auto hung = scratch.file("hung", "#!/bin/sh\necho 'gamescope version v1+polhdr2'\nexec /bin/sleep 30\n", true);
+  const auto after_timeout = gb::resolve(lib, hung, {}, stock);
+  EXPECT_EQ(after_timeout.executable, fs::canonical(stock));
+  EXPECT_NE(after_timeout.diagnostic.find("fallback: PATH"), std::string::npos);
+  EXPECT_FALSE(after_timeout.hdr_enabled(true));
+  EXPECT_TRUE(gb::resolve(lib, "", {}, {}).executable.empty());
+}
+
+TEST(GamescopeBuildTests, NamesAnUnsearchablePackageDirectoryWithOrWithoutAFallback) {
+  scratch_t scratch;
+  namespace gb = platf::gamescope_build;
+  const auto lib = fs::path(POLARIS_SOURCE_DIR) / "nix/modules/polaris-gamescope-runtime-lib.sh";
+  const auto parent = scratch.root / "usr/libexec/polaris";
+  const auto pkg = scratch.file("usr/libexec/polaris/gamescope/bin/gamescope", "#!/bin/sh\necho 'gamescope version v1+polhdr2'\n", true);
+  const auto stock = scratch.file("usr/bin/gamescope", "#!/bin/sh\necho 'gamescope version stock'\n", true);
+  fs::permissions(parent, fs::perms::owner_read | fs::perms::owner_write);
+  std::error_code error;
+  if (fs::exists(pkg, error)) {
+    fs::permissions(parent, fs::perms::owner_all);
+    GTEST_SKIP() << "test process bypasses directory search permissions";
+  }
+
+  const auto missing = gb::resolve(lib, "", pkg, {});
+  EXPECT_TRUE(missing.executable.empty());
+  EXPECT_NE(missing.diagnostic.find("Cannot traverse " + parent.string()), std::string::npos);
+  const auto fallback = gb::resolve(lib, "", pkg, stock);
+  EXPECT_FALSE(fallback.hdr_enabled(true));
+  EXPECT_EQ(fallback.source, "PATH");
+  EXPECT_NE(fallback.diagnostic.find("Cannot traverse " + parent.string()), std::string::npos);
+  EXPECT_NE(fallback.diagnostic.find("fallback: PATH"), std::string::npos);
+
+  fs::permissions(parent, fs::perms::owner_all);
+  EXPECT_FALSE(gb::cached(lib, "", pkg, stock));
+  const auto restored = gb::resolve(lib, "", pkg, stock);
+  EXPECT_EQ(restored.source, "packaged");
+  EXPECT_TRUE(restored.diagnostic.empty());
+  EXPECT_TRUE(restored.hdr_enabled(true));
+}
+
+TEST(GamescopeBuildTests, CachesStampByExecutableIdentityAndMtimeAndRejectsLookalikes) {
+  scratch_t scratch;
+  const auto lib = fs::path(POLARIS_SOURCE_DIR) / "nix/modules/polaris-gamescope-runtime-lib.sh";
+  const auto counter = scratch.root / "probes";
+  const auto script = [&counter](std::string stamp) {
+    return "#!/bin/sh\nprintf x >> '" + counter.string() + "'\necho 'gamescope version v1" + stamp + " (gcc)'\n";
+  };
+  const auto binary = scratch.file("private/bin/gamescope", script("+polhdr2"), true);
+  EXPECT_EQ(gb::resolve(lib, binary, {}, {}).stamp, "+polhdr2");
+  EXPECT_EQ(gb::resolve(lib, binary, {}, {}).stamp, "+polhdr2");
+  EXPECT_EQ(fs::file_size(counter), 1u);
+  const auto first_mtime = fs::last_write_time(binary);
+  scratch.file("private/bin/gamescope", script("+polhdr2extra"), true);
+  fs::last_write_time(binary, first_mtime + std::chrono::seconds(1));
+  EXPECT_FALSE(gb::resolve(lib, binary, {}, {}).hdr_enabled(true));
+  EXPECT_EQ(fs::file_size(counter), 2u);
+  const auto replacement = scratch.file("private/bin/replacement", script("+polhdr3"), true);
+  fs::last_write_time(replacement, fs::last_write_time(binary));
+  fs::rename(replacement, binary);
+  EXPECT_TRUE(gb::resolve(lib, binary, {}, {}).hdr_enabled(true));
+  EXPECT_EQ(fs::file_size(counter), 3u);
+}
+
+TEST(GamescopeBuildTests, RequiresRequestAndStampedProducerAndMatchingIdleFlags) {
+  const gb::selection_t patched {.executable = "/private/bin/gamescope", .stamp = "+polhdr2"};
+  const gb::selection_t stock {.executable = "/usr/bin/gamescope", .stamp = "unstamped"};
+  EXPECT_TRUE(patched.hdr_enabled(true));
+  EXPECT_FALSE(patched.hdr_enabled(false));
+  EXPECT_FALSE(stock.hdr_enabled(true));
+  EXPECT_FALSE(stock.hdr_enabled(false));
+  EXPECT_FALSE(stock.can_attach(stock.executable, true, true));
+  EXPECT_FALSE(stock.can_attach(stock.executable, true, false));
+  EXPECT_FALSE(patched.can_attach(stock.executable, true, true));
+  EXPECT_FALSE(patched.can_attach(patched.executable, true, false));
+  EXPECT_FALSE(patched.can_attach(patched.executable, false, true));
+  EXPECT_TRUE(patched.can_attach("/private/bin/.gamescope-wrapped", true, true));
+  EXPECT_FALSE(patched.can_attach("/other/bin/.gamescope-wrapped", true, true));
+  EXPECT_TRUE(gb::same_build("/private/bin/.gamescope-wrapped", patched.executable));
+  EXPECT_TRUE(stock.can_attach(stock.executable, false, false));
+}
+
+TEST(GamescopeBuildTests, OnlyTheSessionChildGetsPrivateLayerAndReaperSearchPaths) {
+  scratch_t scratch;
+  const auto reaper = scratch.file("private/bin/gamescopereaper", "", true);
+  const auto lib = scratch.file("private/lib64/wsi.so", "", false);
+  const auto record = R"({"layer":{"name":"VK_LAYER_FROG_gamescope_wsi_x86_64","library_path":")" + lib.string() + R"("}})";
+  const auto manifest = scratch.file("private/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json", record, false);
+  scratch.file("other/location.json", record, false);
+  const auto unrelated = scratch.file("other/overlay.json", R"({"layer":{"name":"VK_LAYER_overlay"}})", false);
+  const gb::selection_t build {.executable = scratch.root / "private/bin/gamescope", .stamp = "+polhdr2", .manifest = manifest};
+  const runtime_dir_t runtime(scratch.root / "run");
+  session_launch_linux::env_t desktop;
+  desktop["PATH"] = "/usr/bin";
+  desktop["DISABLE_GAMESCOPE_WSI"] = "1";
+  desktop["VK_IMPLICIT_LAYER_PATH"] = unrelated.parent_path().string();
+  auto child = desktop;
+  ASSERT_TRUE(session_launch_linux::apply_gamescope_build_env(child, build));
+  EXPECT_EQ(child["PATH"].to_string(), build.executable.parent_path().string() + ":/usr/bin");
+  // #798: pressure-vessel takes only directories from this variable, and a native
+  // app's Vulkan loader reads a directory in unsorted readdir order. So each manifest
+  // gets a private directory of its own, listed in loader order.
+  const auto layers = child["VK_IMPLICIT_LAYER_PATH"].to_string();
+  const auto selection = fs::path(layers.substr(0, layers.find(':'))).parent_path();
+  EXPECT_EQ(selection.parent_path(), runtime.path / "polaris-gamescope-layers");
+  EXPECT_EQ(selection.filename().string().size(), 64u);
+  ASSERT_TRUE(fs::is_directory(fs::symlink_status(selection)));
+  EXPECT_EQ(fs::status(selection).permissions() & fs::perms::all, fs::perms::owner_all);
+  const std::vector<std::pair<fs::path, std::pair<std::string, fs::path>>> expected_entries {
+    {selection / "000", {"VkLayer_FROG_gamescope_wsi.x86_64.json", manifest}},
+    {selection / "001", {"overlay.json", unrelated}},
+  };
+  EXPECT_EQ(layer_entries(layers), expected_entries);
+  for (const auto &entry : expected_entries) {
+    EXPECT_EQ(fs::status(entry.first).permissions() & fs::perms::all, fs::perms::owner_all) << entry.first;
+  }
+  auto again = desktop;
+  ASSERT_TRUE(session_launch_linux::apply_gamescope_build_env(again, build));
+  EXPECT_EQ(again["VK_IMPLICIT_LAYER_PATH"].to_string(), layers) << "the same selection shares its directories";
+  EXPECT_EQ(child["POLARIS_SESSION_GAMESCOPE_REAPER"].to_string(), (scratch.root / "private/bin/gamescopereaper").string());
+  EXPECT_TRUE(child["DISABLE_GAMESCOPE_WSI"].to_string().empty());
+  EXPECT_EQ(desktop["DISABLE_GAMESCOPE_WSI"].to_string(), "1");
+  EXPECT_EQ(desktop["PATH"].to_string(), "/usr/bin");
+  EXPECT_EQ(desktop["VK_IMPLICIT_LAYER_PATH"].to_string(), unrelated.parent_path().string());
+  fs::remove(lib);
+  EXPECT_FALSE(session_launch_linux::apply_gamescope_build_env(child, build));
+  scratch.file("private/lib64/wsi.so", "", false);
+  fs::remove(reaper);
+  EXPECT_FALSE(session_launch_linux::apply_gamescope_build_env(child, build));
+}
 
 TEST(GamescopeSessionHelperTests, PrefersLauncherBesideBinaryOverPath) {
   scratch_t scratch;

@@ -445,18 +445,17 @@ namespace game_artwork::providers {
     return request;
   }
 
-  namespace {
-    // Trademark, registered and copyright signs decorate a title; they never tell two games apart.
-    std::string automatic_title_key(std::string_view value) {
-      std::string plain(value.substr(0, maximum_match_title_bytes));
-      for (const std::string_view sign : {std::string_view {"\xE2\x84\xA2"}, std::string_view {"\xC2\xAE"}, std::string_view {"\xC2\xA9"}}) {
-        for (auto at = plain.find(sign); at != std::string::npos; at = plain.find(sign, at)) {
-          plain.replace(at, sign.size(), " ");
-        }
+  // Trademark, registered and copyright signs decorate a title; they never tell two games apart.
+  std::string automatic_title_key(std::string_view value) {
+    if (value.size() > maximum_match_title_bytes) return {};
+    std::string plain(value);
+    for (const std::string_view sign : {std::string_view {"\xE2\x84\xA2"}, std::string_view {"\xC2\xAE"}, std::string_view {"\xC2\xA9"}}) {
+      for (auto at = plain.find(sign); at != std::string::npos; at = plain.find(sign, at)) {
+        plain.replace(at, sign.size(), " ");
       }
-      return normalized_match_title(plain);
     }
-  }  // namespace
+    return normalized_match_title(plain);
+  }
 
   std::optional<std::uint64_t> select_steamgriddb_title_match(
     const std::string_view title,
@@ -468,13 +467,16 @@ namespace game_artwork::providers {
     if (!is_success_response(response) || !response.contains("data") || !response["data"].is_array()) {
       return std::nullopt;
     }
+    std::optional<std::uint64_t> unique;
     for (const auto &result : response["data"]) {
       if (!result.is_object() || !result.contains("id")) continue;
       const auto id = positive_json_integer(result["id"]);
       const auto candidate = sanitized_match_title(result);
-      if (id && candidate && automatic_title_key(*candidate) == wanted) return id;
+      if (!id || !candidate || automatic_title_key(*candidate) != wanted) continue;
+      if (unique && unique != id) return std::nullopt;
+      unique = id;
     }
-    return std::nullopt;
+    return unique;
   }
 
   std::optional<request_t> plan_steamgriddb_steam_game(const std::string_view steam_appid) {
@@ -608,7 +610,8 @@ namespace game_artwork::providers {
   std::vector<choice_candidate_t> parse_steamgriddb_choices(
     const kind_e kind,
     const std::string_view response_body,
-    const std::size_t maximum_choices
+    const std::size_t maximum_choices,
+    const bool use_full_image
   ) {
     if (maximum_choices == 0) return {};
     const auto response = parse_response(response_body);
@@ -621,12 +624,45 @@ namespace game_artwork::providers {
     for (const auto &asset : response["data"]) {
       if (!asset.is_object()) continue;
 
-      const auto asset_url = steamgriddb_asset_url(kind, asset);
-      if (!asset_url || !seen.emplace(*asset_url).second) continue;
+      // Artwork Studio historically stores icon thumbnails. The catalog editor
+      // reviews and saves the selected full asset for every role, including icons.
+      const auto asset_url = use_full_image ? allowlisted_steamgriddb_url(asset, "url") : steamgriddb_asset_url(kind, asset);
+      if (!asset_url) continue;
+      if (use_full_image) {
+        const auto lower = [](std::string text) {
+          std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+          return text;
+        };
+        const auto type = asset.find("mime");
+        if (type != asset.end() && type->is_string()) {
+          const auto mime = lower(std::string(trim_ascii_whitespace(type->get_ref<const std::string &>())));
+          if (!mime.empty() && mime != "application/octet-stream" &&
+              mime != "image/png" && mime != "image/jpeg" && mime != "image/webp") continue;
+        }
+        const auto path = lower(asset_url->substr(0, asset_url->find_first_of("?#")));
+        if (path.ends_with(".ico") || path.ends_with(".cur") || path.ends_with(".gif") ||
+            path.ends_with(".svg") || path.ends_with(".bmp") || path.ends_with(".avif")) continue;
+      }
+      if (!seen.emplace(*asset_url).second) continue;
       // The thumbnail is a smaller rendition of the same image, so a preview stays light
       // and still shows what the apply stores.
       auto preview_url = allowlisted_steamgriddb_url(asset, "thumb").value_or(*asset_url);
-      choices.push_back({kind, *asset_url, std::move(preview_url)});
+      choice_candidate_t choice {kind, *asset_url, std::move(preview_url), {}, {}};
+      if (use_full_image) {
+        if (const auto id = asset.find("id"); id != asset.end()) {
+          if (const auto number = positive_json_integer(*id)) choice.asset_id = std::to_string(*number);
+        }
+        const auto author = asset.find("author");
+        if (author != asset.end() && author->is_object()) {
+          const auto name = author->find("name");
+          if (name != author->end() && name->is_string()) {
+            const auto &text = name->get_ref<const std::string &>();
+            if (!text.empty() && text.size() <= 120 && text.find("://") == text.npos &&
+                std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; })) choice.artist = text;
+          }
+        }
+      }
+      choices.push_back(std::move(choice));
       if (choices.size() == maximum_choices) break;
     }
     return choices;

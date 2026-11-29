@@ -40,7 +40,7 @@ describe('Browser Stream support detection', () => {
     })
 
     expect(browserStreamReadiness(support, { build_enabled: true, config_enabled: true }).ready).toBe(true)
-    expect(browserStreamReadiness(support, { build_enabled: false, config_enabled: true }).label).toBe('Not built')
+    expect(browserStreamReadiness(support, { build_enabled: false, config_enabled: true }).label).toBe('Not Built')
     expect(browserStreamReadiness({}, { build_enabled: true, config_enabled: true }).message).toContain('Missing')
   })
 
@@ -62,11 +62,11 @@ describe('Browser Stream support detection', () => {
   })
 
   it('maps app metadata to practical browser stream fit labels', () => {
-    expect(browserStreamAppFit({ name: 'Desktop', 'game-category': 'desktop' }).label).toBe('Best in browser')
-    expect(browserStreamAppFit({ name: 'Slay the Spire 2', 'game-category': 'cinematic' }).label).toBe('Good fit')
-    expect(browserStreamAppFit({ name: 'Racing Game', 'game-category': 'fast_action' }).label).toBe('Nova recommended')
-    expect(browserStreamAppFit({ name: 'SteamVR', 'game-category': 'vr' }).label).toBe('Nova recommended')
-    expect(browserStreamAppFit({ name: 'Unknown Game' }).label).toBe('Try in browser')
+    expect(browserStreamAppFit({ name: 'Desktop', 'game-category': 'desktop' }).label).toBe('Best in Browser')
+    expect(browserStreamAppFit({ name: 'Slay the Spire 2', 'game-category': 'cinematic' }).label).toBe('Good Fit')
+    expect(browserStreamAppFit({ name: 'Racing Game', 'game-category': 'fast_action' }).label).toBe('Nova Recommended')
+    expect(browserStreamAppFit({ name: 'SteamVR', 'game-category': 'vr' }).label).toBe('Nova Recommended')
+    expect(browserStreamAppFit({ name: 'Unknown Game' }).label).toBe('Try in Browser')
   })
 
   it('formats app select labels with fit guidance', () => {
@@ -74,7 +74,7 @@ describe('Browser Stream support detection', () => {
       name: 'Desktop',
       uuid: 'desktop',
       'game-category': 'desktop',
-    })).toBe('Desktop - Best in browser')
+    })).toBe('Desktop - Best in Browser')
   })
 
   it('provides practical stream profiles with a balanced fallback', () => {

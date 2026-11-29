@@ -1,12 +1,12 @@
 <template>
   <details ref="details" class="epic-setup" data-epic-private-setup :open="expanded" @toggle="expanded = $event.target.open" @keydown.esc.stop.prevent="close">
-    <summary ref="entry">Epic Private Stream setup</summary>
+    <summary ref="entry">Epic Private Stream Setup</summary>
     <section v-if="expanded" role="region" aria-labelledby="epic-setup-title">
-      <h3 id="epic-setup-title">Epic Private Stream setup</h3>
+      <h3 id="epic-setup-title">Epic Private Stream Setup</h3>
       <p>Open Epic on this PC and select Rescan Sources, then quit Epic completely. Repeat after Polaris restarts or Epic updates.</p>
-      <label for="epic-setup-game">Game to check</label>
+      <label for="epic-setup-game">Game to Check</label>
       <select id="epic-setup-game" v-model="chosen">
-        <option value="">Choose a game</option>
+        <option value="">Choose a Game</option>
         <option v-for="game in choices" :key="game.key" :value="game.key">{{ game.name }}</option>
       </select>
       <p>{{ presentation.message }}</p>
@@ -23,7 +23,7 @@
         </li>
       </ol>
       <div class="epic-setup-actions">
-        <button type="button" :aria-disabled="loading || scanning || switching" :aria-busy="loading" @click="retry">Check again</button>
+        <button type="button" :aria-disabled="loading || scanning || switching" :aria-busy="loading" @click="retry">Check Again</button>
         <button type="button" :aria-disabled="scanning || switching" :aria-busy="scanning" @click="rescan">Rescan Sources</button>
       </div>
       <p>These are sampled checks, not a reservation. Polaris checks again when you launch. A checklist receipt does not change launch permissions.</p>

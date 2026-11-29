@@ -6,6 +6,7 @@
 
 #ifdef __linux__
   #include <src/platform/linux/session_manager.h>
+  #include <src/process.h>
 
   #include <algorithm>
   #include <chrono>
@@ -200,32 +201,58 @@ TEST(SessionManagerUnlockTests, MissingSessionIdUsesAllSessionsLoginctlFallback)
 TEST(SessionManagerInhibitorTests, FallbackInhibitorIsHeldAndReleasedInsteadOfLeaking) {
   SessionManagerCommandHarness harness;
 
-  // The harness answers ScreenSaver.Inhibit with an empty cookie, which is what
-  // a headless or gamescope session looks like, so the fallback path runs.
-  ASSERT_TRUE(session_manager::inhibit_lock());
-  ASSERT_TRUE(session_manager::inhibitor_held_for_tests());
-
-  const auto pid = session_manager::inhibitor_pid_for_tests();
+  setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", 1);
+  auto inhibitor = session_manager::inhibit_lock();
+  ASSERT_TRUE(inhibitor);
+  const auto pid = inhibitor->fallback_pid_for_tests();
   ASSERT_GT(pid, 0);
-  EXPECT_EQ(0, kill(pid, 0)) << "inhibitor child should be running";
+  EXPECT_EQ(0, kill(pid, 0));
 
-  session_manager::release_lock();
-
-  EXPECT_FALSE(session_manager::inhibitor_held_for_tests());
-  EXPECT_EQ(-1, session_manager::inhibitor_pid_for_tests());
-  // Closing the anchor has to actually end the child. The previous
-  // implementation left `systemd-inhibit ... sleep infinity` running for the
-  // rest of the boot, on clean exits as well as crashes.
+  inhibitor.reset();
   EXPECT_EQ(-1, kill(pid, 0));
   EXPECT_EQ(ESRCH, errno);
 }
 
-TEST(SessionManagerInhibitorTests, ReleasingWithoutAnInhibitorIsHarmless) {
+TEST(SessionManagerInhibitorTests, AppEndReleasesProtectionHeldThroughPauseResumeAndStaleStop) {
   SessionManagerCommandHarness harness;
+  setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", 1);
+  proc::proc_t subject;
+  proc::ctx_t app {};
+  app.id = "745";
+  subject.set_running_app_for_tests(app);
+  auto inhibitor = session_manager::inhibit_lock();
+  ASSERT_TRUE(inhibitor);
+  const auto pid = inhibitor->fallback_pid_for_tests();
+  ASSERT_GT(pid, 0);
+  subject.set_session_inhibitor_for_tests(std::move(inhibitor));
 
-  ASSERT_FALSE(session_manager::inhibitor_held_for_tests());
-  session_manager::release_lock();
-  EXPECT_FALSE(session_manager::inhibitor_held_for_tests());
+  subject.pause();
+  EXPECT_EQ(0, kill(pid, 0));
+  subject.resume();
+  EXPECT_FALSE(subject.terminate_if([] { return false; }, {}));
+  EXPECT_EQ(0, kill(pid, 0));
+
+  subject.end_session(false, false);
+  EXPECT_EQ(-1, kill(pid, 0));
+  EXPECT_EQ(ESRCH, errno);
+}
+
+TEST(SessionManagerInhibitorTests, RetiringAnOlderOwnerLeavesTheNewOwnerAlive) {
+  SessionManagerCommandHarness harness;
+  setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", 1);
+  auto older = session_manager::inhibit_lock();
+  auto newer = session_manager::inhibit_lock();
+  ASSERT_TRUE(older && newer);
+  const auto old_pid = older->fallback_pid_for_tests();
+  const auto new_pid = newer->fallback_pid_for_tests();
+  ASSERT_GT(old_pid, 0);
+  ASSERT_GT(new_pid, 0);
+  ASSERT_NE(old_pid, new_pid);
+
+  older.reset();
+  EXPECT_EQ(-1, kill(old_pid, 0));
+  EXPECT_EQ(ESRCH, errno);
+  EXPECT_EQ(0, kill(new_pid, 0));
 }
 
 namespace {

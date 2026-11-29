@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "publisher": "Polaris",
+  "id": "library-summary",
+  "name": "Library by source",
+  "kind": "tool",
+  "group_by": "source"
+}

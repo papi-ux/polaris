@@ -181,6 +181,29 @@ namespace epic_library {
     return {false, {}, {"Epic installed-state metadata is unavailable. Open the desktop launcher first."}};
   }
 
+  std::optional<installation_t> resolve_saved(const std::vector<std::filesystem::path> &homes, const identity_t &identity) {
+    if (!valid_identity(identity) || homes.size() > 8) return {};
+    std::optional<installation_t> result;
+    for (const auto &home : homes) {
+      const auto root = home / ".local/share/com.epicgames.eglv2";
+      std::error_code ec;
+      if (!std::filesystem::exists(root,ec)) {
+        if (ec) return {};
+        continue;
+      }
+      // The launcher's journal records tombstones and directory collisions across
+      // installations. Validate it as a whole before accepting the requested row.
+      const auto snapshot = read_installations(root);
+      if (!snapshot.available) return {};
+      if (auto match = find(snapshot,identity)) {
+        if (result) return {};
+        result = std::move(match);
+      }
+    }
+    return result;
+  }
+
+#ifdef POLARIS_TESTS
   bool matches_heroic_catalog(const identity_t &i, std::string_view bytes, std::string *name) {
     try {
       if (!valid_identity(i) || bytes.empty() || bytes.size() > max_catalog) return false;
@@ -193,11 +216,13 @@ namespace epic_library {
     } catch (const std::exception &) { return false; }
   }
 
-  std::optional<identity_t> heroic_identity(const std::string &artifact, const std::vector<std::filesystem::path> &homes, std::string *name) {
+  std::optional<identity_t> heroic_identity(const std::string &artifact, const std::vector<std::filesystem::path> &homes, std::string *name, heroic_access_t access) {
     if (!id(artifact)) return {};
     std::optional<identity_t> found;
     std::string found_name;
-    for (const auto &home : homes) for (const auto &config : {home / ".config/heroic", home / ".var/app/com.heroicgameslauncher.hgl/config/heroic"}) {
+    for (const auto &home : homes) for (const bool flatpak : {false, true}) {
+      if (!(flatpak ? access.flatpak : access.native)) continue;
+      const auto config = home / (flatpak ? ".var/app/com.heroicgameslauncher.hgl/config/heroic" : ".config/heroic");
       const auto raw = bounded_read(config / "legendaryConfig/legendary/metadata" / (artifact + ".json"), max_catalog);
       if (!raw) continue;
       try {
@@ -215,7 +240,7 @@ namespace epic_library {
     return found;
   }
 
-  snapshot_t scan(const std::vector<std::filesystem::path> &homes) {
+  snapshot_t scan(const std::vector<std::filesystem::path> &homes, heroic_access_t access) {
     snapshot_t out;
     std::set<std::string> identities;
     for (const auto &home : homes) {
@@ -229,7 +254,7 @@ namespace epic_library {
       for (auto &game : s.games) {
         if (!identities.insert(key(game.identity)).second) return {false, {}, {"More than one Epic data root claims this title. Choose one launcher installation first."}};
         std::string name;
-        const auto catalog = heroic_identity(game.identity.artifact_id, homes, &name);
+        const auto catalog = heroic_identity(game.identity.artifact_id, homes, &name, access);
         if (catalog && *catalog == game.identity && !name.empty()) game.name = name;
         out.games.push_back(std::move(game));
       }
@@ -237,6 +262,7 @@ namespace epic_library {
     return out;
   }
 
+#endif
   bool same_snapshot(const snapshot_t &a, const snapshot_t &b) {
     if (!a.available || !b.available || a.games.size() != b.games.size() || a.warnings != b.warnings) return false;
     auto left = a.games, right = b.games;

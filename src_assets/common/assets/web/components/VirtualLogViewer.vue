@@ -9,17 +9,17 @@
         <span v-if="paused" class="rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-warning-bright">Paused</span>
         <span v-else-if="followTail" class="rounded-full border border-success/25 bg-success/10 px-2 py-0.5 text-success">Following</span>
       </div>
-      <div class="flex items-center gap-1.5">
-        <button class="rounded-md border border-storm/20 bg-void/60 px-2 py-1 text-[11px] text-storm transition-colors hover:border-storm/40 hover:text-silver" @click="followTail = !followTail">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button class="focus-ring compact-action border-storm/20 bg-void/60 text-support hover:border-storm/40 hover:text-silver" @click="followTail = !followTail">
           {{ followTail ? 'Unfollow' : 'Follow' }}
         </button>
-        <button class="rounded-md border border-storm/20 bg-void/60 px-2 py-1 text-[11px] text-storm transition-colors hover:border-storm/40 hover:text-silver" @click="togglePause">
+        <button class="focus-ring compact-action border-storm/20 bg-void/60 text-support hover:border-storm/40 hover:text-silver" @click="togglePause">
           {{ paused ? 'Resume' : 'Pause' }}
         </button>
-        <button class="rounded-md border border-storm/20 bg-void/60 px-2 py-1 text-[11px] text-storm transition-colors hover:border-storm/40 hover:text-silver" @click="scrollToBottom">
+        <button class="focus-ring compact-action border-storm/20 bg-void/60 text-support hover:border-storm/40 hover:text-silver" @click="scrollToBottom">
           Bottom
         </button>
-        <button class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-storm/20 bg-void/60 text-storm transition-colors hover:border-storm/40 hover:text-ice" aria-label="Copy visible log lines" @click="$emit('copy')">
+        <button class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-storm/20 bg-void/60 text-storm transition-colors hover:border-storm/40 hover:text-ice" aria-label="Copy Visible Log Lines" @click="$emit('copy')">
           <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
         </button>
       </div>
@@ -27,7 +27,7 @@
     <div
       ref="scrollContainer"
       role="log"
-      aria-label="Polaris runtime logs"
+      aria-label="Polaris Runtime Logs"
       class="overflow-auto font-mono text-xs text-silver scrollbar-hidden"
       :style="{ height: containerHeight + 'px', paddingTop: '3rem' }"
       @scroll="onScroll"
