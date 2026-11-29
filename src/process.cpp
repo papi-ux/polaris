@@ -13998,12 +13998,28 @@ namespace proc {
     return true;
   }
 
+  namespace {
+    // Orders the reload that publishes a new library artwork index against the console and
+    // autofill threads that read it. libstdc++ 15 deprecates the std::atomic_load and
+    // std::atomic_store overloads for shared_ptr, which locked internally to the same effect.
+    std::mutex &library_artwork_index_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+  }  // namespace
+
   void proc_t::reload_configuration(proc_t &&parsed) {
     auto &sync = session_lifecycle_sync();
     std::lock_guard<std::recursive_mutex> lifecycle_lock(sync.mutex);
     _env = std::move(parsed._env);
     _apps = std::move(parsed._apps);
-    std::atomic_store(&_library_artwork_index, std::move(parsed._library_artwork_index));
+    auto index = std::move(parsed._library_artwork_index);
+    {
+      std::lock_guard<std::mutex> index_lock(library_artwork_index_mutex());
+      _library_artwork_index.swap(index);
+    }
+    // The replaced index is released here, outside the lock.
+    index.reset();
     library_catalog::autofill::notify();
   }
 
@@ -14237,7 +14253,8 @@ namespace proc {
   }
 
   std::shared_ptr<const library_artwork_index_t> proc_t::library_artwork_index() const {
-    return std::atomic_load(&_library_artwork_index);
+    std::lock_guard<std::mutex> index_lock(library_artwork_index_mutex());
+    return _library_artwork_index;
   }
 
   std::vector<ctx_t> proc_t::get_apps() const {
