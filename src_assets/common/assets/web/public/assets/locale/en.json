@@ -1018,6 +1018,7 @@
     "restart_error": "Failed to request Polaris restart.",
     "server_cmd": "Server Commands",
     "server_cmd_desc": "Configure a list of commands to be executed when called from client during streaming.",
+    "beat_times_lookup": "Completion estimates (legacy preference)",
     "keep_desktop_steam_running": "Keep Desktop Steam Running After End Session",
     "keep_desktop_steam_running_desc": "Leaves Steam open after ending the game this stream launched in Host Virtual Display or Mirror Host Desktop.",
     "host_sleep_enabled": "Allow Clients to Sleep This Host",
