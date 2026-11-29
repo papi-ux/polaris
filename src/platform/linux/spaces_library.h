@@ -9,8 +9,12 @@
 #include <vector>
 
 namespace multiseat::spaces {
+  // The host's library reader may grant artwork access for one title in this Space.
+  // The serialized scanner response contains only target and name.
+  enum class artwork_access_e { cache_only, steam_library_assets };
   struct library_game_t {
     std::string target, name;
+    artwork_access_e artwork_access = artwork_access_e::cache_only;
     bool operator==(const library_game_t &) const = default;
   };
   struct library_t {

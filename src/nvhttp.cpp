@@ -6075,6 +6075,7 @@ namespace nvhttp {
     struct space_entry_t {
       std::string target;
       std::string launcher;  ///< the Space's family, when the entry is the one that opens its launcher
+      bool may_fetch_steam_artwork;
     };
 
     /** One entry of a Space's library, for a client that may see that Space now. */
@@ -6090,14 +6091,16 @@ namespace nvhttp {
       // read, so its poster has to answer then too. A title exists only in a
       // library that was read.
       const bool launcher = !snapshot->launcher_target.empty() && game->target == snapshot->launcher_target;
-      if (!launcher && (!snapshot->library.available ||
-            std::none_of(snapshot->library.games.begin(), snapshot->library.games.end(),
-              [&](const auto &entry) { return entry.target == game->target; }))) return std::nullopt;
+      const auto &games = snapshot->library.games;
+      const auto title = std::find_if(games.begin(), games.end(), [&](const auto &entry) { return entry.target == game->target; });
+      if (!launcher && (!snapshot->library.available || title == games.end())) return std::nullopt;
       if (resolve_authorized_client(current) != current || multiseat::installed_profile_service() != service) return std::nullopt;
       const auto access = service->client_spaces(current->uuid);
       if (std::none_of(access.spaces.begin(), access.spaces.end(),
           [&](const auto &space) { return space.id == game->profile; })) return std::nullopt;
-      return space_entry_t {game->target, launcher ? snapshot->family : std::string {}};
+      const bool may_fetch = !launcher && snapshot->family == "steam" &&
+        title->artwork_access == multiseat::spaces::artwork_access_e::steam_library_assets;
+      return space_entry_t {game->target, launcher ? snapshot->family : std::string {}, may_fetch};
     }
   }  // namespace
 
@@ -6144,12 +6147,48 @@ namespace nvhttp {
   profile_api_response_t profile_artwork_resolve_request(const crypto::p_named_cert_t &candidate,
       std::string_view identity, const std::filesystem::path &appdata,
       const game_artwork::providers::transport_t &transport) {
-    const auto target = profile_artwork_target(candidate, identity);
-    auto reject = [] { return profile_api_response_t{404, {{"status", false}}}; };
-    if (!target) return reject();
-    auto manifest = profile_artwork_manifest(appdata,identity,*target);
-    manifest["resolution"] = {{"status","healthy"},{"requested_kinds",nlohmann::json::array()},
-                              {"remaining_kinds",nlohmann::json::array()}};
+    namespace providers = game_artwork::providers;
+    const auto reject = [] { return profile_api_response_t{404, {{"status", false}}}; };
+    const auto entry = authorized_space_entry(candidate, identity);
+    if (!entry || !entry->launcher.empty()) return reject();
+    const auto cache_id = profile_artwork_cache_id(entry->target);
+    if (!cache_id) return reject();
+    const auto cache = appdata / "spaces-library-artwork";
+    const auto may_fetch = [&] {
+      const auto current = authorized_space_entry(candidate, identity);
+      return current && current->target == entry->target && current->may_fetch_steam_artwork &&
+        game_artwork::automatic_artwork_lookup_enabled(cache, *cache_id);
+    };
+    // Check the same pairing, Space, title and host grant on both sides of each
+    // provider call. A revoked response must never be handed to the cache writer.
+    const providers::transport_t authorized_transport = [&](const providers::request_t &request, std::uintmax_t limit)
+        -> std::optional<providers::transport_response_t> {
+      if (!may_fetch()) return std::nullopt;
+      auto response = transport(request, limit);
+      if (!may_fetch()) return std::nullopt;
+      return response;
+    };
+    const bool online = transport && entry->may_fetch_steam_artwork && may_fetch();
+    auto plan = online ? providers::plan_steam_library_assets(entry->target, authorized_transport) :
+                         providers::plan_steam_assets(entry->target);
+    auto requested = nlohmann::json::array();
+    std::erase_if(plan, [&](const auto &item) {
+      if (!item.kind || game_artwork::find_cached_asset(cache, *cache_id, *item.kind)) return true;
+      const auto kind = std::string(game_artwork::kind_name(*item.kind));
+      if (std::find(requested.begin(), requested.end(), kind) == requested.end()) requested.push_back(kind);
+      return false;
+    });
+    if (online) (void) providers::execute_download_plan(cache, *cache_id, plan, authorized_transport);
+    if (profile_artwork_target(candidate, identity) != entry->target) return reject();
+    auto manifest = profile_artwork_manifest(appdata, identity, entry->target);
+    auto remaining = nlohmann::json::array();
+    for (const auto &kind : requested) {
+      if (!manifest["assets"].contains(kind.get<std::string>())) remaining.push_back(kind);
+    }
+    manifest["resolution"] = {
+      {"status", requested.empty() ? "healthy" : remaining.empty() ? "updated" : "partial_failure"},
+      {"requested_kinds", std::move(requested)}, {"remaining_kinds", std::move(remaining)},
+    };
     return {200, std::move(manifest)};
   }
 
@@ -10582,9 +10621,8 @@ namespace nvhttp {
     };
 
 #ifdef __linux__
-    // Space artwork is requested explicitly by the client. Library enumeration
-    // remains local-only. Only installed, permitted Steam IDs reach the existing
-    // allowlisted provider and bounded image cache; no profile paths are served.
+    // An authorized Space entry may read its launcher's bundled poster or
+    // a validated cached title image. Neither GET nor enumeration starts a download.
     auto polarisSpaceArtwork = [](resp_https_t response, req_https_t request) {
       const auto client = get_verified_cert(request);
       const std::string prefix = "/polaris/v1/games/";
@@ -10638,7 +10676,8 @@ namespace nvhttp {
       const std::string prefix = "/polaris/v1/games/";
       const auto split = request->path.find("/space-artwork/", prefix.size());
       const auto identity = request->path.substr(prefix.size(), split - prefix.size());
-      const auto result = profile_artwork_resolve_request(client, identity, platf::appdata(), make_artwork_transport(""));
+      // The reviewed catalog reads local host artwork. It supplies no remote Space provider.
+      const auto result = profile_artwork_resolve_request(client, identity, platf::appdata(), {});
       SimpleWeb::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
       headers.emplace("Cache-Control", "no-store");

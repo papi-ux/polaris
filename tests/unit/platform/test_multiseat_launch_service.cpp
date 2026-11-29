@@ -1257,6 +1257,15 @@ namespace {
       ASSERT_TRUE(client);
       ASSERT_TRUE(install_profile_launch_service(service));
     }
+    void install_steam_library(spaces::library_reader_t reader) {
+      uninstall_profile_launch_service(service);
+      ASSERT_TRUE(service->shutdown(2s));
+      state->library = std::move(reader);
+      service = std::make_shared<profile_launch_service_t>(std::make_unique<controller_t>(state,
+        std::vector<profile_summary_t>{{"profile-a", "Alex", {"client-a"}, "steam", false, {}, true}}), 2s);
+      ASSERT_TRUE(install_profile_launch_service(service));
+    }
+
     void TearDown() override {
       MultiseatLaunchService::TearDown();
       nvhttp::reset_pairing_state_for_tests();
@@ -1960,24 +1969,57 @@ namespace {
     EXPECT_TRUE(service->routes_client("client-a"));
   }
 
+  TEST_F(MultiseatProfileHttp, SpaceArtworkWithoutProviderPreservesTheCacheAndReportsMissingKinds) {
+    using namespace game_artwork;
+    const auto library = spaces::decode_library(R"({"schema":1,"games":[{"target":"870780","name":"Control"}]})");
+    ASSERT_TRUE(library);
+    EXPECT_FALSE(spaces::decode_library(R"({"schema":1,"games":[{"target":"870780","name":"Control","artwork_access":"steam_library_assets"}]})"));
+    ASSERT_NO_FATAL_FAILURE(install_steam_library([library](std::string_view) { return *library; }));
+    const auto cache = root / "spaces-library-artwork";
+    const auto id = "53504143-4553-4000-8000-000000870780";
+    const auto poster = cache_asset_path(cache, id, kind_e::poster, source_e::override, ".jpg");
+    ASSERT_TRUE(poster);
+    std::filesystem::create_directories(poster->parent_path());
+    { std::ofstream file(*poster, std::ios::binary); file.write("\xff\xd8\xff\xe0\x01", 5); }
+    const auto before = current_manifest(cache, id);
+    ASSERT_TRUE(before.at("assets").contains("poster"));
+    const auto title = "space.profile-a.870780";
+    const auto offline = nvhttp::profile_artwork_resolve_request(client, title, root, {});
+    ASSERT_EQ(offline.status, 200);
+    const auto &body = offline.body;
+    RecordProperty("cached_revision", before.at("revision").dump());
+    RecordProperty("offline_revision", body.at("revision").dump());
+    EXPECT_EQ(body.at("revision"), before.at("revision"));
+    EXPECT_EQ(body.at("assets").at("poster").at("url"), "/polaris/v1/games/space.profile-a.870780/space-artwork/poster");
+    EXPECT_EQ(body.at("resolution").at("status"), "partial_failure");
+    const auto missing = nlohmann::json::array({"hero", "logo"});
+    EXPECT_EQ(body.at("resolution").at("requested_kinds"), missing);
+    EXPECT_EQ(body.at("resolution").at("remaining_kinds"), missing);
+    unsigned requests = 0;
+    const auto without_grant = nvhttp::profile_artwork_resolve_request(client, title, root,
+      [&](const providers::request_t &, std::uintmax_t) -> std::optional<providers::transport_response_t> {
+        ++requests; return std::nullopt;
+      });
+    EXPECT_EQ(without_grant.body, body);
+    EXPECT_EQ(requests, 0U);
+    EXPECT_EQ(current_manifest(cache, id), before);
+  }
+
   TEST_F(MultiseatProfileHttp, SpaceArtworkRefreshPreservesCachedKindsAndRetriesOnlyFailures) {
-    uninstall_profile_launch_service(service); ASSERT_TRUE(service->shutdown(2s));
-    state->library = [](std::string_view) {
-      return spaces::library_t{true, {{"870780", "Control"}, {"epic.AlanWake2", "Alan Wake 2"}}};
-    };
-    service = std::make_shared<profile_launch_service_t>(std::make_unique<controller_t>(state,
-      std::vector<profile_summary_t>{{"profile-a", "Alex", {"client-a"}, "steam", false, {}, true}}), 2s);
-    ASSERT_TRUE(install_profile_launch_service(service));
-    char pattern[] = "/tmp/polaris-space-artwork-XXXXXX";
-    const auto created = ::mkdtemp(pattern); ASSERT_NE(created, nullptr);
-    const std::filesystem::path root(created);
-    const auto cleanup = util::fail_guard([&] { std::filesystem::remove_all(root); });
+    ASSERT_NO_FATAL_FAILURE(install_steam_library([](std::string_view) {
+      return spaces::library_t{true, {{"870780", "Control", spaces::artwork_access_e::steam_library_assets},
+                                      {"epic.AlanWake2", "Alan Wake 2"}}};
+    }));
     using namespace game_artwork;
     std::vector<kind_e> calls;
+    unsigned metadata_requests = 0;
     bool fail_hero = true;
     providers::transport_t transport = [&](const providers::request_t &request, std::uintmax_t limit)
         -> std::optional<providers::transport_response_t> {
-      if (request.operation == providers::operation_e::list) return std::nullopt;
+      if (request.operation == providers::operation_e::list) {
+        ++metadata_requests;
+        return std::nullopt;
+      }
       EXPECT_EQ(limit, maximum_asset_bytes);
       calls.push_back(*request.kind);
       if (fail_hero && request.kind == kind_e::hero) return std::nullopt;
@@ -1992,8 +2034,12 @@ namespace {
     }
     EXPECT_EQ(nvhttp::profile_artwork_resolve_request(nullptr, "space.profile-a.870780", root, transport).status, 404);
     EXPECT_TRUE(calls.empty());
+    EXPECT_EQ(metadata_requests, 0U);
     const auto first = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root, transport);
     ASSERT_EQ(first.status, 200);
+    RecordProperty("partial_revision", first.body.at("revision").dump());
+    EXPECT_EQ(calls, (std::vector<kind_e>{kind_e::poster, kind_e::hero, kind_e::logo}));
+    EXPECT_EQ(first.body["resolution"]["requested_kinds"], nlohmann::json::array({"poster", "hero", "logo"}));
     EXPECT_EQ(first.body["resolution"]["status"], "partial_failure");
     EXPECT_EQ(first.body["resolution"]["remaining_kinds"], nlohmann::json::array({"hero"}));
     EXPECT_EQ(first.body["assets"]["poster"]["url"], "/polaris/v1/games/space.profile-a.870780/space-artwork/poster");
@@ -2001,11 +2047,16 @@ namespace {
     EXPECT_EQ(first.body.dump().find("53504143"), std::string::npos);
     calls.clear(); fail_hero = false;
     const auto second = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root, transport);
+    RecordProperty("updated_revision", second.body.at("revision").dump());
+    EXPECT_EQ(second.body["resolution"]["requested_kinds"], nlohmann::json::array({"hero"}));
     EXPECT_EQ(second.body["resolution"]["status"], "updated");
     EXPECT_EQ(calls, std::vector<kind_e>{kind_e::hero});
     EXPECT_NE(first.body["revision"], second.body["revision"]);
     calls.clear();
     const auto third = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root, transport);
+    RecordProperty("healthy_revision", third.body.at("revision").dump());
+    RecordProperty("metadata_requests_after_warm_read", metadata_requests);
+    EXPECT_EQ(third.body["resolution"]["requested_kinds"], nlohmann::json::array());
     EXPECT_EQ(third.body["resolution"]["status"], "healthy");
     EXPECT_EQ(third.body["revision"], second.body["revision"]);
     EXPECT_TRUE(calls.empty());
@@ -2014,33 +2065,56 @@ namespace {
     ASSERT_TRUE(poster);
     { std::ofstream output(*poster); output << "invalid image"; }
     const auto repaired = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root, transport);
+    RecordProperty("total_metadata_requests", metadata_requests);
+    EXPECT_EQ(repaired.body["resolution"]["requested_kinds"], nlohmann::json::array({"poster"}));
     EXPECT_EQ(repaired.body["resolution"]["status"], "updated");
     EXPECT_EQ(calls, std::vector<kind_e>{kind_e::poster});
     EXPECT_EQ(state->begins.load(), 0U);
   }
 
   TEST_F(MultiseatProfileHttp, SpaceArtworkRefreshRechecksPermissionAfterDownload) {
-    uninstall_profile_launch_service(service); ASSERT_TRUE(service->shutdown(2s));
-    state->library = [](std::string_view) { return spaces::library_t{true, {{"870780", "Control"}}}; };
-    service = std::make_shared<profile_launch_service_t>(std::make_unique<controller_t>(state,
-      std::vector<profile_summary_t>{{"profile-a", "Alex", {"client-a"}, "steam", false, {}, true}}), 2s);
-    ASSERT_TRUE(install_profile_launch_service(service));
-    char pattern[] = "/tmp/polaris-space-artwork-revoke-XXXXXX";
-    const auto created = ::mkdtemp(pattern); ASSERT_NE(created, nullptr);
-    const std::filesystem::path root(created);
-    const auto cleanup = util::fail_guard([&] { std::filesystem::remove_all(root); });
+    ASSERT_NO_FATAL_FAILURE(install_steam_library([](std::string_view) { return spaces::library_t{true,
+      {{"870780", "Control", spaces::artwork_access_e::steam_library_assets}}}; }));
     bool revoked = false;
+    unsigned downloads = 0;
     const auto result = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root,
       [&](const game_artwork::providers::request_t &request, std::uintmax_t)
           -> std::optional<game_artwork::providers::transport_response_t> {
         if (request.operation == game_artwork::providers::operation_e::list) return std::nullopt;
+        ++downloads;
         if (!revoked) { EXPECT_TRUE(nvhttp::unpair_client(client->uuid)); revoked = true; }
         return game_artwork::providers::transport_response_t{200, {0xff, 0xd8, 0xff, 0xe0, 1}, request.url};
       });
     EXPECT_TRUE(revoked);
+    EXPECT_EQ(downloads, 1U);
     EXPECT_EQ(result.status, 404);
     EXPECT_FALSE(result.body.contains("assets"));
+    EXPECT_TRUE(game_artwork::scan_cached_assets(root / "spaces-library-artwork",
+      "53504143-4553-4000-8000-000000870780").empty());
     EXPECT_EQ(state->begins.load(), 0U);
+  }
+
+  TEST_F(MultiseatProfileHttp, SpaceArtworkStopsWhenTheHostWithdrawsTheTitleGrant) {
+    using namespace game_artwork;
+    using grant_e = spaces::artwork_access_e;
+    auto grant = std::make_shared<grant_e>(grant_e::steam_library_assets);
+    ASSERT_NO_FATAL_FAILURE(install_steam_library([grant](std::string_view) {
+      return spaces::library_t{true, {{"870780", "Control", *grant}}};
+    }));
+    unsigned downloads = 0;
+    const auto result = nvhttp::profile_artwork_resolve_request(client, "space.profile-a.870780", root,
+      [&](const providers::request_t &request, std::uintmax_t) -> std::optional<providers::transport_response_t> {
+        if (request.operation == providers::operation_e::list) return std::nullopt;
+        ++downloads;
+        *grant = grant_e::cache_only;
+        return providers::transport_response_t{200, {0xff, 0xd8, 0xff, 0xe0, 1}, request.url};
+      });
+    EXPECT_EQ(downloads, 1U);
+    ASSERT_EQ(result.status, 200);
+    EXPECT_TRUE(result.body.at("assets").empty());
+    EXPECT_EQ(result.body.at("resolution").at("status"), "partial_failure");
+    EXPECT_EQ(result.body.at("resolution").at("remaining_kinds"), nlohmann::json::array({"poster", "hero", "logo"}));
+    EXPECT_TRUE(scan_cached_assets(root / "spaces-library-artwork", "53504143-4553-4000-8000-000000870780").empty());
   }
 
   TEST_F(MultiseatProfileHttp, SpaceLibrariesAndArtworkRequireCurrentPerSpaceAccess) {
