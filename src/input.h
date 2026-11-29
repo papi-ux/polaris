@@ -25,6 +25,9 @@ namespace input {
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init();
 
   bool probe_gamepads();
+#ifdef __linux__
+  void prepare_x11_mirror_keyboard();
+#endif
 
   /**
    * @brief Create controller 0 before the app launches.

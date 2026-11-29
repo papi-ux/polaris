@@ -20,6 +20,7 @@
 #include <src/prelaunch_transition.h>
 #include <src/process.h>
 #include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/tailscale_connection.h>
 #include <src/utility.h>
 #include <src/uuid.h>
@@ -1422,6 +1423,36 @@ TEST_F(LaunchDesktopSteamTest, AdmittedPyroWaveOwnerKeepsSdrOfferWithPairedHdrOn
   EXPECT_EQ(proc::proc.prepare_capture_for_admitted_launch(resume), 503);
   EXPECT_EQ(resume->pyrowave_sdr_source, owner.pyrowave_sdr_source);
   EXPECT_GT(proc::proc.running(), 0);
+}
+
+TEST_F(LaunchDesktopSteamTest, MirrorKeyboardFollowsTheAdmittedDesktopEvenWithoutAMirrorRequest) {
+  console_return_launch_t owned;
+  ASSERT_NO_FATAL_FAILURE(owned.prepare());
+  // Stand in for the canonical selection execute_impl stores on the live app.
+  owned.launch->expected_stream_mode = "desktop_display";
+  owned.launch->mirror_desktop = false;
+  auto check = [&](const std::shared_ptr<rtsp_stream::launch_session_t> &connection, bool expected) {
+    // This check exercises admission and stream allocation without starting media.
+    connection->input_only = true;
+    connection->perm = crypto::PERM::_game_control;
+    connection->gcm_key.resize(16);
+    connection->iv.resize(16);
+    ASSERT_EQ(proc::proc.prepare_capture_for_admitted_launch(connection), 0);
+    stream::config_t config {};
+    const auto session = stream::session::alloc(config, *connection);
+    ASSERT_TRUE(session);
+    EXPECT_EQ(stream::session::has_mirror_keyboard(*session), expected);
+  };
+  check(owned.launch, true);
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  check(resume, true);
+  resume->watch_only = true;
+  check(resume, false);
+  owned.launch->expected_stream_mode = "headless_stream";
+  resume->watch_only = false;
+  resume->mirror_desktop = true;
+  resume->expected_stream_mode = "desktop_display";
+  check(resume, false);
 }
 
 TEST_F(LaunchDesktopSteamTest, ResumeInheritsNativeInputRouteBeforeRtspPublication) {

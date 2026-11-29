@@ -8842,6 +8842,10 @@ namespace proc {
       // A resume/viewer joins the admitted app's effective input route, even
       // when its request has different defaults or capture is already active.
       launch_session->input_capabilities = authoritative_launch->input_capabilities;
+      // A host-default desktop stream can have no mirror request bit. execute_impl
+      // froze the actual selection on the owning generation, also for legacy clients.
+      launch_session->input_capabilities.mirror_desktop_keyboard =
+        authoritative_launch->expected_stream_mode == stream_display_policy::k_desktop_display;
       if (launch_session != authoritative_launch) {
         // execute_impl already checked the owner's raw request before startup. Its
         // enable_hdr now includes the paired profile. A reconnect has a new request.

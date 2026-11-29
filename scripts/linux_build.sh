@@ -259,6 +259,7 @@ function add_debian_based_deps() {
     "libxcb-res0-dev"  # X11: the client pid behind a private app's windows
     "libxcb-shm0-dev"  # X11
     "libxcb-xfixes0-dev"  # X11
+    "libxcb-xinput-dev"  # X11 keyboard hotplug
     "libxcb1-dev"  # X11
     "libxfixes-dev"  # X11
     "libxrandr-dev"  # X11

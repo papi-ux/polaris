@@ -1330,6 +1330,9 @@ namespace platf {
   void scroll(input_t &input, int distance);
   void hscroll(input_t &input, int distance);
   void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
+#ifdef __linux__
+  void prepare_x11_mirror_keyboard(input_t &input);
+#endif
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   void unicode(input_t &input, char *utf8, int size);
 

@@ -111,6 +111,8 @@ namespace stream {
     bool has_controllers(const session_t& session);
     bool update_device_info(session_t& session, const std::string& name, const crypto::PERM& newPerm);
 #ifdef __linux__
+    /** @brief Whether this Mirror Desktop connection can send keys to the host seat. */
+    bool has_mirror_keyboard(const session_t &session);
     enum class multiseat_input_bind_status_e {
       bound,
       invalid_session_state,

@@ -90,9 +90,10 @@ namespace platf {
       return &*mouse;
     }
 
-    inputtino::Result<inputtino::Keyboard> *ensure_keyboard() {
+    inputtino::Keyboard *ensure_keyboard(bool preparing = false) {
+      std::scoped_lock lock {keyboard_mutex};
       if (!keyboard) {
-        keyboard.emplace(inputtino::Keyboard::create({
+        auto device = inputtino::Keyboard::create({
           .name = "Polaris Keyboard passthrough",
           .vendor_id = 0xBEEF,
           .product_id = 0xDEAD,
@@ -101,13 +102,16 @@ namespace platf {
             config::input.client_keyboard_mouse_seat_isolation,
             "keyboard"
           ),
-        }));
-        if (!*keyboard) {
-          BOOST_LOG(warning) << "Unable to create virtual keyboard: " << keyboard->getErrorMessage();
+        });
+        if (!device) {
+          BOOST_LOG(warning) << "Unable to create virtual keyboard: " << device.getErrorMessage();
+          // A transient error during admission must leave the first real key free to retry.
+          if (preparing) return nullptr;
         }
-        warn_if_seat_isolation_inert(*keyboard, "keyboard");
+        warn_if_seat_isolation_inert(device, "keyboard");
+        keyboard.emplace(std::move(device));
       }
-      return &*keyboard;
+      return *keyboard ? &**keyboard : nullptr;
     }
 
     wayland_virtual_input_t &wayland_input = labwc_input();
@@ -117,6 +121,7 @@ namespace platf {
 
     // All devices are wrapped in Result because it might be that we aren't able to create them (ex: udev permission denied)
     std::optional<inputtino::Result<inputtino::Mouse>> mouse;
+    std::mutex keyboard_mutex;
     std::optional<inputtino::Result<inputtino::Keyboard>> keyboard;
 
     /**

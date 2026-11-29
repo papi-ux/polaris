@@ -47,9 +47,13 @@ void await_destroyed() {
 
 // Run the actual pinned implementation. Only uinput creation and event writes
 // are replaced; the repeat thread, key state, moves, and destruction are real.
+static const char *reported_node = nullptr;
+static const char *keyboard_devnode(libevdev_uinput *) { return reported_node; }
+#define libevdev_uinput_get_devnode keyboard_devnode
 #define libevdev_uinput_write_event fixture::write_event
 #include POLARIS_TEST_KEYBOARD_SOURCE
 #undef libevdev_uinput_write_event
+#undef libevdev_uinput_get_devnode
 #undef open
 #undef ioctl
 #undef close
@@ -82,6 +86,9 @@ int main(int argc, char **argv) {
       // Closing an idle keyboard must wake a long repeat delay immediately.
       auto result = inputtino::Keyboard::create({}, 60000);
       require(bool(result), "create failed");
+      require((*result).get_nodes().empty(), "libevdev could not identify the keyboard node");
+      reported_node = "/dev/input/event27";
+      require((*result).get_nodes() == std::vector<std::string>{reported_node}, "lost keyboard node identity");
       auto keyboard = std::make_unique<inputtino::Keyboard>(std::move(*result));
       std::this_thread::sleep_for(20ms);
       const auto start = std::chrono::steady_clock::now();

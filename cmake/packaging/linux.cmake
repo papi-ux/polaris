@@ -217,6 +217,7 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             libwayland-client0, \
             libx11-6, \
             libxcb-res0, \
+            libxcb-xinput0, \
             miniupnpc, \
             openssl | libssl3, \
             wlr-randr, \

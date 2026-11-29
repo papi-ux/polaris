@@ -2,6 +2,9 @@
  * @file src/platform/linux/input/inputtino_keyboard.cpp
  * @brief Definitions for inputtino keyboard input handling.
  */
+#include <cstdlib>
+#include <string_view>
+
 // lib includes
 #include <boost/locale.hpp>
 #include <inputtino/input.hpp>
@@ -13,9 +16,35 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/platform/linux/misc.h"
+#ifdef POLARIS_BUILD_X11_XINPUT
+  #include "src/platform/linux/x11_keyboard.h"
+#endif
 #include "src/utility.h"
 
 using namespace std::literals;
+
+namespace platf {
+  void prepare_x11_mirror_keyboard(input_t &input) {
+    auto *raw = static_cast<input_raw_t *>(input.get());
+    const auto *session_type = std::getenv("XDG_SESSION_TYPE");
+    if (window_system != window_system_e::X11 || std::getenv("WAYLAND_DISPLAY") ||
+        (session_type && std::string_view(session_type) == "wayland") ||
+        config::input.client_keyboard_mouse_seat_isolation ||
+        raw->wayland_input.should_block_host_fallback() || raw->ei_input.should_block_host_fallback()) {
+      return;
+    }
+    // Use the same service-owned device as update() and unicode(). A reconnect
+    // checks it again, and ending a viewing connection cannot destroy it.
+    if (auto *keyboard = raw->ensure_keyboard(true)) {
+#ifdef POLARIS_BUILD_X11_XINPUT
+      if (!wait_for_x11_keyboard(keyboard->get_nodes())) {
+        BOOST_LOG(warning) << "X11 Mirror Desktop keyboard registered; Xorg attachment could not be confirmed"sv;
+      }
+#endif
+    }
+  }
+}  // namespace platf
 
 namespace platf::keyboard {
 
@@ -160,12 +189,11 @@ namespace platf::keyboard {
       return;
     }
 
-    auto *keyboard = raw->ensure_keyboard();
-    if (*keyboard) {
+    if (auto *keyboard = raw->ensure_keyboard()) {
       if (release) {
-        (**keyboard).release(modcode);
+        keyboard->release(modcode);
       } else {
-        (**keyboard).press(modcode);
+        keyboard->press(modcode);
       }
     }
   }
@@ -190,13 +218,12 @@ namespace platf::keyboard {
       return;
     }
 
-    auto *keyboard = raw->ensure_keyboard();
-    if (*keyboard) {
+    if (auto *keyboard = raw->ensure_keyboard()) {
       /* pressing <CTRL> + <SHIFT> + U */
-      (**keyboard).press(0xA2);  // LEFTCTRL
-      (**keyboard).press(0xA0);  // LEFTSHIFT
-      (**keyboard).press(0x55);  // U
-      (**keyboard).release(0x55);  // U
+      keyboard->press(0xA2);  // LEFTCTRL
+      keyboard->press(0xA0);  // LEFTSHIFT
+      keyboard->press(0x55);  // U
+      keyboard->release(0x55);  // U
 
       /* input each HEX character */
       for (auto &ch : hex_unicode) {
@@ -206,14 +233,14 @@ namespace platf::keyboard {
         if (keycode == -1 || wincode == key_mappings.end()) {
           BOOST_LOG(warning) << "Unicode, unable to find keycode for: "sv << ch;
         } else {
-          (**keyboard).press(wincode->second);
-          (**keyboard).release(wincode->second);
+          keyboard->press(wincode->second);
+          keyboard->release(wincode->second);
         }
       }
 
       /* releasing <SHIFT> and <CTRL> */
-      (**keyboard).release(0xA0);  // LEFTSHIFT
-      (**keyboard).release(0xA2);  // LEFTCTRL
+      keyboard->release(0xA0);  // LEFTSHIFT
+      keyboard->release(0xA2);  // LEFTCTRL
     }
   }
 }  // namespace platf::keyboard

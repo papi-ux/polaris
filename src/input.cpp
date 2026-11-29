@@ -2134,6 +2134,14 @@ namespace input {
     return true;
   }
 
+#ifdef __linux__
+  void prepare_x11_mirror_keyboard() {
+    if (platf_input && config::input.keyboard) {
+      platf::prepare_x11_mirror_keyboard(platf_input);
+    }
+  }
+#endif
+
   controller_touch_point_t controller_touch_point(float x, std::uint32_t pointer_id, std::uint8_t touchpad_index, bool dual_touchpad) {
     if (!dual_touchpad) {
       return {x, pointer_id};

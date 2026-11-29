@@ -164,7 +164,9 @@ namespace {
   }
 
   std::shared_ptr<stream::session_t> stream_for(
-    const moonlight_launch_selection_key_t &key
+    const moonlight_launch_selection_key_t &key,
+    bool mirror_desktop = false, bool watch_only = false,
+    crypto::PERM permission = crypto::PERM::_game_control
   ) {
     stream::config_t config {};
     rtsp_stream::launch_session_t launch {};
@@ -177,8 +179,9 @@ namespace {
                        std::to_string(key.launch_session_id) + "-" +
                        std::to_string(key.lifecycle_generation);
     launch.session_token = "test-token";
-    launch.perm = crypto::PERM::_game_control;
-    launch.watch_only = false;
+    launch.perm = permission;
+    launch.watch_only = watch_only;
+    launch.input_capabilities.mirror_desktop_keyboard = mirror_desktop;
     return stream::session::alloc(config, launch);
   }
 
@@ -218,6 +221,18 @@ namespace {
       moonlight_session_activation_status_e::not_installed
     );
     EXPECT_FALSE(stream::session::multiseat_input_bound(*session));
+  }
+
+  TEST(MultiseatMoonlightActivation, OnlyAKeyboardCapableMirrorConnectionPreparesTheHostKeyboard) {
+    const auto key = key_for(200, 300);
+    const auto owner = stream_for(key, true);
+    const auto watcher = stream_for(key_for(201, 301), true, true);
+    EXPECT_TRUE(stream::session::has_mirror_keyboard(*owner));
+    EXPECT_FALSE(stream::session::has_mirror_keyboard(*watcher));
+    EXPECT_FALSE(stream::session::has_mirror_keyboard(*stream_for(key, true, false, crypto::PERM::_gamepad_only)));
+    EXPECT_FALSE(stream::session::has_mirror_keyboard(*stream_for(key)));
+    EXPECT_TRUE(stream::session::has_mirror_keyboard(*stream_for(key_for(202, 302), true, false, crypto::PERM::input_kbd)));
+    EXPECT_TRUE(stream::session::has_mirror_keyboard(*owner));
   }
 
   TEST(MultiseatMoonlightActivation, DisabledGateCannotRegisterOrInstall) {
@@ -332,7 +347,7 @@ namespace {
     auto installed = install_moonlight_session_activation_gate(gate);
     ASSERT_EQ(installed.status, moonlight_activation_install_status_e::installed);
 
-    auto selected_session = stream_for(key_for(202, 302));
+    auto selected_session = stream_for(key_for(202, 302), true);
     auto unselected_session = stream_for(key_for(203, 303));
     ASSERT_TRUE(selected_session);
     ASSERT_TRUE(unselected_session);
@@ -347,6 +362,7 @@ namespace {
       moonlight_session_activation_status_e::bound
     );
     EXPECT_TRUE(stream::session::multiseat_input_bound(*selected_session));
+    EXPECT_FALSE(stream::session::has_mirror_keyboard(*selected_session));
     EXPECT_EQ(registry.registered_sessions(), 1U);
     EXPECT_EQ(registry.claimed_sessions(), 1U);
     EXPECT_EQ(hub->subscriptions(), 1U);

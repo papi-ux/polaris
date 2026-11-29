@@ -1,0 +1,13 @@
+--- a/src/uinput/keyboard.cpp
++++ b/src/uinput/keyboard.cpp
+@@ -14,7 +14,9 @@
+   std::vector<std::string> nodes;
+ 
+   if (auto kb = _state->kb.get()) {
+-    nodes.emplace_back(libevdev_uinput_get_devnode(kb));
++    if (const char *node = libevdev_uinput_get_devnode(kb)) {
++      nodes.emplace_back(node);
++    }
+   }
+ 
+   return nodes;

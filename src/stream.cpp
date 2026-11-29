@@ -663,6 +663,7 @@ namespace stream {
     fec_warning_tracker_t fec_warning_tracker;
 
     bool watch_only;
+    bool mirror_desktop_keyboard;
     bool temporary_authorization = false;
     int requested_fps = 0;
     int session_target_fps = 0;
@@ -3392,6 +3393,13 @@ namespace stream {
       return !session.watch_only && !!(session.permission & crypto::PERM::input_controller);
     }
 
+#ifdef __linux__
+    bool has_mirror_keyboard(const session_t &session) {
+      return session.mirror_desktop_keyboard && !session.watch_only && !session.multiseat_input &&
+             !!(session.permission & crypto::PERM::input_kbd);
+    }
+#endif
+
     bool update_device_info(session_t& session, const std::string& name, const crypto::PERM& newPerm) {
 #ifdef __linux__
       const auto previous_inputs = static_cast<std::uint32_t>(
@@ -3796,6 +3804,14 @@ namespace stream {
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
+#ifdef __linux__
+      // Xorg hotplugs the evdev keyboard asynchronously. Finish preparation before
+      // registering the session that can send its first down/up to the input queue.
+      if (has_mirror_keyboard(session)) {
+        input::prepare_x11_mirror_keyboard();
+      }
+#endif
+
       // Insert this session into the session list
       session.broadcast_ref->control_server.register_session(session);
 
@@ -4031,6 +4047,7 @@ namespace stream {
       session->paired_target_bitrate_kbps = launch_session.paired_target_bitrate_kbps.value_or(0);
       session->permission = launch_session.perm;
       session->watch_only = launch_session.watch_only;
+      session->mirror_desktop_keyboard = launch_session.input_capabilities.mirror_desktop_keyboard;
       session->temporary_authorization = launch_session.temporary_authorization;
       session->vrr = vrr_policy::make_record(
         session->session_generation,

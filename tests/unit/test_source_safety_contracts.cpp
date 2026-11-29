@@ -1237,6 +1237,21 @@ TEST(SourceSafetyContracts, VirtualDisplayTeardownKeepsRecoveryUntilExactReadbac
   );
 }
 
+TEST(SourceSafetyContracts, MirrorKeyboardIsPreparedBeforeControlCanAcceptTheFirstPacket) {
+  const auto root = fs::path {POLARIS_SOURCE_DIR};
+  std::ifstream file(root / "src/stream.cpp");
+  std::ostringstream buffer;
+  buffer << file.rdbuf();
+  const auto stream = buffer.str();
+  const auto start = stream.find("int start(session_t &session, const std::string &addr_string)");
+  const auto selected = stream.find("session.multiseat_input_selection_closed = true", start);
+  const auto eligible = stream.find("if (has_mirror_keyboard(session))", selected);
+  const auto prepare = stream.find("input::prepare_x11_mirror_keyboard()", eligible);
+  const auto accept = stream.find("control_server.register_session(session)", start);
+  ASSERT_NE(accept, std::string::npos);
+  EXPECT_LT(prepare, accept);
+}
+
 TEST(SourceSafetyContracts, AWatcherHoldsNoControllerOfItsOwn) {
   const auto root = fs::path {POLARIS_SOURCE_DIR};
   std::ifstream stream_in(root / "src/stream.cpp");
