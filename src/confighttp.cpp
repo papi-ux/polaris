@@ -275,7 +275,6 @@ namespace confighttp {
   static std::mutex rate_limit_mutex;
   constexpr int MAX_LOGIN_ATTEMPTS = 5;
   constexpr auto LOGIN_BLOCK_DURATION = std::chrono::seconds(60);
-  static size_t append_string_curl_write_cb(void *contents, size_t size, size_t nmemb, std::string *out);
 
 #ifdef __linux__
   /**
@@ -3468,6 +3467,9 @@ namespace confighttp {
     send_response(response, static_cast<SimpleWeb::StatusCode>(status), result);
   }
 
+#ifdef POLARIS_TESTS
+  // The beta ships no Epic discovery, so epicSetup answers source_unavailable. Only the
+  // setup-status fixtures below still read through these helpers.
   namespace {
     template<class E, std::size_t N>
     const char *epic_setup_enum(E value, const char *const (&names)[N]) {
@@ -3483,13 +3485,6 @@ namespace confighttp {
 
     nlohmann::json epic_setup_identity_json(const epic_library::identity_t &title) {
       return {{v1::epic_setup_title::namespace_id, title.namespace_id}, {v1::epic_setup_title::item_id, title.item_id}, {v1::epic_setup_title::artifact_id, title.artifact_id}};
-    }
-
-    nlohmann::json epic_setup_scan_json(const proc::epic_scan_result_t &scan) {
-      static constexpr const char *capture[] {"captured", "unchanged", "unavailable", "superseded", "unsupported"};
-      return {{v1::epic_setup_scan::version, 1}, {v1::epic_setup_scan::metadata_available, scan.snapshot.available},
-        {v1::epic_setup_scan::capture, epic_setup_enum(scan.capture.state, capture)}, {v1::epic_setup_scan::scan, epic_setup_scan_state(scan.state)},
-        {v1::epic_setup_scan::receipt_revision, std::to_string(scan.receipt_revision)}};
     }
 
     nlohmann::json epic_setup_json(const proc::epic_setup_read_t &sample,
@@ -3517,10 +3512,6 @@ namespace confighttp {
         {v1::epic_setup_status::runtime, epic_setup_enum(sample.facts.runtime, runtime)}, {v1::epic_setup_status::prerequisites, "unknown"},
         {v1::epic_setup_status::state, epic_setup_enum(sample.facts.state, state)}, {v1::epic_setup_status::reason, reason},
         {v1::epic_setup_status::selected, title ? epic_setup_identity_json(*title) : nlohmann::json(nullptr)}};
-    }
-
-    void append_epic_setup_scan(nlohmann::json &output, const proc::epic_scan_result_t &scan) {
-      output[v1::epic_setup_scan_envelope::epic_setup] = epic_setup_scan_json(scan);
     }
 
     using epic_setup_reader_t = std::function<proc::epic_setup_read_t(const std::optional<epic_library::identity_t> &)>;
@@ -3568,6 +3559,7 @@ namespace confighttp {
       }
     }
   }
+#endif
 
   void epicSetup(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request, false, true)) return;
@@ -5906,20 +5898,9 @@ namespace confighttp {
       return platf::appdata();
     }
 
-    // Without a key: a fill only ever asks Steam's public CDN, whatever SteamGridDB key is set.
-    game_artwork::providers::transport_t library_artwork_transport() {
 #ifdef POLARIS_TESTS
-      if (library_artwork_transport_override) return library_artwork_transport_override;
-#endif
-      return nvhttp::artwork_transport({});
-    }
-
-    // A Steam title without a background or logo on Steam's CDN is asked again an hour later, not on
-    // every view; a fill that got everything leaves no window. Past the bound, expired windows go
-    // first, then the rest.
-    constexpr std::int64_t library_artwork_retry_milliseconds = 60 * 60 * 1000;
-    constexpr std::size_t library_artwork_retry_bound = 256;
-
+    // The beta schedules no background artwork fill. Only the route fixtures still wait on or
+    // clear this registry.
     struct library_artwork_fills_t {
       std::mutex mutex;
       std::set<std::string> running;
@@ -5930,24 +5911,7 @@ namespace confighttp {
       static library_artwork_fills_t fills;
       return fills;
     }
-
-    void forget_library_artwork_fill(const std::string &uuid, bool retry_window) {
-      auto &fills = library_artwork_fills();
-      std::lock_guard lock(fills.mutex);
-      fills.running.erase(uuid);
-      if (retry_window) fills.retry_after.erase(uuid);
-    }
-
-    /**
-     * @brief Start fetching a Steam title's missing background and logo, unless a fill for it is
-     *        running or came back incomplete within the hour.
-     *
-     * Never waits: the console's one request thread hands the downloads to `workers` and answers at
-     * once. Remove artwork is checked again before each download and at publication, so one made
-     * while a fill runs still wins. A fill refused by the full or stopping workers is forgotten, and
-     * the next view tries again.
-     */
-
+#endif
 
     void write_library_artwork_miss(resp_https_t response) {
       SimpleWeb::CaseInsensitiveMultimap headers;

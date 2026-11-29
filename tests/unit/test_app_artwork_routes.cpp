@@ -144,10 +144,11 @@ TEST(AppArtworkRoutes, LibraryArtworkReadsPublishedLocalAssetsWithoutProviderWor
     EXPECT_EQ(route.find(forbidden), std::string::npos) << forbidden;
   }
 
+  // No background fill, and so no fill transport, remains anywhere in the console.
+  for (const auto *removed : {"void schedule_library_artwork_fill(", "library_artwork_transport()"}) {
+    EXPECT_EQ(source.find(removed), std::string::npos) << removed;
+  }
   // The separate Steam asset planner remains bounded to missing local roles.
-  const auto transport = handler_body(source, "game_artwork::providers::transport_t library_artwork_transport() {", "\n    }\n");
-  EXPECT_NE(transport.find("return nvhttp::artwork_transport({});"), std::string::npos);
-  EXPECT_EQ(transport.find("steamgriddb_api_key"), std::string::npos);
   const auto plan = handler_body(source, "std::vector<game_artwork::providers::request_t> library_artwork_fill_plan(");
   EXPECT_NE(plan.find("game_artwork::providers::plan_steam_assets(app.steam_appid)"), std::string::npos);
   EXPECT_NE(plan.find("game_artwork::automatic_artwork_lookup_enabled(appdata, app.uuid)"), std::string::npos);
