@@ -3469,7 +3469,9 @@ namespace confighttp {
 
 #ifdef POLARIS_TESTS
   // The beta ships no Epic discovery, so epicSetup answers source_unavailable. Only the
-  // setup-status fixtures below still read through these helpers.
+  // setup-status fixtures below still read through these helpers. epic_setup_scan_json and
+  // append_epic_setup_scan stay as the emitters docs/nova-contract.json declares for the scan
+  // envelope, which the contract generator reads from this source.
   namespace {
     template<class E, std::size_t N>
     const char *epic_setup_enum(E value, const char *const (&names)[N]) {
@@ -3485,6 +3487,13 @@ namespace confighttp {
 
     nlohmann::json epic_setup_identity_json(const epic_library::identity_t &title) {
       return {{v1::epic_setup_title::namespace_id, title.namespace_id}, {v1::epic_setup_title::item_id, title.item_id}, {v1::epic_setup_title::artifact_id, title.artifact_id}};
+    }
+
+    nlohmann::json epic_setup_scan_json(const proc::epic_scan_result_t &scan) {
+      static constexpr const char *capture[] {"captured", "unchanged", "unavailable", "superseded", "unsupported"};
+      return {{v1::epic_setup_scan::version, 1}, {v1::epic_setup_scan::metadata_available, scan.snapshot.available},
+        {v1::epic_setup_scan::capture, epic_setup_enum(scan.capture.state, capture)}, {v1::epic_setup_scan::scan, epic_setup_scan_state(scan.state)},
+        {v1::epic_setup_scan::receipt_revision, std::to_string(scan.receipt_revision)}};
     }
 
     nlohmann::json epic_setup_json(const proc::epic_setup_read_t &sample,
@@ -3512,6 +3521,10 @@ namespace confighttp {
         {v1::epic_setup_status::runtime, epic_setup_enum(sample.facts.runtime, runtime)}, {v1::epic_setup_status::prerequisites, "unknown"},
         {v1::epic_setup_status::state, epic_setup_enum(sample.facts.state, state)}, {v1::epic_setup_status::reason, reason},
         {v1::epic_setup_status::selected, title ? epic_setup_identity_json(*title) : nlohmann::json(nullptr)}};
+    }
+
+    void append_epic_setup_scan(nlohmann::json &output, const proc::epic_scan_result_t &scan) {
+      output[v1::epic_setup_scan_envelope::epic_setup] = epic_setup_scan_json(scan);
     }
 
     using epic_setup_reader_t = std::function<proc::epic_setup_read_t(const std::optional<epic_library::identity_t> &)>;
