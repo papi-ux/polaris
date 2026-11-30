@@ -28,12 +28,25 @@ URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s<>\[\]`\"']+")
 
 PREAMBLE = (
     "> **this is {release}, for people who choose Beta.** Stable {version} isnt published yet, so use "
-    "the files attached to this release. also the one-command repository installer still installs "
-    "Stable, not this {kind}, and updates from repo.papi-ux.com stay on Stable too. the change list "
-    "below describes the planned {version}, thank you for trying it early!\n"
+    "the files attached to this release. {installer} the change list below describes the planned "
+    "{version}, thank you for trying it early!\n"
     "\n"
 )
-KIND = {"beta": "beta", "rc": "RC"}
+# What the one-command installer does with this kind of prerelease. Its Polaris Beta offer
+# (papi-ux/packages, site/install.sh) is opt-in on Fedora and its ostree hosts such as Bazzite, and
+# only for a published beta: it never offers an RC, and on Arch it needs .sig assets that the
+# release does not attach. Neither kind is ever published to repo.papi-ux.com.
+INSTALLER = {
+    "beta": (
+        "on Fedora and Bazzite the one-command installer can install it too, just pick **Use Polaris "
+        "Beta** in its review, Stable stays the default. updates from repo.papi-ux.com stay on Stable, "
+        "so run the installer again for the next beta."
+    ),
+    "rc": (
+        "also the one-command repository installer still installs Stable, not this RC, and updates from "
+        "repo.papi-ux.com stay on Stable too."
+    ),
+}
 
 
 class Refused(Exception):
@@ -78,7 +91,7 @@ def render(tag, prerelease, notes_path):
         return url
 
     text = URL.sub(own_download, text)
-    preamble = PREAMBLE.format(release=f"{version}-{label}", version=version, kind=KIND[label.split(".")[0]])
+    preamble = PREAMBLE.format(release=f"{version}-{label}", version=version, installer=INSTALLER[label.split(".")[0]])
     return (preamble + text).encode("utf-8"), moved
 
 

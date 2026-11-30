@@ -170,7 +170,19 @@ class RenderReleaseNotes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         body = result.stdout.decode("utf-8")
         self.assertTrue(body.startswith("> **this is 1.5.0-beta.3, for people who choose Beta.**"))
-        self.assertIn("still installs Stable, not this beta,", body.split("\n\n", 1)[0])
+        # The one-command installer offers a published beta on Fedora, never an RC, so only a beta's
+        # preamble points there. The repository still never serves either.
+        preamble = body.split("\n\n", 1)[0]
+        for claim in (
+            "Stable 1.5.0 isnt published yet, so use the files attached to this release.",
+            "on Fedora and Bazzite the one-command installer can install it too, just pick **Use Polaris Beta** in its review, Stable stays the default.",
+            "updates from repo.papi-ux.com stay on Stable, so run the installer again for the next beta.",
+            "the change list below describes the planned 1.5.0, thank you for trying it early!",
+        ):
+            self.assertIn(claim, preamble)
+        self.assertNotIn("still installs Stable", preamble)
+        self.assertNotIn("—", preamble)
+        self.assertNotIn("–", preamble)
         self.assertEqual(body.count(f"{OWN}v1.5.0-beta.3/"), 6)
         self.assertNotIn(f"{OWN}v1.5.0/", body)
 
