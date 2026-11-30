@@ -10791,6 +10791,14 @@ namespace proc {
     }
 #endif
 
+    // Refuse a declared PyroWave HDR launch whose capture is already known to supply SDR before any
+    // Do command runs. The Gamescope build and a KWin virtual output are recorded by now, and on
+    // Gamescope Stream the first Do command starts Steam and the title. labwc is known only once its
+    // runtime is acquired below, so the check after that acquisition stays.
+    if (const int refusal = launch_session->refuse_declared_pyrowave_hdr(preset_request.hdr_requested)) {
+      return refusal;
+    }
+
     std::error_code ec;
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;

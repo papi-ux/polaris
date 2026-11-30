@@ -1990,6 +1990,67 @@ TEST_F(LateDesktopSteamTest, AppearingAfterAdmissionMustFinishOptInShutdownBefor
   late_launch(true, false, {}, false);
 }
 
+// #220: a declared PyroWave HDR launch of a Steam title on a Gamescope build without HDR is refused
+// before its first Do command, the nested session start, and before desktop Steam is asked to close.
+// The sentinel's gamescope fails its version probe, so the selected build has no +polhdr stamp: the
+// producer is SDR, while the pre-launch plan could only have said checked_at_launch.
+TEST_F(LateDesktopSteamTest, ADeclaredPyroWaveHdrLaunchIsRefusedBeforeTheNestedSessionStarts) {
+  stage_log_t log;
+  session_answer_host_t host;
+  session_answer_adapter_t adapter;
+  instant_clock_t clock;
+  prelaunch::set_dependencies_for_tests(&host, &adapter, &clock);
+  proc::set_prelaunch_capture_ready_for_tests([](std::string_view, std::string &) { return true; });
+  nested_prep_sentinel_t sentinel {directory / uuid_util::uuid_t::generate().string()};
+  // The device would close desktop Steam at the nested start, so a request to close it means prep ran.
+  const auto client = pair_moonlight(true);
+  auto app = opted_in(steam_game());
+  const auto apps_path = directory / ("pyrowave-apps-" + uuid_util::uuid_t::generate().string() + ".json");
+  const auto previous_apps_file = std::exchange(config::stream.file_apps, apps_path.string());
+  auto restore_apps_file = util::fail_guard([previous_apps_file]() {
+    config::stream.file_apps = previous_apps_file;
+  });
+  ASSERT_EQ(file_handler::write_file(apps_path.string().c_str(), nlohmann::json {{"version", 15}, {"apps", {
+    {{"name", app.name}, {"uuid", app.uuid}, {"steam-appid", app.steam_appid},
+      {std::string {prelaunch::k_app_key}, true},
+      {"exclude-global-prep-cmd", true}, {"exclude-global-state-cmd", true}},
+    {{"name", desktop().name}, {"uuid", desktop().uuid},
+      {"exclude-global-prep-cmd", true}, {"exclude-global-state-cmd", true}},
+  }}}.dump()), 0);
+  ASSERT_TRUE(proc::proc.reload_configuration_from_file(apps_path.string()));
+  const auto apps = proc::proc.get_apps();
+  const auto game = std::find_if(apps.begin(), apps.end(), [&](const auto &entry) { return entry.uuid == app.uuid; });
+  ASSERT_NE(game, apps.end());
+  const auto launch_app_id = game->id;
+  steam.running = false;
+  steam.closes_when_asked = true;
+  platf::game_mode_host::set_session_live_for_tests(true);
+  auto stages = log.stages;
+  prelaunch::set_stage_sink_for_tests([this, stages](std::string_view stage) {
+    stages->emplace_back(stage);
+    if (stage == "prep") steam.running = true; // desktop Steam appears after admission, as in late_launch
+  });
+
+  const auto refused = launch(moonlight, moonlight_launch(launch_app_id, "&videoCodec=pyrowave&hdrMode=1"));
+  EXPECT_EQ(refused.status, 503);
+  EXPECT_EQ(refused.refusal_code, "pyrowave_hdr_capture_unavailable") << refused.message;
+  EXPECT_FALSE(log.has("prep")) << "a Do command ran before the refusal";
+  EXPECT_FALSE(sentinel.started());
+  EXPECT_EQ(steam.close_requests.load(), 0);
+  // The refused launch committed no transition: its scope rolled back, and no restore fence is held.
+  EXPECT_EQ(prelaunch::coordinator().receipt().restore, prelaunch::restore_e::rolled_back);
+
+  // The one-launch SDR retry passes the same check and reaches the nested start. The sentinel's
+  // fixed start failure keeps it from publishing media.
+  const auto retry = launch(moonlight, moonlight_launch(launch_app_id, "&videoCodec=pyrowave&hdrMode=0"));
+  EXPECT_TRUE(log.has("prep")) << retry.refusal_code << ": " << retry.message;
+  EXPECT_EQ(retry.status, 503);
+  EXPECT_EQ(retry.refusal_code, "gamescope_session_failed");
+  EXPECT_TRUE(sentinel.started());
+  EXPECT_EQ(steam.close_requests.load(), 1);
+  EXPECT_EQ(client->close_desktop_steam, true);
+}
+
 TEST_F(LaunchDesktopSteamTest, APinnedPrivateLaunchAsIsJudgedAfterTheTransitionNotRefusedForGameMode) {
   stage_log_t log;
   session_answer_host_t host;
