@@ -291,7 +291,7 @@ TEST(GameArtworkManualSearchFailure, NamesTheCauseWithAStableCode) {
   const auto missing = classify_search_failure(false, std::nullopt);
   EXPECT_EQ(missing.code, "steamgriddb_key_missing");
   EXPECT_EQ(missing.http_status, 503);
-  EXPECT_NE(missing.message.find("Polaris settings"), std::string::npos);
+  EXPECT_NE(missing.message.find("SteamGridDB card in the Polaris Marketplace"), std::string::npos);
 
   const auto rejected = classify_search_failure(true, 401L);
   EXPECT_EQ(rejected.code, "steamgriddb_unauthorized");
