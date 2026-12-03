@@ -7,7 +7,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXED_PATH = "/usr/local/bin:/usr/bin:/bin"
+FIXED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 PASSED = b"Startup environment check: passed\n"
 FAILED = b"Startup environment check: failed\n"
 

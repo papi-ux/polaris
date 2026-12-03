@@ -7,12 +7,16 @@
 #ifdef __linux__
 
 #include <src/platform/linux/kms_enable.h>
+#include <src/platform/linux/startup_environment.h>
+
+#include <boost/process/v1/search_path.hpp>
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -267,6 +271,48 @@ TEST(KmsEnableTests, EnableKmsWithTheGroupLivePointsTheServiceAtTheHelper) {
   EXPECT_TRUE(fake.commands.empty()) << "already a member, so nothing to add";
   EXPECT_NE(outcome.summary.find("DRM/KMS capture is on"), std::string::npos);
   EXPECT_NE(std::find(fake.handed.begin(), fake.handed.end(), fake.active()), fake.handed.end()) << "written as root into the account's home";
+}
+
+TEST(KmsEnableTests, SetupFindsAccountAndCapabilityToolsInUsrSbin) {
+  fake_host_t fake;
+  fake.install_helper();
+  fake.follow_the_old_recipe();
+  fake.member = false;
+
+  const auto sbin = fake.root / "usr/sbin";
+  for (const auto tool : {"usermod", "setcap"}) {
+    write(sbin / tool, "");
+    fs::permissions(sbin / tool, fs::perms::owner_exec, fs::perm_options::add);
+  }
+
+  // Search only the fixture's copy of the startup PATH, even on a host with merged bin and sbin.
+  namespace bp = boost::process::v1;
+  std::vector<bp::filesystem::path> directories;
+  std::istringstream path {platf::startup::fixed_path};
+  std::string directory;
+  ASSERT_TRUE(std::getline(path, directory, '=') && directory == "PATH");
+  while (std::getline(path, directory, ':')) {
+    directories.emplace_back((fake.root / fs::path(directory).relative_path()).string());
+  }
+
+  auto host = fake.host();
+  const auto run = host.run;
+  host.run = [&](const std::string &description, const std::string &command) {
+    const auto tool = command.substr(0, command.find(' '));
+    if (tool == "usermod" || tool == "setcap") {
+      const auto found = bp::search_path(tool, directories);
+      EXPECT_EQ(found.string(), (sbin / tool).string());
+      if (found.empty()) return false;
+    }
+    return run(description, command);
+  };
+
+  const auto enabled = ke::enable(fake.account, host, "sudo -H polaris --setup-host --enable-kms");
+  ASSERT_EQ(enabled.result, ke::result_e::on) << enabled.refusal;
+  const auto moved = ke::move_off_runtime_copy(fake.account, host, fake.exe(), false);
+  ASSERT_EQ(moved.result, ke::result_e::on) << moved.refusal;
+  EXPECT_TRUE(fake.ran("usermod "));
+  EXPECT_TRUE(fake.ran("setcap "));
 }
 
 TEST(KmsEnableTests, EnableKmsBeforeTheGroupIsLiveParksTheDropIn) {

@@ -14,7 +14,7 @@ namespace platf::startup {
 
   inline mode initial_mode = mode::unknown;
   inline const char *setup_account = nullptr;
-  inline char fixed_path[] = "PATH=/usr/local/bin:/usr/bin:/bin";
+  inline char fixed_path[] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
   inline mode detect_mode() {
     errno = 0;

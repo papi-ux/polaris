@@ -87,6 +87,9 @@ polaris_prerelease_versions("${PROJECT_VERSION}" "${POLARIS_PRERELEASE_LABEL}")
 # The date of the AppStream release entry: from a date-style version, else POLARIS_RELEASE_DATE, the
 # HEAD commit date, or SOURCE_DATE_EPOCH (cmake/prep/release_date.cmake).
 include(${CMAKE_CURRENT_LIST_DIR}/release_date.cmake)
+if(PROJECT_VERSION STREQUAL "1.5.0.1")
+    set(POLARIS_RELEASE_DATE "2026-12-04")
+endif()
 polaris_release_date("${PROJECT_VERSION}" "${CMAKE_SOURCE_DIR}")
 
 # Parse PROJECT_VERSION to extract major, minor, and patch components
