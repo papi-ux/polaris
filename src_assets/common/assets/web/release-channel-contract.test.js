@@ -32,10 +32,10 @@ describe('release channel', () => {
   it('accepts a beta or rc tag for the version the source already carries', () => {
     const pattern = tagPattern()
 
-    for (const tag of ['v1.4.13', 'v1.4.13-beta.1', 'v1.4.13-beta.12', 'v1.4.13-rc.1', 'v10.20.30-rc.99']) {
+    for (const tag of ['v1.5.0.1', 'v1.4.13', 'v1.4.13-beta.1', 'v1.4.13-beta.12', 'v1.4.13-rc.1', 'v10.20.30-rc.99']) {
       expect(pattern.test(tag), `${tag} must be a valid release tag`).toBe(true)
     }
-    for (const tag of ['1.4.13', 'v1.4', 'v1.4.13-beta', 'v1.4.13beta.1', 'v1.4.13-alpha.1', 'v1.4.13-beta.1.2', 'v1.4.13 ']) {
+    for (const tag of ['v1.5.0.2', 'v1.5.0.1-beta.1', '1.4.13', 'v1.4', 'v1.4.13-beta', 'v1.4.13beta.1', 'v1.4.13-alpha.1', 'v1.4.13-beta.1.2', 'v1.4.13 ']) {
       expect(pattern.test(tag), `${tag} must not be a valid release tag`).toBe(false)
     }
   })

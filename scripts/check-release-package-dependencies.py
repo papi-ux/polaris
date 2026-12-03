@@ -347,8 +347,8 @@ for required_source_command in (
     # A beta or rc tag is accepted, and only the numeric part of it has to equal the built version.
     # Its label travels to the package builds, which spell it so a prerelease sorts below its release.
     [
-        "if", "[[", "!", "$release_tag", "=~", "^v[0-9]+.[0-9]+.[0-9]+(-(beta", "|", "rc).[0-9]+)?$", "]]", ";", "then", ";",
-        "echo", "Release tag must match vMAJOR.MINOR.PATCH, optionally -beta.N or -rc.N: $release_tag", ">", "&", "2", ";",
+        "if", "[[", "!", "$release_tag", "=~", "^v(1.5.0.1", "|", "[0-9]+.[0-9]+.[0-9]+(-(beta", "|", "rc).[0-9]+)?)$", "]]", ";", "then", ";",
+        "echo", "Expected a release tag (including Stable v1.5.0.1), got $release_tag", ">", "&", "2", ";",
         "exit", "1", ";", "fi",
     ],
     ["release_version=${release_tag#v}"],
@@ -1184,7 +1184,7 @@ for context, script, blocks in (
 
 steamos_build_script = read("scripts/ci/build-steamos-package.sh")
 for block in (
-    'EXPECTED_PKGVER="1.5.0${POLARIS_PRERELEASE_LABEL}-1"\n'
+    'EXPECTED_PKGVER="${BUILD_VERSION}${POLARIS_PRERELEASE_LABEL}-1"\n'
     'if [ "$PACKAGE_IDENTITY" != "polaris|$EXPECTED_PKGVER|x86_64" ]; then\n'
     "  printf 'unexpected SteamOS package identity: %s\\n' \"$PACKAGE_IDENTITY\" >&2\n"
     '  exit 1\n'

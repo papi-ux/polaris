@@ -1202,7 +1202,7 @@ include("${join(process.cwd(), 'cmake/prep/special_package_configuration.cmake')
     expect(buildScript).toContain("sed -n 's/^arch = //p' \"$RECEIPT_ROOT/.PKGINFO\"")
     // The release number stays literal. A prerelease joins its label to it with no separator, which
     // pacman sorts below that release, and the helper carries that version and depends on it.
-    expect(buildScript).toContain('EXPECTED_PKGVER="1.5.0${POLARIS_PRERELEASE_LABEL}-1"')
+    expect(buildScript).toContain('EXPECTED_PKGVER="${BUILD_VERSION}${POLARIS_PRERELEASE_LABEL}-1"')
     expect(buildScript).toContain('if [ "$PACKAGE_IDENTITY" != "polaris|$EXPECTED_PKGVER|x86_64" ]; then')
     expect(buildScript).toContain('if [ "$KMS_IDENTITY" != "polaris-kms|$EXPECTED_PKGVER|x86_64" ]; then')
     expect(buildScript).toContain('if ! grep -Fqx "depend = polaris=$EXPECTED_PKGVER" "$KMS_RECEIPT_ROOT/.PKGINFO"; then')

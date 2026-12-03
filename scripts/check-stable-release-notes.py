@@ -41,7 +41,7 @@ from pathlib import Path
 import re
 import sys
 
-VERSION = r"v?\d+\.\d+\.\d+"
+VERSION = r"v?(?:1\.5\.0\.1|\d+\.\d+\.\d+)"
 
 # What a beta line calls the release. Nova is left out on purpose: Polaris notes can say that a Nova
 # release is still in beta, and the stable 1.4.13 notes do.
