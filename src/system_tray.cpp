@@ -16,6 +16,7 @@
     #define TRAY_ICON_LOCKED WEB_DIR "images/apollo-locked.ico"
   #elif defined(__linux__) || defined(linux) || defined(__linux)
     #include <gtk/gtk.h>
+    #include "platform/linux/startup_environment.h"
     #define TRAY_ICON WEB_DIR "images/logo-polaris.svg"
     #define TRAY_ICON_PLAYING WEB_DIR "images/polaris-playing.svg"
     #define TRAY_ICON_PAUSING WEB_DIR "images/polaris-pausing.svg"
@@ -181,7 +182,7 @@ namespace system_tray {
     .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
   };
 
-  int init_tray() {
+  static int create_tray() {
   #if defined(__linux__) || defined(linux) || defined(__linux)
     // gtk_init_check() otherwise calls setlocale(LC_ALL, "") and can change
     // numeric parsing for HTTP workers while Polaris is already running.
@@ -263,6 +264,14 @@ namespace system_tray {
     BOOST_LOG(info) << "System tray created"sv;
     tray_initialized = true;
     return 0;
+  }
+
+  int init_tray() {
+  #ifdef __linux__
+    return platf::startup::init_tray(create_tray);
+  #else
+    return create_tray();
+  #endif
   }
 
   int process_tray_events() {
@@ -531,6 +540,9 @@ namespace system_tray {
   }
 
   int init_tray_threaded() {
+  #ifdef __linux__
+    if (!platf::startup::allows_tray()) return 0;
+  #endif
     if (tray_thread_running) {
       BOOST_LOG(warning) << "Tray thread is already running"sv;
       return 1;

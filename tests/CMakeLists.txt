@@ -6,6 +6,11 @@ project(test_polaris)
 include_directories("${CMAKE_SOURCE_DIR}")
 
 enable_testing()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME linux_startup_environment
+             COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} python3
+                     ${CMAKE_SOURCE_DIR}/tests/scripts/test_linux_startup.py)
+endif()
 option(BUILD_FULL_TESTS "Build the full Polaris test suite" OFF)
 # Report-only recorder cost probe (#357, docs/recorder_cost.md): off unless asked for, and only
 # where it can run, so an explicit request elsewhere fails instead of building nothing.

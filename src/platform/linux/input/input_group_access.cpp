@@ -5,6 +5,7 @@
 #include "input_group_access.h"
 #include "src/config.h"
 #include "src/platform/linux/executable_path.h"
+#include "src/platform/linux/startup_environment.h"
 #include "src/logging.h"
 
 #include <algorithm>
@@ -212,6 +213,7 @@ namespace platf::input_access {
   }
 
   std::string setup_host_target_user() {
+    if (startup::setup_account && *startup::setup_account) return startup::setup_account;
     if (const auto *sudo_user = std::getenv("SUDO_USER"); sudo_user && *sudo_user) {
       return sudo_user;
     }

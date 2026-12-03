@@ -7,6 +7,11 @@
   #include "platform/linux/game_mode_host.h"
   #include "platform/linux/gamescope_process.h"
   #include "platform/linux/labwc_supervisor.h"
+  #include "platform/linux/startup_environment.h"
+
+// The executable preinit array runs before ordinary shared-library and C++ constructors.
+[[gnu::used, gnu::section(".preinit_array")]]
+static constexpr auto prepare_linux_environment = &platf::startup::preinit;
 
   #include <filesystem>
   #include <unistd.h>
@@ -180,6 +185,9 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
 #ifndef _WIN32
   run_loop = tray_is_enabled;  // On Windows, tray runs in separate thread, so no main loop needed for tray
 #endif
+#ifdef __linux__
+  run_loop = run_loop && platf::startup::allows_tray();
+#endif
 
   if (!run_loop) {
     BOOST_LOG(info) << "No main thread features enabled, skipping event loop"sv;
@@ -208,6 +216,7 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
 
 int main(int argc, char *argv[]) {
 #ifdef __linux__
+  platf::startup::enter_main();
   if (const auto result = labwc_supervisor::dispatch(argc, argv)) return *result;
 #endif
 
@@ -834,6 +843,7 @@ int main(int argc, char *argv[]) {
 
   bool start_tray = tray_is_enabled && config::sunshine.system_tray;
 #ifdef __linux__
+  start_tray = start_tray && platf::startup::allows_tray();
   if (start_tray && platf::game_mode_host::suppress_tray_for_headless_boot()) {
     BOOST_LOG(info) << "Not starting the system tray: the headless-boot service must outlive the desktop compositor"sv;
     start_tray = false;
