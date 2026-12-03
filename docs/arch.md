@@ -79,6 +79,8 @@ on; `loginctl show-user $USER -p Linger` shows it). Only members of the `polaris
 run the helper, `--enable-kms` adds you to it, and a session picks up its groups at login. Then run
 `sudo -H polaris --setup-host --enable-kms` again and do what it prints.
 
+**Keep the `polaris-kms` group to accounts you trust.** Anyone in it can run the capture helper, which runs with elevated rights, so only add an account that needs DRM/KMS capture and that you trust. You only need the helper for DRM/KMS capture. Default compositor and portal capture, including KWin, and Headless Stream work without it.
+
 The capability lives in the helper package rather than on the Polaris binary, so an update does
 not take it away. `polaris-kms` depends on the exact version of `polaris` beside it, so the two
 are upgraded and reinstalled together, as [Upgrade](#upgrade) shows. `--disable-kms` points the

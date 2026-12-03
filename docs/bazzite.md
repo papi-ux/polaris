@@ -335,6 +335,8 @@ restart it. Headless boot turns lingering on, and other user services can too;
 readable only by the `polaris-kms` group, `--enable-kms` adds you to it, and a
 session picks up its groups when it starts. Running the command again is safe.
 
+**Keep the `polaris-kms` group to accounts you trust.** Anyone in it can run the capture helper, which runs with elevated rights, so only add an account that needs DRM/KMS capture and that you trust. You only need the helper for DRM/KMS capture. Default compositor and portal capture, including KWin, and Headless Stream work without it.
+
 Bazzite can define the `polaris-kms` group in `/usr/lib/group` alone, where
 `usermod` cannot add anyone to it. `--enable-kms` then first copies that
 group's exact `polaris-kms:` line into `/etc/group`. If it cannot, it stops
