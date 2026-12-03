@@ -275,7 +275,19 @@ TEST(KmsEnableTests, EnableKmsBeforeTheGroupIsLiveParksTheDropIn) {
   fake.member = false;
   fake.session = ke::session_group_e::not_live;
 
-  const auto outcome = ke::enable(fake.account, fake.host(), "sudo -H polaris --setup-host --enable-kms");
+  auto host = fake.host();
+  const auto run = host.run;
+  host.run = [&](const std::string &description, const std::string &command) {
+    if (command.starts_with("usermod")) {
+      EXPECT_EQ(testing::internal::GetCapturedStderr(),
+                "Only add accounts you trust to the polaris-kms group: its members can run the capture helper with elevated rights.\n");
+      testing::internal::CaptureStderr();
+    }
+    return run(description, command);
+  };
+  testing::internal::CaptureStderr();
+  const auto outcome = ke::enable(fake.account, host, "sudo -H polaris --setup-host --enable-kms");
+  EXPECT_TRUE(testing::internal::GetCapturedStderr().empty());
 
   ASSERT_EQ(outcome.result, ke::result_e::parked) << outcome.refusal;
   ASSERT_EQ(fake.commands.size(), 1u);
