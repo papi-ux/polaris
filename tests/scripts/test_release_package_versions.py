@@ -134,6 +134,13 @@ class ReleasePackageVersions(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.count(" needs "), 13, result.stderr)
 
+    def test_stable_fix_uses_the_full_version_in_every_package(self):
+        self.assets(rpm="1.5.0.1", deb="1.5.0.1", pacman="1.5.0.1-1")
+        result = self.check("v1.5.0.1", version="1.5.0.1", prerelease="false", label="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for tag, version in (("v1.5.0.1-beta.1", "1.5.0.1"), ("v1.5.0.2", "1.5.0.2")):
+            self.assertNotEqual(self.check(tag, version=version).returncode, 0)
+
     def test_a_stable_release_refuses_prerelease_packages(self):
         self.assets(rpm="1.4.13~beta.3", deb="1.4.13~beta.3", pacman="1.4.13beta.3-1")
         result = self.check("v1.4.13", prerelease="false", label="")

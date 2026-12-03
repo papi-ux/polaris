@@ -5,6 +5,10 @@ Every public Polaris release, newest first, with what changed in each.
 Older historical tags remain in the repository for continuity, but the current public product line
 starts at `v1.0.0`.
 
+## v1.5.0.1
+
+- On Linux, the DRM/KMS capture helper starts without a tray icon. You can manage the host from the web console.
+
 ## v1.5.0 - 2026-11-19
 
 - A Private Stream running in headless labwc no longer offers native touch and pen that its isolated input route cannot deliver, so clients can use their mouse fallback. The offer follows the admitted runtime, including on resume; supported desktop and mirror routes, controller touch and other capabilities keep their existing behavior.

@@ -42,6 +42,8 @@ class Refused(Exception):
 
 def parse_tag(tag):
     """The release version and prerelease label ('' for stable) a tag names."""
+    if tag == "v1.5.0.1":
+        return "1.5.0.1", ""
     match = TAG.fullmatch(tag)
     if not match:
         raise Refused(f"release tag must match vMAJOR.MINOR.PATCH, optionally -beta.N or -rc.N: {tag!r}")

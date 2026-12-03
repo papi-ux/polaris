@@ -131,8 +131,8 @@ jobs:
             # every package build, which spells it so the package sorts below that release: a beta
             # that carried the release's own version was left in place by an upgrade to that release
             # (cmake/prep/prerelease_versions.cmake). The catalog and the notes stay at vMAJOR.MINOR.PATCH.
-            if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]; then
-              echo "Release tag must match vMAJOR.MINOR.PATCH, optionally -beta.N or -rc.N: $release_tag" >&2
+            if [[ ! "$release_tag" =~ ^v(1\.5\.0\.1|[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?)$ ]]; then
+              echo "Expected a release tag (including Stable v1.5.0.1), got $release_tag" >&2
               exit 1
             fi
             release_version="${release_tag#v}"
