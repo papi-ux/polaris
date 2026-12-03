@@ -28,6 +28,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -779,6 +780,7 @@ namespace platf::kms_enable {
       // Only members may execute the helper, so a capability here is not a capability for every
       // local account, which is what marking /usr/bin/polaris used to mean.
       const auto join_command = std::format(R"(usermod -aG "{}" "{}")", group, account.name);
+      std::cerr << "Only add accounts you trust to the polaris-kms group: its members can run the capture helper with elevated rights.\n";
       if (!host.run("add " + account.name + " to the " + group + " group", join_command)) {
         out.refusal = "Could not add " + account.name + " to the " + group + " group, so DRM/KMS capture was left as it was.\n";
         if (group_copied) {
