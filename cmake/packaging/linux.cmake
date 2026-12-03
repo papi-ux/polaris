@@ -160,6 +160,9 @@ set(CPACK_RPM_KMS_PACKAGE_REQUIRES "polaris = ${CPACK_RPM_PACKAGE_VERSION}")
 # every install and every update, including where a runtime setcap would be refused.
 set(CPACK_RPM_KMS_USER_FILELIST
         "%caps(cap_sys_admin=ep) %attr(0750,root,polaris-kms) ${CMAKE_INSTALL_FULL_LIBEXECDIR}/polaris/polaris-kms")
+# The notices for the bundled launcher art are a licence file to rpm, as the Fedora spec marks them.
+set(CPACK_RPM_POLARIS_USER_FILELIST
+        "%license ${CMAKE_INSTALL_FULL_DATAROOTDIR}/licenses/polaris/THIRD-PARTY-NOTICES")
 
 # Dependencies
 set(CPACK_DEB_COMPONENT_INSTALL ON)

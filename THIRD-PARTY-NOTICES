@@ -1,0 +1,39 @@
+Polaris third-party notices
+===========================
+
+Polaris is licensed under the GNU General Public License, version 3 only.
+Its text is in LICENSE, which this package also carries.
+
+This file names the third-party material in the launcher artwork that
+Polaris packages install. For each item it gives the upstream source, the
+exact file and its SHA-256, the copyright holder and licence, and any
+modification Polaris made. Where an item is GPL-3.0, its corresponding
+source is the upstream file named here and the Polaris source it is built
+from.
+
+Linux packages install this file at:
+
+  RPM, Arch and SteamOS   /usr/share/licenses/polaris/THIRD-PARTY-NOTICES
+  DEB                     /usr/share/doc/polaris/THIRD-PARTY-NOTICES
+
+and carry a second copy at the other of those two paths.
+
+
+1. Heroic Games Launcher icon, inside heroic.png
+------------------------------------------------
+
+  Item:          Heroic Games Launcher application icon
+  URL:           https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher
+  Tag:           none (taken at the commit below)
+  Commit:        6469b1891488b08100c8e7d29ff1b991664aba4a
+  Path:          public/icon.png
+  SHA-256:       35cf28043bcb6e1d4cf290051403566a71914e176a5ce4045aba586003eb0dce
+  Holder:        Heroic Games Launcher
+  Licence:       GPL-3.0-only
+  Installed as:  part of heroic.png in the Polaris assets directory
+                 (/usr/share/polaris/heroic.png), SHA-256
+                 da78a1de418dd901e470a6b721ccc2ed873c464ad48151455cab9dd7b8933cdd
+  Modified:      scaled and placed in the halo of the 600 x 900 heroic.png
+                 launcher poster, over a starfield with the HEROIC title,
+                 September 17, 2026 (Polaris commit
+                 65945d03a702ba37e2056458dc54a46bcd32e7b9)

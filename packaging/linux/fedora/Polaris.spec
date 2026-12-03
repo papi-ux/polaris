@@ -287,6 +287,10 @@ echo "Optional background autostart:"
 echo "  systemctl --user enable --now polaris"
 
 %files
+# Notices for the third-party material in the bundled launcher art
+%license %{_datadir}/licenses/polaris/THIRD-PARTY-NOTICES
+%doc %{_docdir}/polaris/THIRD-PARTY-NOTICES
+
 # Executables
 %{_bindir}/polaris
 %{_bindir}/polaris-*

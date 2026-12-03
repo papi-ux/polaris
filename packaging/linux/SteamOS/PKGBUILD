@@ -195,6 +195,7 @@ package_polaris() {
   test -f "$pkgdir/usr/lib/modules-load.d/60-polaris.conf"
   test -x "$pkgdir/usr/bin/polaris-gamescope-session"
   test -x "$pkgdir/usr/bin/polaris-gamescope-runtime-lib.sh"
+  test -s "$pkgdir/usr/share/licenses/polaris/THIRD-PARTY-NOTICES"
   bash -n "$pkgdir/usr/bin/polaris-gamescope-session"
   bash -n "$pkgdir/usr/bin/polaris-gamescope-runtime-lib.sh"
   test ! -e "$pkgdir/usr/libexec/polaris/polaris-kms"

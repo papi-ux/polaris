@@ -33,6 +33,20 @@ endforeach()
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/assets/web"
         DESTINATION "${POLARIS_ASSETS_DIR}")
 
+# THIRD-PARTY-NOTICES names the third-party material in the launcher art every package installs.
+# Each Linux format keeps such notices in its own place: /usr/share/licenses/polaris for the RPM
+# (marked %license) and for Arch and SteamOS, /usr/share/doc/polaris for the DEB. One build feeds
+# every format, so Linux installs both.
+set(POLARIS_THIRD_PARTY_NOTICES "${CMAKE_SOURCE_DIR}/THIRD-PARTY-NOTICES")
+if(WIN32)
+    install(FILES "${POLARIS_THIRD_PARTY_NOTICES}" DESTINATION "." COMPONENT application)
+elseif(APPLE)
+    install(FILES "${POLARIS_THIRD_PARTY_NOTICES}" DESTINATION "${POLARIS_ASSETS_DIR}")
+else()
+    install(FILES "${POLARIS_THIRD_PARTY_NOTICES}" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/polaris")
+    install(FILES "${POLARIS_THIRD_PARTY_NOTICES}" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/polaris")
+endif()
+
 # platform specific packaging
 if(WIN32)
     include(${CMAKE_MODULE_PATH}/packaging/windows.cmake)

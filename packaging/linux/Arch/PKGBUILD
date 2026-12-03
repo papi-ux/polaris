@@ -281,6 +281,8 @@ package_polaris() {
     test -f "$pkgdir/usr/lib/modules-load.d/60-polaris.conf"
     test -x "$pkgdir/usr/bin/polaris-gamescope-session"
     test -x "$pkgdir/usr/bin/polaris-gamescope-runtime-lib.sh"
+    # Arch keeps notices for bundled third-party material beside the package's licences.
+    test -s "$pkgdir/usr/share/licenses/polaris/THIRD-PARTY-NOTICES"
     bash -n "$pkgdir/usr/bin/polaris-gamescope-session"
     bash -n "$pkgdir/usr/bin/polaris-gamescope-runtime-lib.sh"
 
