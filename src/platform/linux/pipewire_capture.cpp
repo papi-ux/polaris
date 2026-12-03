@@ -4,6 +4,7 @@
  */
 
 #include "src/platform/linux/pipewire_capture.h"
+#include "src/platform/linux/pipewire_client.h"
 #include "src/platform/linux/pipewire_transport_policy.h"
 
 #include <algorithm>
@@ -59,13 +60,6 @@ namespace pipewire_capture {
         key = next_buffer_allocation_key.fetch_add(1, std::memory_order_relaxed);
       }
       return key;
-    }
-
-    void init_pipewire_once() {
-      static std::once_flag init_flag;
-      std::call_once(init_flag, [] {
-        pw_init(nullptr, nullptr);
-      });
     }
 
     bool format_needs_rb_swap(std::uint32_t spa_format) {
@@ -730,7 +724,7 @@ namespace pipewire_capture {
       return false;
     }
 
-    init_pipewire_once();
+    if (!pipewire_client::initialize()) return false;
 
     loop_ = pw_thread_loop_new("polaris-portal-capture", nullptr);
     if (!loop_) {
@@ -2030,7 +2024,7 @@ namespace pipewire_capture {
       }
     }
 
-    init_pipewire_once();
+    if (!pipewire_client::initialize()) return std::nullopt;
     gamescope_find_t ctx;
     ctx.loop = pw_main_loop_new(nullptr);
     if (!ctx.loop) {

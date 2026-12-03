@@ -28,6 +28,8 @@
 #include <pulse/thread-mainloop.h>
 
 #ifdef POLARIS_BUILD_PIPEWIRE
+  #include "pipewire_client.h"
+
   #include <filesystem>
 
   #include <pipewire/pipewire.h>
@@ -554,17 +556,6 @@ namespace platf {
     return mic;
   }
 
-  static bool pipewire_initialized = false;
-
-  /**
-   * @brief Initialize PipeWire library (once).
-   */
-  static void init_pipewire() {
-    if (!pipewire_initialized) {
-      pw_init(nullptr, nullptr);
-      pipewire_initialized = true;
-    }
-  }
 #endif  // POLARIS_BUILD_PIPEWIRE
 
   struct mic_attr_t: public mic_t {
@@ -819,11 +810,7 @@ namespace platf {
         // Attempt to detect and configure PipeWire environment before
         // connecting to PulseAudio. This fixes the most common failure
         // mode where a systemd service cannot find the user's audio session.
-        if (ensure_pipewire_environment()) {
-          BOOST_LOG(info) << "PipeWire detected, will prefer native PipeWire for audio capture"sv;
-          init_pipewire();
-          use_pipewire = true;
-        }
+        use_pipewire = ensure_pipewire_environment();
 #endif
 
         loop.reset(pa_threaded_mainloop_new());
@@ -1428,20 +1415,23 @@ namespace platf {
         // after the game leaves Steam UI / Easy Effects.
         ensure_local_loopback(sink_name, host_audio);
 
+        const auto pulse = [&] {
+          return ::platf::microphone(mapping, channels, sample_rate, frame_size, monitor_name);
+        };
 #ifdef POLARIS_BUILD_PIPEWIRE
-        // If PipeWire is available, try native capture first
-        if (use_pipewire) {
+        return pipewire_client::open_microphone(use_pipewire, [&] {
           BOOST_LOG(info) << "Attempting PipeWire audio capture for source: "sv << monitor_name;
           auto pw_mic = pw_microphone(mapping, channels, sample_rate, frame_size, monitor_name);
           if (pw_mic) {
             BOOST_LOG(info) << "Using PipeWire native audio capture"sv;
-            return pw_mic;
+          } else {
+            BOOST_LOG(warning) << "PipeWire capture failed, falling back to PulseAudio"sv;
           }
-          BOOST_LOG(warning) << "PipeWire capture failed, falling back to PulseAudio"sv;
-        }
+          return pw_mic;
+        }, pulse);
+#else
+        return pulse();
 #endif
-
-        return ::platf::microphone(mapping, channels, sample_rate, frame_size, monitor_name);
       }
 
       bool is_sink_available(const std::string &sink) override {
