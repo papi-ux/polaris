@@ -323,8 +323,9 @@ session_steam_pids() {
     case "$p" in ''|*[!0-9]*) return 2 ;; esac
     envf="$proc_root/$p/environ"
     if [ ! -r "$envf" ]; then
-      [ ! -e "$proc_root/$p" ] && continue
-      return 2
+      # Vanished, or another user's process: it cannot carry our session id,
+      # so it is not ours. Skip instead of failing the absence proof.
+      continue
     fi
     env_lines="$(tr '\0' '\n' <"$envf" 2>/dev/null)" || return 2
     grep -qxF "POLARIS_SESSION_INSTANCE_ID=$session_id" <<<"$env_lines" || continue
@@ -363,8 +364,9 @@ session_xwayland_pids() {
     case "$p" in ''|*[!0-9]*) return 2 ;; esac
     envf="$proc_root/$p/environ"
     if [ ! -r "$envf" ]; then
-      [ ! -e "$proc_root/$p" ] && continue
-      return 2
+      # Vanished, or another user's process: it cannot carry our session id,
+      # so it is not ours. Skip instead of failing the absence proof.
+      continue
     fi
     polaris_xwayland_pid "$p" || {
       [ ! -e "$proc_root/$p" ] && continue
