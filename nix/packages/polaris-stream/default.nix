@@ -144,7 +144,7 @@ stdenv'.mkDerivation (finalAttrs: {
   ui = buildNpmPackage {
     inherit (finalAttrs) src version;
     pname = "polaris-stream-ui";
-    npmDepsHash = "sha256-55nqynBw8ioIMmikgBmu+/3oV3DPuUJpMGuJqWHfeSw=";
+    npmDepsHash = "sha256-wZKn0eB85Mp8eVRv7CwI9Ox0VxrLlYsCFCXBVHleuwo=";
 
     installPhase = ''
       runHook preInstall
