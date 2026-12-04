@@ -1661,10 +1661,15 @@ namespace platf {
     std::vector<std::string> names;
 
     // A Game Mode host may run no ScreenCast portal at all: SteamOS ships one for gamescope,
-    // other gamescope-session distributions need not. The session's picture is still there as
+    // other gamescope-session distributions need not. A plain distro where Polaris runs its
+    // own idle gamescope has the same shape: no portal, but the picture is still there as
     // gamescope's own PipeWire node, and this backend is the one that attaches to it.
-    if (game_mode_host::session_live() && pipewire_capture::find_gamescope_video_source()) {
-      BOOST_LOG(info) << "Portal: Steam Game Mode screen available as a PipeWire source"sv;
+    if (pipewire_capture::find_gamescope_video_source()) {
+      if (game_mode_host::session_live()) {
+        BOOST_LOG(info) << "Portal: Steam Game Mode screen available as a PipeWire source"sv;
+      } else {
+        BOOST_LOG(info) << "Portal: gamescope screen available as a PipeWire source"sv;
+      }
       names.emplace_back("0");
       return names;
     }
