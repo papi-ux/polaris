@@ -145,7 +145,11 @@ Download the new package for your SteamOS release, `Polaris-steamos3.8-x86_64.pk
 
 A SteamOS operating-system update may remove packages layered into the mutable root. If Polaris disappears after an OS update, return to Desktop Mode and reinstall the current package for the SteamOS release the Deck now runs. After an update from SteamOS 3.8 to 3.9, that is the 3.9 package. Do not substitute the rolling Arch package.
 
-The release also carries `Polaris-kms-steamos3.8-x86_64.pkg.tar.zst` and `Polaris-kms-steamos3.9-x86_64.pkg.tar.zst`, the optional DRM/KMS capture helper for each release. Mirror Desktop, Gamescope Stream and Game Mode streaming do not need it, and it has not been validated on a Deck. If you installed it, download the one for your SteamOS release from the same release each time and add it to the `pacman -U` line, for example `./Polaris-kms-steamos3.8-x86_64.pkg.tar.zst`, including the reinstall after a SteamOS update. On a host that ran 1.4.13-beta.2 or beta.3, the Polaris package named alone replaces Polaris but leaves the beta's helper in place.
+The release also carries `Polaris-kms-steamos3.8-x86_64.pkg.tar.zst` and `Polaris-kms-steamos3.9-x86_64.pkg.tar.zst`, the optional DRM/KMS capture helper for each release. Mirror Desktop, Gamescope Stream and Game Mode streaming do not need it, and it has not been validated on a Deck.
+
+If you do install it, keep the `polaris-kms` group to accounts you trust: anyone in it can run the helper with elevated rights.
+
+If you installed it, download the one for your SteamOS release from the same release each time and add it to the `pacman -U` line, for example `./Polaris-kms-steamos3.8-x86_64.pkg.tar.zst`, including the reinstall after a SteamOS update. On a host that ran 1.4.13-beta.2 or beta.3, the Polaris package named alone replaces Polaris but leaves the beta's helper in place.
 
 After Polaris restarts, return to `https://localhost:47990/#/login` with the existing web credentials.
 
