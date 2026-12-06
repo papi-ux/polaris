@@ -1599,6 +1599,12 @@ namespace portal {
 #endif
 #ifdef POLARIS_BUILD_CUDA
       if (mem_type == platf::mem_type_e::cuda) {
+        // Probe-only frames are synthetic RAM frames, not live PipeWire capture.
+        // Feed P010 to FFmpeg/NVENC via its software-input path for the probe.
+        // Leave real capture format selection and SDR probes unchanged.
+        if (probe_only && pix_fmt == platf::pix_fmt_e::p010) {
+          return std::make_unique<platf::avcodec_encode_device_t>();
+        }
         if (pipewire_dmabuf_negotiated) {
           auto device = cuda::make_avcodec_dmabuf_encode_device(w, h);
           // DMA-BUF BGRx is still 8-bit; only xBGR_210LE can feed real P010 HDR.
