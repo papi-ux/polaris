@@ -434,15 +434,27 @@ namespace desktop_takeover {
       }
       std::vector<workspace_state_t> workspaces;
       for (const auto &item : root) {
-        if (!item.is_object() || !item.contains("id") || !item["id"].is_number_integer() ||
+        if (!item.is_object() ||
             !item.contains("name") || !item["name"].is_string() ||
             !item.contains("monitor") || !item["monitor"].is_string()) {
           return std::nullopt;
         }
         workspace_state_t workspace;
-        workspace.id = item["id"].get<std::int64_t>();
         workspace.name = item["name"].get<std::string>();
         workspace.monitor = item["monitor"].get<std::string>();
+        if (item.contains("id")) {
+          if (!item["id"].is_number_integer()) {
+            return std::nullopt;
+          }
+          workspace.id = item["id"].get<std::int64_t>();
+        } else if (workspace.name.starts_with("special:")) {
+          // Hyprland 0.57 numbers only regular workspaces: a special one
+          // reports its name and no "id" at all. The name is what selects it
+          // anyway; the negative sentinel keeps it reading as special.
+          workspace.id = -1;
+        } else {
+          return std::nullopt;
+        }
         if (item.contains("windows") && item["windows"].is_number_integer()) {
           workspace.windows = item["windows"].get<int>();
         }

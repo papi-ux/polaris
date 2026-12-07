@@ -50,6 +50,25 @@ TEST(DesktopTakeover, ParsesMonitorPowerAndWorkspacePlacement) {
   EXPECT_EQ(counted->front().windows, 3);
 }
 
+TEST(DesktopTakeover, ParsesHyprland057SpecialWorkspaceWithoutId) {
+  // Hyprland 0.57 numbers only regular workspaces; a special one has no "id".
+  const auto workspaces = desktop_takeover::parse_workspaces(R"json([
+    {"address":"1","id":1,"type":"normal","name":"1","monitor":"DP-1","windows":1},
+    {"address":"special:serein-tray","type":"special","name":"special:serein-tray","monitor":"DP-2","windows":1}
+  ])json");
+  ASSERT_TRUE(workspaces) << "A special workspace without an id must not hide the whole layout";
+  ASSERT_EQ(workspaces->size(), 2u);
+  EXPECT_EQ(desktop_takeover::workspace_selector(workspaces->front()), "1");
+  EXPECT_EQ(desktop_takeover::workspace_selector(workspaces->back()), "special:serein-tray");
+
+  EXPECT_FALSE(desktop_takeover::parse_workspaces(
+    R"json([{"address":"x","type":"normal","name":"x","monitor":"DP-1"}])json"
+  )) << "Only a special workspace may come without an id";
+  EXPECT_FALSE(desktop_takeover::parse_workspaces(
+    R"json([{"id":"1","name":"1","monitor":"DP-1"}])json"
+  )) << "An id that is present must still be an integer";
+}
+
 TEST(DesktopTakeover, RejectsUnsafeOrUnaddressableWorkspaceIdentity) {
   EXPECT_FALSE(desktop_takeover::parse_workspaces(
     R"([{"id":0,"name":"","monitor":"DP-3"}])"
