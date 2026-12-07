@@ -1,11 +1,25 @@
 {
   "exceptions": [
     {
-      "id": "GHSA-fc5q-39xc-vjpf",
-      "package": "picomatch",
-      "added": "2026-11-17",
-      "review_by": "2026-12-17",
-      "reason": "Picomatch is used only for file matching while the web UI is built (through vite), it is not part of the shipped web bundle, and every release up to 4.0.7 is affected with no fixed release yet."
+      "id": "GHSA-9qc3-h48f-7h96",
+      "package": "vue-i18n",
+      "added": "2026-12-07",
+      "review_by": "2026-12-31",
+      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
+    },
+    {
+      "id": "GHSA-9qc3-h48f-7h96",
+      "package": "@intlify/core-base",
+      "added": "2026-12-07",
+      "review_by": "2026-12-31",
+      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
+    },
+    {
+      "id": "GHSA-9qc3-h48f-7h96",
+      "package": "@intlify/shared",
+      "added": "2026-12-07",
+      "review_by": "2026-12-31",
+      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
     }
   ]
 }
