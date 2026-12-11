@@ -1057,12 +1057,30 @@ namespace cuda {
       vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_count, nullptr);
       std::vector<VkQueueFamilyProperties> queue_properties(queue_count);
       vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_count, queue_properties.data());
+      std::uint32_t dedicated_transfer = VK_QUEUE_FAMILY_IGNORED;
+      std::uint32_t compute_transfer = VK_QUEUE_FAMILY_IGNORED;
+      std::uint32_t any_transfer = VK_QUEUE_FAMILY_IGNORED;
       for (std::uint32_t i = 0; i < queue_count; ++i) {
-        if (queue_properties[i].queueCount && (queue_properties[i].queueFlags & VK_QUEUE_TRANSFER_BIT)) {
-          queue_family = i;
-          break;
+        const auto flags = queue_properties[i].queueFlags;
+        if (!queue_properties[i].queueCount || !(flags & VK_QUEUE_TRANSFER_BIT)) {
+          continue;
+        }
+        if (any_transfer == VK_QUEUE_FAMILY_IGNORED) {
+          any_transfer = i;
+        }
+        if (!(flags & VK_QUEUE_GRAPHICS_BIT) && !(flags & VK_QUEUE_COMPUTE_BIT)) {
+          if (dedicated_transfer == VK_QUEUE_FAMILY_IGNORED) {
+            dedicated_transfer = i;
+          }
+        } else if (!(flags & VK_QUEUE_GRAPHICS_BIT)) {
+          if (compute_transfer == VK_QUEUE_FAMILY_IGNORED) {
+            compute_transfer = i;
+          }
         }
       }
+      queue_family = dedicated_transfer != VK_QUEUE_FAMILY_IGNORED
+        ? dedicated_transfer
+        : (compute_transfer != VK_QUEUE_FAMILY_IGNORED ? compute_transfer : any_transfer);
       if (queue_family == VK_QUEUE_FAMILY_IGNORED) {
         BOOST_LOG(error) << "CUDA DMABUF Vulkan: no transfer-capable queue family"sv;
         return false;
@@ -1075,15 +1093,40 @@ namespace cuda {
         .queueCount = 1,
         .pQueuePriorities = &priority,
       };
-      VkDeviceCreateInfo device_info {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = static_cast<std::uint32_t>(required_extensions.size()),
-        .ppEnabledExtensionNames = required_extensions.data(),
-      };
-      if (!vk_call(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice"sv)) {
-        return false;
+      bool high_global_priority = false;
+      if (has_device_extension(extensions, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME)) {
+        VkDeviceQueueGlobalPriorityCreateInfoEXT global_priority_info {
+          .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT,
+          .globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT,
+        };
+        VkDeviceQueueCreateInfo high_queue_info = queue_info;
+        high_queue_info.pNext = &global_priority_info;
+        std::vector<const char *> high_extensions(required_extensions.begin(), required_extensions.end());
+        high_extensions.push_back(VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME);
+        VkDeviceCreateInfo high_device_info {
+          .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+          .queueCreateInfoCount = 1,
+          .pQueueCreateInfos = &high_queue_info,
+          .enabledExtensionCount = static_cast<std::uint32_t>(high_extensions.size()),
+          .ppEnabledExtensionNames = high_extensions.data(),
+        };
+        if (vkCreateDevice(physical_device, &high_device_info, nullptr, &device) == VK_SUCCESS) {
+          high_global_priority = true;
+        } else {
+          device = VK_NULL_HANDLE;
+        }
+      }
+      if (!device) {
+        VkDeviceCreateInfo device_info {
+          .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+          .queueCreateInfoCount = 1,
+          .pQueueCreateInfos = &queue_info,
+          .enabledExtensionCount = static_cast<std::uint32_t>(required_extensions.size()),
+          .ppEnabledExtensionNames = required_extensions.data(),
+        };
+        if (!vk_call(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice"sv)) {
+          return false;
+        }
       }
       vkGetDeviceQueue(device, queue_family, 0, &queue);
       get_memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
@@ -1112,7 +1155,14 @@ namespace cuda {
         return false;
       }
       VkFenceCreateInfo fence_info {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-      return vk_call(vkCreateFence(device, &fence_info, nullptr, &fence), "vkCreateFence"sv);
+      if (!vk_call(vkCreateFence(device, &fence_info, nullptr, &fence), "vkCreateFence"sv)) {
+        return false;
+      }
+      BOOST_LOG(info) << "CUDA DMABUF Vulkan: initialized transfer queue_family="sv << queue_family
+                      << " flags=0x"sv << std::hex << queue_properties[queue_family].queueFlags << std::dec
+                      << " dedicated_transfer="sv << (queue_family == dedicated_transfer)
+                      << " global_priority="sv << (high_global_priority ? "high"sv : "medium"sv);
+      return true;
     }
 
     std::optional<std::uint32_t> memory_type(std::uint32_t bits, VkMemoryPropertyFlags preferred = 0) const {
