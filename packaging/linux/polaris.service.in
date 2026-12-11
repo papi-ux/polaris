@@ -13,6 +13,10 @@ StartLimitBurst=5
 # Avoid starting Polaris before the desktop is fully initialized.
 ExecStartPre=/bin/sleep 5
 PassEnvironment=WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+# Prevent desktop-imported MangoHud variables (e.g. fps_limit) from throttling
+# Polaris or headless Gamescope capture sessions.
+UnsetEnvironment=MANGOHUD MANGOHUD_DLSYM MANGOHUD_CONFIG
+Environment=DISABLE_MANGOHUD=1
 @POLARIS_SERVICE_START_COMMAND@
 @POLARIS_SERVICE_STOP_COMMAND@
 Restart=on-failure
