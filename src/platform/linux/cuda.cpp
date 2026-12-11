@@ -650,6 +650,10 @@ namespace cuda {
         return;
       }
       release_cuda_destination();
+      if (sync_event) {
+        CU_CHECK_IGNORE(cdf->cuEventDestroy(sync_event), "Couldn't destroy CUDA sync event");
+        sync_event = nullptr;
+      }
       staging_tex.reset();
       sws.color_matrix.reset();
       stream.reset();
@@ -748,6 +752,10 @@ namespace cuda {
         BOOST_LOG(error) << "CUDA DMABUF Vulkan: selected CUDA context unavailable"sv;
         return -1;
       }
+      if (!cdf->cuEventCreate || !cdf->cuEventRecord || !cdf->cuEventSynchronize || !cdf->cuEventDestroy ||
+          cdf->cuEventCreate(&sync_event, CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
+        sync_event = nullptr;
+      }
       if (!init_vulkan()) {
         activate_fallback("Vulkan initialization or capability validation failed"sv);
       }
@@ -763,7 +771,7 @@ namespace cuda {
       const int result = convert_inner(static_cast<egl::img_descriptor_t &>(img));
       // Also cover cached-frame, blank and mmap fallback conversions before
       // NVENC reads the frame or this thread releases the CUDA context.
-      const int sync = check(cdf->cuStreamSynchronize(stream.get()), "Couldn't complete DMA-BUF CUDA conversion: "sv);
+      const int sync = sync_stream("Couldn't complete DMA-BUF CUDA conversion: "sv);
       cdf->cuCtxPopCurrent(&popped);
       return result || sync ? -1 : 0;
     }
@@ -956,6 +964,17 @@ namespace cuda {
              (external.compatibleHandleTypes & handle_type) != 0;
     }
 
+    bool external_semaphore_supported(VkExternalSemaphoreHandleTypeFlagBits handle_type, VkExternalSemaphoreFeatureFlags feature) {
+      VkPhysicalDeviceExternalSemaphoreInfo info {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+        .handleType = handle_type,
+      };
+      VkExternalSemaphoreProperties properties {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
+      vkGetPhysicalDeviceExternalSemaphoreProperties(physical_device, &info, &properties);
+      return (properties.externalSemaphoreFeatures & feature) == feature &&
+             (properties.compatibleHandleTypes & handle_type) != 0;
+    }
+
     bool init_vulkan() {
       if (!cdf->cuImportExternalMemory || !cdf->cuExternalMemoryGetMappedBuffer ||
           !cdf->cuDestroyExternalMemory || (!cdf->cuDeviceGetUuid_v2 && !cdf->cuDeviceGetUuid)) {
@@ -1075,12 +1094,20 @@ namespace cuda {
         .queueCount = 1,
         .pQueuePriorities = &priority,
       };
+      std::vector<const char *> enabled_extensions(required_extensions.begin(), required_extensions.end());
+      const bool can_use_ext_sem =
+        has_device_extension(extensions, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) &&
+        external_semaphore_supported(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) &&
+        cdf->cuImportExternalSemaphore && cdf->cuWaitExternalSemaphoresAsync && cdf->cuDestroyExternalSemaphore;
+      if (can_use_ext_sem) {
+        enabled_extensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+      }
       VkDeviceCreateInfo device_info {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = static_cast<std::uint32_t>(required_extensions.size()),
-        .ppEnabledExtensionNames = required_extensions.data(),
+        .enabledExtensionCount = static_cast<std::uint32_t>(enabled_extensions.size()),
+        .ppEnabledExtensionNames = enabled_extensions.data(),
       };
       if (!vk_call(vkCreateDevice(physical_device, &device_info, nullptr, &device), "vkCreateDevice"sv)) {
         return false;
@@ -1112,7 +1139,90 @@ namespace cuda {
         return false;
       }
       VkFenceCreateInfo fence_info {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-      return vk_call(vkCreateFence(device, &fence_info, nullptr, &fence), "vkCreateFence"sv);
+      if (!vk_call(vkCreateFence(device, &fence_info, nullptr, &fence), "vkCreateFence"sv)) {
+        return false;
+      }
+      if (can_use_ext_sem) {
+        init_external_semaphore();
+      }
+      BOOST_LOG(info) << "CUDA DMABUF Vulkan: external_semaphore="sv
+                      << (copy_semaphore != VK_NULL_HANDLE && cuda_copy_semaphore != nullptr)
+                      << " blocking_sync="sv << (sync_event != nullptr);
+      return true;
+    }
+
+    int sync_stream(std::string_view context_msg) {
+      if (sync_event) {
+        if (check(cdf->cuEventRecord(sync_event, stream.get()), context_msg)) {
+          return -1;
+        }
+        return check(cdf->cuEventSynchronize(sync_event), context_msg);
+      }
+      return check(cdf->cuStreamSynchronize(stream.get()), context_msg);
+    }
+
+    bool init_external_semaphore() {
+      auto get_semaphore_fd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
+      if (!get_semaphore_fd) {
+        BOOST_LOG(warning) << "CUDA DMABUF Vulkan: vkGetSemaphoreFdKHR unavailable; falling back to vkWaitForFences"sv;
+        return false;
+      }
+      VkExportSemaphoreCreateInfo export_sem_info {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+      };
+      VkSemaphoreCreateInfo sem_info {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        .pNext = &export_sem_info,
+      };
+      if (!vk_call(vkCreateSemaphore(device, &sem_info, nullptr, &copy_semaphore), "vkCreateSemaphore"sv)) {
+        release_external_semaphore();
+        return false;
+      }
+      VkSemaphoreGetFdInfoKHR sem_fd_info {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+        .semaphore = copy_semaphore,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+      };
+      int export_fd = -1;
+      if (!vk_call(get_semaphore_fd(device, &sem_fd_info, &export_fd), "vkGetSemaphoreFdKHR"sv) || export_fd < 0) {
+        release_external_semaphore();
+        return false;
+      }
+      CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC cuda_sem_desc {};
+      cuda_sem_desc.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD;
+      cuda_sem_desc.handle.fd = export_fd;
+      const CUresult cuda_result = cdf->cuImportExternalSemaphore(&cuda_copy_semaphore, &cuda_sem_desc);
+      if (cuda_result == CUDA_SUCCESS) {
+        export_fd = -1;
+      }
+      if (export_fd >= 0) {
+        close(export_fd);
+      }
+      if (check(cuda_result, "Couldn't import Vulkan external semaphore into CUDA: "sv)) {
+        release_external_semaphore();
+        return false;
+      }
+      return true;
+    }
+
+    void release_external_semaphore() {
+      if (cuda_copy_semaphore) {
+        CU_CHECK_IGNORE(cdf->cuDestroyExternalSemaphore(cuda_copy_semaphore), "Couldn't destroy CUDA external semaphore");
+        cuda_copy_semaphore = nullptr;
+      }
+      if (device && copy_semaphore) {
+        vkDestroySemaphore(device, copy_semaphore, nullptr);
+      }
+      copy_semaphore = VK_NULL_HANDLE;
+    }
+
+    bool wait_copy_fence() {
+      if (!copy_fence_pending) {
+        return true;
+      }
+      copy_fence_pending = false;
+      return vk_call(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"sv);
     }
 
     std::optional<std::uint32_t> memory_type(std::uint32_t bits, VkMemoryPropertyFlags preferred = 0) const {
@@ -1347,16 +1457,19 @@ namespace cuda {
       if (!frame_layout) {
         return -1;
       }
+      if (!device || !wait_copy_fence()) {
+        return -1;
+      }
       // Recreate destination texture when packed format changes (8-bit vs 10-bit).
       if (source_fourcc && source_fourcc != descriptor.sd.fourcc) {
         release_destination();
       }
       source_fourcc = descriptor.sd.fourcc;
-      if (!device || !ensure_destination(*frame_layout)) {
+      if (!ensure_destination(*frame_layout)) {
         return -1;
       }
       auto *source = source_for(descriptor, *frame_layout);
-      if (!source || check(cdf->cuStreamSynchronize(stream.get()), "Couldn't synchronize CUDA stream before Vulkan overwrite: "sv)) {
+      if (!source) {
         return -1;
       }
       if (!vk_call(vkResetFences(device, 1, &fence), "vkResetFences"sv) ||
@@ -1391,13 +1504,30 @@ namespace cuda {
       if (!vk_call(vkEndCommandBuffer(command_buffer), "vkEndCommandBuffer"sv)) {
         return -1;
       }
+      const bool use_ext_sem = copy_semaphore != VK_NULL_HANDLE && cuda_copy_semaphore != nullptr;
       VkSubmitInfo submit_info {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1,
         .pCommandBuffers = &command_buffer,
+        .signalSemaphoreCount = use_ext_sem ? 1u : 0u,
+        .pSignalSemaphores = use_ext_sem ? &copy_semaphore : nullptr,
       };
-      if (!vk_call(vkQueueSubmit(queue, 1, &submit_info, fence), "vkQueueSubmit"sv) ||
-          !vk_call(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"sv)) {
+      if (!vk_call(vkQueueSubmit(queue, 1, &submit_info, fence), "vkQueueSubmit"sv)) {
+        return -1;
+      }
+      copy_fence_pending = true;
+      if (use_ext_sem) {
+        CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS wait_params {};
+        const CUresult wait_status = cdf->cuWaitExternalSemaphoresAsync(&cuda_copy_semaphore, &wait_params, 1, stream.get());
+        if (wait_status != CUDA_SUCCESS) {
+          BOOST_LOG(warning) << "CUDA DMABUF Vulkan: cuWaitExternalSemaphoresAsync failed ("sv
+                             << static_cast<int>(wait_status) << "); falling back to vkWaitForFences"sv;
+          if (!wait_copy_fence()) {
+            return -1;
+          }
+          release_external_semaphore();
+        }
+      } else if (!wait_copy_fence()) {
         return -1;
       }
       // frame->format is AV_PIX_FMT_CUDA for NVENC; use stored sw_format for layout.
@@ -1410,10 +1540,6 @@ namespace cuda {
         destination_texture, stream.get(), dst_p010, src_xb30, src_rgb8);
       if (result) {
         return result;
-      }
-      // Ensure fill+convert kernels finish before NVENC samples the CUDA frame.
-      if (check(cdf->cuStreamSynchronize(stream.get()), "Couldn't synchronize CUDA stream after convert: "sv)) {
-        return -1;
       }
       const auto fmt = dst_p010 ? platf::frame_format_e::p010 : platf::frame_format_e::bgra8;
       stream_stats::update_encode_path_metadata(
@@ -1470,6 +1596,7 @@ namespace cuda {
       if (device) {
         vkDeviceWaitIdle(device);
         release_destination();
+        release_external_semaphore();
         for (auto &source : sources) {
           release_source(source);
         }
@@ -1495,6 +1622,7 @@ namespace cuda {
       command_pool = VK_NULL_HANDLE;
       command_buffer = VK_NULL_HANDLE;
       fence = VK_NULL_HANDLE;
+      copy_fence_pending = false;
       get_memory_fd = nullptr;
       get_memory_fd_properties = nullptr;
       destination_buffer = VK_NULL_HANDLE;
@@ -1508,6 +1636,7 @@ namespace cuda {
     std::size_t source_slot {0};
     std::uint64_t sequence {0};
     CUcontext cu_ctx {nullptr};
+    CUevent sync_event {nullptr};
     bool force_mmap {false};
     bool fallback_logged {false};
     bool vulkan_logged {false};
@@ -1523,6 +1652,9 @@ namespace cuda {
     VkCommandPool command_pool {VK_NULL_HANDLE};
     VkCommandBuffer command_buffer {VK_NULL_HANDLE};
     VkFence fence {VK_NULL_HANDLE};
+    VkSemaphore copy_semaphore {VK_NULL_HANDLE};
+    CUexternalSemaphore cuda_copy_semaphore {nullptr};
+    bool copy_fence_pending {false};
     PFN_vkGetMemoryFdKHR get_memory_fd {nullptr};
     PFN_vkGetMemoryFdPropertiesKHR get_memory_fd_properties {nullptr};
 
