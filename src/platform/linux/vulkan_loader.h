@@ -51,6 +51,7 @@
   X(CreateInstance) \
   X(CreatePipelineLayout) \
   X(CreateSampler) \
+  X(CreateSemaphore) \
   X(CreateShaderModule) \
   X(DestroyBuffer) \
   X(DestroyCommandPool) \
@@ -64,6 +65,7 @@
   X(DestroyPipeline) \
   X(DestroyPipelineLayout) \
   X(DestroySampler) \
+  X(DestroySemaphore) \
   X(DestroyShaderModule) \
   X(DeviceWaitIdle) \
   X(EndCommandBuffer) \
@@ -78,6 +80,7 @@
   X(GetImageSubresourceLayout) \
   X(GetInstanceProcAddr) \
   X(GetPhysicalDeviceExternalBufferProperties) \
+  X(GetPhysicalDeviceExternalSemaphoreProperties) \
   X(GetPhysicalDeviceFormatProperties) \
   X(GetPhysicalDeviceFormatProperties2) \
   X(GetPhysicalDeviceImageFormatProperties2) \
