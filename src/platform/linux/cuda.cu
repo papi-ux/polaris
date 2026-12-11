@@ -117,14 +117,20 @@ namespace cuda {
   }
 
   stream_t make_stream(int flags) {
-    cudaStream_t stream;
-
-    if (!flags) {
-      // Use non-blocking streams by default to avoid implicit synchronization with the default stream
-      CU_CHECK_PTR(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "Couldn't create cuda stream");
-    } else {
-      CU_CHECK_PTR(cudaStreamCreateWithFlags(&stream, flags), "Couldn't create cuda stream with flags");
+    cudaStream_t stream = nullptr;
+    const unsigned int stream_flags = flags ? static_cast<unsigned int>(flags) : cudaStreamNonBlocking;
+    int least_priority = 0;
+    int greatest_priority = 0;
+    if (cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority) == cudaSuccess &&
+        greatest_priority < least_priority) {
+      if (cudaStreamCreateWithPriority(&stream, stream_flags, greatest_priority) == cudaSuccess) {
+        return stream_t {stream};
+      }
+      stream = nullptr;
     }
+
+    // Use non-blocking streams by default to avoid implicit synchronization with the default stream
+    CU_CHECK_PTR(cudaStreamCreateWithFlags(&stream, stream_flags), "Couldn't create cuda stream");
 
     return stream_t {stream};
   }
