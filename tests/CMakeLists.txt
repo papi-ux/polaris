@@ -141,6 +141,7 @@ set(TEST_FAST_SOURCES
     ${CMAKE_SOURCE_DIR}/tests/unit/test_rtsp_option_ownership.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_rtsp_content_length.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_rtsp_handler_parsing.cpp
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_video_announce_video.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_control_messages.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_lookup_workers.cpp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_lookup_worker_admission.cpp
