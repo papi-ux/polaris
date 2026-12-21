@@ -1823,12 +1823,14 @@ namespace rtsp_stream {
         config.encryptionFlagsEnabled |= SS_ENC_AUDIO;
       }
 
-      config.monitor.height = util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
-      config.monitor.width = util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
-      if (!video::configure_announced_rates(config.monitor,
+      if (!video::configure_announced_video(config.monitor,
+            util::from_view(args.at("x-nv-video[0].clientViewportWd"sv)),
+            util::from_view(args.at("x-nv-video[0].clientViewportHt"sv)),
             util::from_view(args.at("x-nv-video[0].maxFPS"sv)),
             util::from_view(args.at("x-nv-video[0].clientRefreshRateX100"sv)),
-            session.fps, config::video.limit_framerate)) {
+            session.fps, config::video.limit_framerate,
+            session.display_mode_pinned_by_host,
+            session.width, session.height)) {
         respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
         return;
       }

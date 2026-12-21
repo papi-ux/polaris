@@ -109,6 +109,29 @@ namespace video {
     return true;
   }
 
+  // Apply the ANNOUNCE viewport and stream request. A host-pinned Display Mode
+  // Override also bounds the encoded stream, not only the private compositor
+  // output; otherwise a larger client request reaches encoder validation and
+  // can fail on hardware with a lower limit (e.g. Kaveri VCE's 2048x1152
+  // H.264 maximum).
+  inline bool configure_announced_video(config_t &config,
+                                        int client_width, int client_height,
+                                        int max_fps, int refresh_x100,
+                                        int launch_fps_millihertz, bool limit_framerate,
+                                        bool host_pinned_display,
+                                        int pinned_width, int pinned_height) {
+    if (host_pinned_display && pinned_width > 0 && pinned_height > 0 && launch_fps_millihertz > 0) {
+      config.width = pinned_width;
+      config.height = pinned_height;
+      return configure_announced_rates(config, launch_fps_millihertz, 0,
+                                       launch_fps_millihertz, limit_framerate);
+    }
+    config.width = client_width;
+    config.height = client_height;
+    return configure_announced_rates(config, max_fps, refresh_x100,
+                                     launch_fps_millihertz, limit_framerate);
+  }
+
   inline AVRational encoding_framerate_to_rational(const config_t &config) {
     if (rate::valid(config.encode_rate)) return config.encode_rate;
     return config.encodingFramerate > 0 ? rate::from_millihertz(config.encodingFramerate) : framerate_to_rational(config);
