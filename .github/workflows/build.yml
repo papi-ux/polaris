@@ -403,7 +403,12 @@ jobs:
           pacman -Syy --noconfirm
 
       - name: Bootstrap Arch container
-        run: pacman -Syu --noconfirm --needed archlinux-keyring git
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@v7
         with:
