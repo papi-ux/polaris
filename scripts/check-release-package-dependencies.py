@@ -888,10 +888,10 @@ if release_publish.strip() != expected_release_publish.strip():
     )
 arch_job = workflow_job(workflow, "arch-build")
 for exact_arch_input in (
-    "ARCH_REPOSITORY_SNAPSHOT: 2026/08/19",
-    "ARCH_BOOST_PACKAGE_VERSION: 1.92.0-1",
-    "ARCH_BOOST_SHA256: 0d795c6401c8bfa16012ada7e2e7f34934fb268f9174470edac1b389056f79bb",
-    "ARCH_BOOST_LIBS_SHA256: 4b1392e578e46c1b23910d1c26956927d7e986d6afd5090be59045afb3c04f8d",
+    "ARCH_REPOSITORY_SNAPSHOT: 2026/12/24",
+    "ARCH_BOOST_PACKAGE_VERSION: 1.93.0-1",
+    "ARCH_BOOST_SHA256: 8ee1e13f9e47d11f304e4456e7907ca044924c9bc40e6b9501bc8edf6d5d1ae9",
+    "ARCH_BOOST_LIBS_SHA256: b74a29795b24591cad043a88c8a29edbb4c436a5a848f7c62a4b4c002df18ef6",
 ):
     if arch_job.count(exact_arch_input) != 1:
         raise AssertionError(f"Arch CI must pin exact input: {exact_arch_input}")
@@ -1152,13 +1152,13 @@ for context, script, blocks in (
     )),
     ("Arch package smoke", arch_smoke_script, (
         'release_version="$(grep -Pom1 \'^project\\(Polaris VERSION \\K[^ ]+\' CMakeLists.txt)"\n'
-        'expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-1"\n'
+        'expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-2"\n'
         'if ! grep -Fqx "pkgver = ${expected_pkgver}" arch-pkgbuild/package-pkginfo.txt; then\n'
         '  echo "Arch package version mismatch: expected ${expected_pkgver}" >&2\n'
         '  exit 1\n'
         'fi\n'
-        'if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-1")" != "-1" ]; then\n'
-        '  echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-1, so an upgrade to that release would not replace it" >&2\n'
+        'if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-2")" != "-1" ]; then\n'
+        '  echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-2, so an upgrade to that release would not replace it" >&2\n'
         '  exit 1\n'
         'fi\n'
         'kms_pkg_path="$(find arch-pkgbuild -maxdepth 1 -type f -name \'polaris-kms-[0-9]*-x86_64.pkg.tar.*\' | sort | head -n 1)"\n'

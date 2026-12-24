@@ -54,7 +54,7 @@ class ReleasePackageVersions(unittest.TestCase):
             (tools / name).chmod(0o755)
         self.environment = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
-    def assets(self, *, rpm, deb, pacman, lost=None, fedora_families=("44", "45")):
+    def assets(self, *, rpm, deb, pacman, arch_pacman=None, lost=None, fedora_families=("44", "45")):
         """A full set of final assets. lost names one asset that carries the release version instead."""
         release = {"rpm": "1.4.13", "deb": "1.4.13", "pacman": "1.4.13-1"}
         for component in ("", "-kms"):
@@ -67,9 +67,10 @@ class ReleasePackageVersions(unittest.TestCase):
             version = release["deb"] if filename == lost else deb
             (self.final / filename).write_text(f"Package: {name}\nVersion: {version}\n")
         for platform in ("arch", "steamos3.8", "steamos3.9"):
+            platform_pacman = arch_pacman if platform == "arch" and arch_pacman is not None else pacman
             for component in ("", "-kms", "-debug"):
                 filename = f"Polaris{component}-{platform}-x86_64.pkg.tar.zst"
-                version = release["pacman"] if filename == lost else pacman
+                version = release["pacman"] if filename == lost else platform_pacman
                 pacman_archive(self.final / filename, f"polaris{component}", version)
         # A detached signature and the Arch source archive are not packages, and are not read.
         (self.final / "Polaris-arch-x86_64.pkg.tar.zst.sig").write_bytes(b"signature")
@@ -135,9 +136,17 @@ class ReleasePackageVersions(unittest.TestCase):
         self.assertEqual(result.stderr.count(" needs "), 13, result.stderr)
 
     def test_stable_fix_uses_the_full_version_in_every_package(self):
-        self.assets(rpm="1.5.0.1", deb="1.5.0.1", pacman="1.5.0.1-1")
+        self.assets(rpm="1.5.0.1", deb="1.5.0.1", pacman="1.5.0.1-1", arch_pacman="1.5.0.1-2")
         result = self.check("v1.5.0.1", version="1.5.0.1", prerelease="false", label="")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Polaris-arch-x86_64.pkg.tar.zst: polaris 1.5.0.1-2", result.stdout)
+        self.assertIn("Polaris-kms-arch-x86_64.pkg.tar.zst: polaris-kms 1.5.0.1-2", result.stdout)
+        self.assertIn("Polaris-debug-arch-x86_64.pkg.tar.zst: polaris-debug 1.5.0.1-2", result.stdout)
+        self.assertIn("Polaris-steamos3.8-x86_64.pkg.tar.zst: polaris 1.5.0.1-1", result.stdout)
+        self.assets(rpm="1.5.0.1", deb="1.5.0.1", pacman="1.5.0.1-1")
+        stale_arch = self.check("v1.5.0.1", version="1.5.0.1", prerelease="false", label="")
+        self.assertEqual(stale_arch.returncode, 1)
+        self.assertEqual(stale_arch.stderr.count(" needs "), 3, stale_arch.stderr)
         for tag, version in (("v1.5.0.1-beta.1", "1.5.0.1"), ("v1.5.0.2", "1.5.0.2")):
             self.assertNotEqual(self.check(tag, version=version).returncode, 0)
 

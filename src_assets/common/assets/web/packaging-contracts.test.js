@@ -1358,9 +1358,12 @@ include("${join(process.cwd(), 'cmake/prep/special_package_configuration.cmake')
     expect(steamOs).toContain('--env "POLARIS_PRERELEASE_LABEL=$POLARIS_PRERELEASE_LABEL"')
     // The package is named from the label at configure time, and the inner build has to build the
     // same version, or the package would say beta and the binary would report the release.
-    for (const path of ['packaging/linux/SteamOS/PKGBUILD', 'packaging/linux/Arch/PKGBUILD']) {
+    for (const [path, pkgrel] of [
+      ['packaging/linux/SteamOS/PKGBUILD', '1'],
+      ['packaging/linux/Arch/PKGBUILD', '2'],
+    ]) {
       const pkgbuild = readSource(path)
-      expect(pkgbuild).toContain('pkgver=@PROJECT_VERSION@@POLARIS_SUB_VERSION@\npkgrel=1\n')
+      expect(pkgbuild).toContain(`pkgver=@PROJECT_VERSION@@POLARIS_SUB_VERSION@\npkgrel=${pkgrel}\n`)
       expect(pkgbuild).toContain('export POLARIS_PRERELEASE_LABEL="@POLARIS_PRERELEASE_LABEL@"')
       expect(pkgbuild).toContain('depends=("polaris=$pkgver-$pkgrel")')
     }

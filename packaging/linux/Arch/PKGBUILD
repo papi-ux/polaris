@@ -14,7 +14,7 @@
 pkgbase='polaris'
 pkgname=('polaris' 'polaris-kms')
 pkgver=@PROJECT_VERSION@@POLARIS_SUB_VERSION@
-pkgrel=1
+pkgrel=2
 pkgdesc="@PROJECT_DESCRIPTION@"
 arch=('x86_64' 'aarch64')
 url=@PROJECT_HOMEPAGE_URL@

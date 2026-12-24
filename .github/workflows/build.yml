@@ -388,10 +388,10 @@ jobs:
       # Worker launches also use --init to reap orphaned provider descendants.
       options: --init
     env:
-      ARCH_REPOSITORY_SNAPSHOT: 2026/08/19
-      ARCH_BOOST_PACKAGE_VERSION: 1.92.0-1
-      ARCH_BOOST_SHA256: 0d795c6401c8bfa16012ada7e2e7f34934fb268f9174470edac1b389056f79bb
-      ARCH_BOOST_LIBS_SHA256: 4b1392e578e46c1b23910d1c26956927d7e986d6afd5090be59045afb3c04f8d
+      ARCH_REPOSITORY_SNAPSHOT: 2026/12/24
+      ARCH_BOOST_PACKAGE_VERSION: 1.93.0-1
+      ARCH_BOOST_SHA256: 8ee1e13f9e47d11f304e4456e7907ca044924c9bc40e6b9501bc8edf6d5d1ae9
+      ARCH_BOOST_LIBS_SHA256: b74a29795b24591cad043a88c8a29edbb4c436a5a848f7c62a4b4c002df18ef6
       CCACHE_DIR: /github/home/.cache/ccache
       CCACHE_COMPILERCHECK: content
 
@@ -645,33 +645,9 @@ jobs:
           # the older repository-snapshot Boost ABI.
           pacman -S --noconfirm --needed cuda
 
-          # CUDA 13 supports GCC up to 15.x. Arch rolling moved to GCC 16,
-          # so use Arch's cuda-provided gcc15 toolchain when present. Older
-          # images may still need the archive downgrade fallback.
-          arch_makepkg_env="_use_cuda=true"
-          gcc_major="$(g++ -dumpfullversion | cut -d. -f1)"
-          if [ "${gcc_major}" -gt 15 ]; then
-            if command -v g++-15 >/dev/null 2>&1 && command -v gcc-15 >/dev/null 2>&1; then
-              arch_makepkg_env="CC=$(command -v gcc-15) CXX=$(command -v g++-15) NVCC_CCBIN=$(command -v g++-15) ${arch_makepkg_env}"
-            else
-              gcc15_version="15.2.1+r604+g0b99615a8aef-1"
-              archive_base="https://archive.archlinux.org/packages"
-              pacman -U --noconfirm \
-                "${archive_base}/g/gcc/gcc-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/g/gcc-libs/gcc-libs-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libasan/libasan-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libatomic/libatomic-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libgcc/libgcc-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libgfortran/libgfortran-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libgomp/libgomp-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/liblsan/liblsan-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libobjc/libobjc-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libquadmath/libquadmath-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libstdc++/libstdc++-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libtsan/libtsan-${gcc15_version}-x86_64.pkg.tar.zst" \
-                "${archive_base}/l/libubsan/libubsan-${gcc15_version}-x86_64.pkg.tar.zst"
-            fi
-          fi
+          # CUDA 13.5 supports GCC 16 natively, and Arch removed extra/gcc15.
+          # Build with the snapshot's native GCC toolchain and CUDA enabled.
+          arch_makepkg_env="CC=$(command -v gcc) CXX=$(command -v g++) NVCC_CCBIN=$(command -v g++) _use_cuda=true"
 
           install -d "$CCACHE_DIR"
           chown -R builder:builder "$GITHUB_WORKSPACE"
@@ -701,13 +677,13 @@ jobs:
           # (cmake/prep/prerelease_versions.cmake). The helper carries the same version and depends
           # on exactly this polaris.
           release_version="$(grep -Pom1 '^project\(Polaris VERSION \K[^ ]+' CMakeLists.txt)"
-          expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-1"
+          expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-2"
           if ! grep -Fqx "pkgver = ${expected_pkgver}" arch-pkgbuild/package-pkginfo.txt; then
             echo "Arch package version mismatch: expected ${expected_pkgver}" >&2
             exit 1
           fi
-          if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-1")" != "-1" ]; then
-            echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-1, so an upgrade to that release would not replace it" >&2
+          if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-2")" != "-1" ]; then
+            echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-2, so an upgrade to that release would not replace it" >&2
             exit 1
           fi
           kms_pkg_path="$(find arch-pkgbuild -maxdepth 1 -type f -name 'polaris-kms-[0-9]*-x86_64.pkg.tar.*' | sort | head -n 1)"

@@ -102,7 +102,10 @@ def check(directory, tag, version, prerelease, label):
         elif path.suffix == ".deb":
             reader, expected = read_deb, deb_version
         else:
-            reader, expected = read_pacman, pacman_version
+            if tag == "v1.5.0.1" and "-arch-" in path.name:
+                reader, expected = read_pacman, f"{version}{label}-2"
+            else:
+                reader, expected = read_pacman, pacman_version
         try:
             name, actual = reader(path)
         except (OSError, subprocess.CalledProcessError, ValueError) as error:
