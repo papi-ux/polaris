@@ -6,6 +6,7 @@
 #include <src/crypto.h>
 
 #include <gtest/gtest.h>
+#include <openssl/opensslv.h>
 
 #include <array>
 #include <cstdint>
@@ -36,6 +37,18 @@ namespace {
   std::string_view view(const std::vector<std::uint8_t> &bytes) {
     return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
   }
+
+  std::size_t asn1_string_length(const ASN1_STRING *value) {
+    if (!value) {
+      return 0;
+    }
+#if defined(OPENSSL_VERSION_PREREQ) && OPENSSL_VERSION_PREREQ(4, 1)
+    return ASN1_STRING_get_length(value);
+#else
+    const auto length = ASN1_STRING_length(value);
+    return length > 0 ? static_cast<std::size_t>(length) : std::size_t {0};
+#endif
+  }
 }  // namespace
 
 TEST(CryptoCredentials, PreservesCommonNamesAndCertificateSignature) {
@@ -56,10 +69,10 @@ TEST(CryptoCredentials, PreservesCommonNamesAndCertificateSignature) {
   const ASN1_BIT_STRING *signature = nullptr;
   X509_get0_signature(&signature, nullptr, certificate.get());
   ASSERT_NE(signature, nullptr);
-  ASSERT_EQ(ASN1_STRING_length(signature), key_bits / 8);
+  ASSERT_EQ(asn1_string_length(signature), static_cast<std::size_t>(key_bits / 8));
   const std::string_view expected_signature {
     reinterpret_cast<const char *>(ASN1_STRING_get0_data(signature)),
-    static_cast<std::size_t>(ASN1_STRING_length(signature))
+    asn1_string_length(signature)
   };
   EXPECT_EQ(crypto::signature(certificate), expected_signature);
 }

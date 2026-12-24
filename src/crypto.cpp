@@ -3,6 +3,7 @@
  * @brief Definitions for cryptography functions.
  */
 // lib includes
+#include <openssl/opensslv.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
@@ -17,6 +18,18 @@ namespace crypto {
     constexpr std::uint64_t password_scrypt_r = 8;
     constexpr std::uint64_t password_scrypt_p = 1;
     constexpr std::size_t password_scrypt_max_mem = 64ULL * 1024ULL * 1024ULL;
+
+    std::size_t asn1_string_length(const ASN1_STRING *value) {
+      if (!value) {
+        return 0;
+      }
+#if defined(OPENSSL_VERSION_PREREQ) && OPENSSL_VERSION_PREREQ(4, 1)
+      return ASN1_STRING_get_length(value);
+#else
+      const auto length = ASN1_STRING_length(value);
+      return length > 0 ? static_cast<std::size_t>(length) : std::size_t {0};
+#endif
+    }
   }  // namespace
 
   cert_chain_t::cert_chain_t():
@@ -470,7 +483,7 @@ namespace crypto {
     const ASN1_BIT_STRING *asn1 = nullptr;
     X509_get0_signature(&asn1, nullptr, x.get());
 
-    return {reinterpret_cast<const char *>(ASN1_STRING_get0_data(asn1)), static_cast<std::size_t>(ASN1_STRING_length(asn1))};
+    return {reinterpret_cast<const char *>(ASN1_STRING_get0_data(asn1)), asn1_string_length(asn1)};
   }
 
   std::string rand(std::size_t bytes) {
