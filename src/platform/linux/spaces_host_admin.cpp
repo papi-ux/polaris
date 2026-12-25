@@ -841,7 +841,7 @@ namespace multiseat::spaces {
         if (!setup || !setup->is_object() || !setup->contains("checks") || !setup->at("checks").is_array()) return std::nullopt;
         const std::string_view id = action == host_action_e::security_install ? "security" : "docker_access";
         for (const auto &check : setup->at("checks"))
-          if (check.is_object() && check.value("id", "") == id) return check;
+          if (check.is_object() && check.value("id", "") == id) return std::optional<json>(std::in_place, check);
         return std::nullopt;
       },
       .update_plan = [](std::string_view channel) { return update_status::helper_update_read("plan", channel); },
