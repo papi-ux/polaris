@@ -17,8 +17,11 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 #include "compositor_identity_channel.h"
+#include "labwc_environment.h"
 
 namespace labwc_supervisor {
   using namespace std::chrono_literals;
@@ -71,10 +74,11 @@ namespace labwc_supervisor {
    * the supervisor itself.
    */
   [[noreturn]] static void supervise_labwc(
-    const std::string &labwc_path,
-    const std::string &config_dir,
-    const std::string &startup_shell,
-    bool identity_enabled = false
+    const char *labwc_path,
+    char *config_dir,
+    char *startup_shell,
+    bool identity_enabled,
+    compositor_identity::unique_fd_t environment_reader
   ) {
     supervised_runtime_pid = 0;
     supervisor_stop_requested = 0;
@@ -86,6 +90,23 @@ namespace labwc_supervisor {
       identity_enabled = false;
       (void) close(compositor_identity::k_channel_fd);
     }
+
+    // Keep the reader reserved until the status pipe has its own descriptors.
+    const auto settings = labwc_environment::receive(environment_reader.get());
+    environment_reader = {};
+    if (!settings) _exit(126);
+
+    std::vector<std::string> entries;
+    std::vector<char *> child_envp;
+    for (auto entry = environ; entry && *entry; ++entry) {
+      const std::string_view record {*entry};
+      if (!labwc_environment::child_only(record.substr(0, record.find('=')))) child_envp.push_back(*entry);
+    }
+    for (const auto &[key, value] : *settings) entries.push_back(key + "=" + value);
+    for (auto &entry : entries) child_envp.push_back(entry.data());
+    child_envp.push_back(nullptr);
+    char name[] = "labwc", config_flag[] = "-C", startup_flag[] = "-s";
+    char *argv[] {name, config_flag, config_dir, startup_flag, startup_shell, nullptr};
 
     // posix_spawn creates this exact process as the session/group leader.
     // Manual internal-mode invocation must also establish a private group.
@@ -122,10 +143,7 @@ namespace labwc_supervisor {
         (void) close(exec_status[0]);
       }
 
-      execl(labwc_path.c_str(), "labwc",
-        "-C", config_dir.c_str(),
-        "-s", startup_shell.c_str(),
-        nullptr);
+      execve(labwc_path, argv, child_envp.data());
       const int exec_error = errno;
       if (identity_enabled) compositor_identity::report_exec_failure(exec_status[1], exec_error);
       _exit(exec_error == ENOENT ? 127 : 126);
@@ -261,24 +279,28 @@ namespace labwc_supervisor {
 
   inline std::optional<int> dispatch(int argc, char **argv) {
     if (argc < 2 || !argv[1] || std::string_view(argv[1]) != "--internal-labwc-supervisor") return std::nullopt;
+    compositor_identity::unique_fd_t reader {labwc_environment::reader_fd};
+    if (fcntl(reader.get(), F_SETFD, FD_CLOEXEC) != 0) return 126;
     if ((argc != 5 && argc != 6) || !argv[2] || argv[2][0] != '/' || !argv[3] || argv[3][0] != '/' || !argv[4]) return 126;
-    // FD 5 is trusted only when the host asked for the channel explicitly.
-    bool identity_enabled = false;
-    if (argc == 6) {
-      if (!argv[5] || std::string_view(argv[5]) != compositor_identity::k_supervisor_flag) return 126;
-      identity_enabled = identity_channel_usable();
-    }
+    if (argc == 6 && (!argv[5] || std::string_view(argv[5]) != compositor_identity::k_supervisor_flag)) return 126;
     // Re-executing a file-capability-enabled host can regain its file caps.
     // The supervisor needs ordinary same-user process/device access only. Drop
     // that authority before creating descendants and keep /proc identity
     // readable by the host that previously dropped its portal capabilities.
     __user_cap_header_struct header { _LINUX_CAPABILITY_VERSION_3, 0 };
-    __user_cap_data_struct capabilities[2] {};
+    __user_cap_data_struct capabilities[_LINUX_CAPABILITY_U32S_3] {};
     // Preserve inherited no_new_privs: Steam and bubblewrap may use their
     // installed setuid sandbox helpers, as they did below the fork supervisor.
-    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0 ||
-        syscall(SYS_capset, &header, capabilities) != 0 ||
-        prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0) return 126;
-    supervise_labwc(argv[2], argv[3], argv[4], identity_enabled);
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0 && errno != EINVAL) return 126;
+    if (syscall(SYS_capset, &header, capabilities) != 0 ||
+        syscall(SYS_capget, &header, capabilities) != 0) return 126;
+    for (const auto &word : capabilities) {
+      if (word.effective || word.permitted || word.inheritable) return 126;
+    }
+    if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0) return 126;
+
+    const bool identity_enabled = argc == 6 && identity_channel_usable();
+    if (!identity_enabled) (void) close(compositor_identity::k_channel_fd);
+    supervise_labwc(argv[2], argv[3], argv[4], identity_enabled, std::move(reader));
   }
 }

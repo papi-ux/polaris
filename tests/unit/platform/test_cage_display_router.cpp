@@ -8,14 +8,18 @@
   #include <src/config.h>
   #include <src/process.h>
   #include <src/platform/linux/cage_display_router.h>
+  #include <src/platform/linux/labwc_environment.h>
   #include <src/platform/linux/process_environment.h>
+  #include <spawn.h>
   #include <linux/capability.h>
   #include <sys/syscall.h>
   #include <sys/prctl.h>
   #include <src/platform/linux/wayland.h>
   #include <src/vrr_compositor_identity.h>
 
+  #include <algorithm>
   #include <cerrno>
+  #include <cstdio>
   #include <csignal>
   #include <drm_fourcc.h>
   #include <filesystem>
@@ -294,12 +298,15 @@ with open(f"/proc/{os.getppid()}/cmdline", "rb") as source:
 with open(f"/proc/{os.getppid()}/status") as source:
     supervisor_status = dict(line.rstrip().split(":", 1) for line in source if ":" in line)
 with open(f"/proc/{os.getppid()}/environ", "rb") as source:
-    supervisor_environment_readable = bool(source.read())
+    supervisor_environment = source.read().split(b"\0")
+    supervisor_environment_readable = any(supervisor_environment)
 report = {
     "supervisor_args": supervisor_args,
     "supervisor_status": supervisor_status,
     "supervisor_environment_readable": supervisor_environment_readable,
-    "environment": {key: os.environ.get(key) for key in ("MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY", "WAYLAND_DISPLAY", "POLARIS_PRIVATE_SESSION", "POLARIS_SESSION_INSTANCE_ID")},
+    "private_settings_in_supervisor": any(item.startswith((b"WLR_", b"POLARIS_PRIVATE_SESSION=", b"POLARIS_SESSION_INSTANCE_ID=")) for item in supervisor_environment),
+    "environment_pipe_inherited": os.path.lexists("/proc/self/fd/6"),
+    "environment": {key: os.environ.get(key) for key in ("MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY", "WAYLAND_DISPLAY", "WLR_UNKNOWN", "POLARIS_PRIVATE_SESSION", "POLARIS_SESSION_INSTANCE_ID")},
     "leaked_high_fds": [name for name in os.listdir("/proc/self/fd") if int(name) >= 128 and os.path.exists("/proc/self/fd/" + name)],
     "identity_channel_inherited": os.path.exists("/proc/self/fd/5"),
 }
@@ -365,7 +372,7 @@ exit 0
   { std::ofstream script(fake_xdpyinfo); script << "#!/bin/sh\nexit 0\n"; }
   ASSERT_EQ(chmod(fake_xdpyinfo.c_str(), 0755), 0);
 
-  const std::vector<std::string> host_environment_names {"MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY", "WAYLAND_DISPLAY"};
+  const std::vector<std::string> host_environment_names {"MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY", "WAYLAND_DISPLAY", "WLR_UNKNOWN"};
   std::vector<std::optional<std::string>> original_environment;
   for (const auto &name : host_environment_names) {
     const auto value = getenv(name.c_str());
@@ -430,6 +437,8 @@ exit 0
     EXPECT_EQ(report.at("supervisor_args").at(1), "--internal-labwc-supervisor");
     EXPECT_TRUE(report.at("leaked_high_fds").empty());
     EXPECT_TRUE(report.at("supervisor_environment_readable").get<bool>());
+    EXPECT_FALSE(report.at("private_settings_in_supervisor").get<bool>());
+    EXPECT_FALSE(report.at("environment_pipe_inherited").get<bool>());
     for (const auto capability : {"CapInh", "CapPrm", "CapEff", "CapAmb"}) {
       EXPECT_EQ(std::stoull(report.at("supervisor_status").at(capability).get<std::string>(), nullptr, 16), 0u);
     }
@@ -1514,5 +1523,158 @@ TEST(CageDisplayRouterEnvironmentTests, AppsJsonNativeEnvironmentUpdatesShareThe
     ASSERT_TRUE(parsed);
     EXPECT_EQ(process_environment::get(key.c_str()), value);
   }
+}
+#endif
+
+#ifdef __linux__
+namespace {
+  const labwc_environment::settings_t headless_settings {
+    {"POLARIS_PRIVATE_SESSION", "1"},
+    {"POLARIS_SESSION_INSTANCE_ID", "test-42"},
+    {"WLR_NO_HARDWARE_CURSORS", "1"},
+    {"WLR_BACKENDS", "headless"},
+    {"WLR_RENDERER", "vulkan"},
+    {"WLR_HEADLESS_OUTPUTS", "1"},
+    {"WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128"},
+  };
+}
+
+TEST(LabwcEnvironmentTests, RoundTripsHeadlessAndWindowedSettings) {
+  auto settings = headless_settings;
+  auto payload = labwc_environment::serialize(settings);
+  ASSERT_TRUE(payload);
+  EXPECT_EQ(std::count(payload->begin(), payload->end(), '\0'), 7);
+  EXPECT_EQ(labwc_environment::parse(*payload), settings);
+  settings.erase("POLARIS_SESSION_INSTANCE_ID");
+  settings.erase("WLR_RENDER_DRM_DEVICE");
+  EXPECT_TRUE(labwc_environment::serialize(settings));
+  settings.erase("WLR_HEADLESS_OUTPUTS");
+  settings["WLR_BACKENDS"] = "wayland";
+  payload = labwc_environment::serialize(settings);
+  ASSERT_TRUE(payload);
+  EXPECT_EQ(labwc_environment::parse(*payload), settings);
+}
+
+TEST(LabwcEnvironmentTests, RejectsUnknownKeysAndMalformedRecords) {
+  const auto payload = labwc_environment::serialize(headless_settings);
+  ASSERT_TRUE(payload);
+  for (const auto record : {"GTK_MODULES=x", "GIO_EXTRA_MODULES=x", "LIBVA_DRIVERS_PATH=x",
+                            "VK_ICD_FILENAMES=x", "SPA_PLUGIN_DIR=x", "LD_PRELOAD=x", "WLR_UNKNOWN=1",
+                            "POLARIS_UNKNOWN=1", "WLR_BACKENDS=headless", "", "=1", "WLR_RENDERER"}) {
+    EXPECT_FALSE(labwc_environment::parse(*payload + record + '\0')) << record;
+  }
+  EXPECT_FALSE(labwc_environment::parse(""));
+  EXPECT_FALSE(labwc_environment::parse(payload->substr(0, payload->size() - 1)));
+  EXPECT_FALSE(labwc_environment::parse(*payload + "tail"));
+  EXPECT_FALSE(labwc_environment::receive(-1));
+}
+
+TEST(LabwcEnvironmentTests, RejectsInvalidValues) {
+  const auto payload = labwc_environment::serialize(headless_settings);
+  ASSERT_TRUE(payload);
+  for (const auto &[key, value] : std::multimap<std::string, std::string> {
+         {"POLARIS_PRIVATE_SESSION", "0"}, {"WLR_NO_HARDWARE_CURSORS", "yes"},
+         {"WLR_BACKENDS", "drm"}, {"WLR_RENDERER", "gles2"}, {"WLR_HEADLESS_OUTPUTS", "2"},
+         {"WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128/../card0"}, {"WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD"},
+         {"WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128\n"}, {"POLARIS_SESSION_INSTANCE_ID", ""},
+         {"POLARIS_SESSION_INSTANCE_ID", "a\nb"}, {"POLARIS_SESSION_INSTANCE_ID", "a=b"},
+         {"POLARIS_SESSION_INSTANCE_ID", std::string(129, 'a')}, {"POLARIS_SESSION_INSTANCE_ID", std::string("a\0b", 3)},
+       }) {
+    auto settings = headless_settings;
+    settings[key] = value;
+    EXPECT_FALSE(labwc_environment::serialize(settings)) << key;
+    auto bytes = *payload;
+    bytes.replace(bytes.find(key + "=") + key.size() + 1, headless_settings.at(key).size(), value);
+    EXPECT_FALSE(labwc_environment::parse(bytes)) << key;
+  }
+}
+
+TEST(LabwcEnvironmentTests, EnforcesByteLimitOnBothSides) {
+  auto settings = headless_settings;
+  const auto initial = labwc_environment::serialize(settings);
+  ASSERT_TRUE(initial);
+  settings["WLR_RENDER_DRM_DEVICE"].append(65536 - initial->size(), '0');
+  auto payload = labwc_environment::serialize(settings);
+  ASSERT_TRUE(payload);
+  ASSERT_EQ(payload->size(), 65536u);
+  EXPECT_EQ(labwc_environment::parse(*payload), settings);
+  settings["WLR_RENDER_DRM_DEVICE"] += '0';
+  EXPECT_FALSE(labwc_environment::serialize(settings));
+  payload->insert(payload->find("128"), 1, '0');
+  EXPECT_FALSE(labwc_environment::parse(*payload));
+  payload->append(128, 'x');
+  FILE *file = std::tmpfile();
+  ASSERT_NE(file, nullptr);
+  auto cleanup = util::fail_guard([&] { std::fclose(file); });
+  ASSERT_EQ(std::fwrite(payload->data(), 1, payload->size(), file), payload->size());
+  std::rewind(file);
+  EXPECT_FALSE(labwc_environment::receive(fileno(file)));
+  EXPECT_EQ(lseek(fileno(file), 0, SEEK_CUR), 65537);
+}
+
+TEST(LabwcEnvironmentTests, SupervisorExecutesCompositorWithPrivateSettings) {
+  using compositor_identity::unique_fd_t;
+  auto reader = labwc_environment::prepare_reader(headless_settings);
+  ASSERT_GE(reader.get(), 7);
+  int sockets[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets), 0);
+  unique_fd_t receiver {sockets[0]}, sender {sockets[1]};
+  unique_fd_t identity {fcntl(sender.get(), F_DUPFD_CLOEXEC, 7)};
+  ASSERT_TRUE(identity);
+
+  char path[] = "./labwc-test-XXXXXX";
+  unique_fd_t script {mkstemp(path)};
+  ASSERT_TRUE(script);
+  auto cleanup = util::fail_guard([&] { unlink(path); });
+  constexpr std::string_view program = R"PY(#!/usr/bin/python3 -I
+import os, sys
+assert sys.argv[1:4] == ["-C", "/", "-s"]
+assert os.environ["HOME"] == "/test"
+assert os.environ["POLARIS_PRIVATE_SESSION"] == "1"
+assert os.environ["POLARIS_SESSION_INSTANCE_ID"] == "test-42"
+assert os.environ["WLR_NO_HARDWARE_CURSORS"] == "1"
+assert os.environ["WLR_BACKENDS"] == "headless"
+assert os.environ["WLR_RENDERER"] == "vulkan"
+assert os.environ["WLR_HEADLESS_OUTPUTS"] == "1"
+assert os.environ["WLR_RENDER_DRM_DEVICE"] == "/dev/dri/renderD128"
+assert not os.path.lexists("/proc/self/fd/5")
+assert not os.path.lexists("/proc/self/fd/6")
+with open("/proc/self/status") as source:
+    status = dict(line.strip().split(":", 1) for line in source if ":" in line)
+for key in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+    assert int(status[key], 16) == 0
+assert int(status["NoNewPrivs"]) == int(sys.argv[4])
+print("Compositor settings verified, FD 5 and 6 closed, capabilities zero, NoNewPrivs", sys.argv[4])
+)PY";
+  ASSERT_EQ(write(script.get(), program.data(), program.size()), static_cast<ssize_t>(program.size()));
+  ASSERT_EQ(fchmod(script.get(), 0700), 0);
+  script = {};
+
+  posix_spawn_file_actions_t actions;
+  ASSERT_EQ(posix_spawn_file_actions_init(&actions), 0);
+  auto destroy = util::fail_guard([&] { posix_spawn_file_actions_destroy(&actions); });
+  ASSERT_EQ(posix_spawn_file_actions_adddup2(&actions, identity.get(), 5), 0);
+  ASSERT_EQ(posix_spawn_file_actions_adddup2(&actions, reader.get(), 6), 0);
+  ASSERT_EQ(posix_spawn_file_actions_addclosefrom_np(&actions, 7), 0);
+  const int inherited = prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0);
+  ASSERT_GE(inherited, 0);
+  std::string args[] {"polaris", "--internal-labwc-supervisor", std::filesystem::absolute(path).string(),
+                      "/", std::to_string(inherited), "--identity-fd=5"};
+  std::vector<char *> argv;
+  for (auto &arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  char home[] = "HOME=/test";
+  char *env[] {home, nullptr};
+  pid_t pid;
+  ASSERT_EQ(posix_spawn(&pid, "/proc/self/exe", &actions, nullptr, argv.data(), env), 0);
+  reader = {};
+  int status;
+  pid_t result;
+  do {
+    result = waitpid(pid, &status, 0);
+  } while (result < 0 && errno == EINTR);
+  ASSERT_EQ(result, pid);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 #endif

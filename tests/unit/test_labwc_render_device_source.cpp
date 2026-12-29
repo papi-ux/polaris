@@ -72,8 +72,11 @@ TEST(LabwcRenderDeviceSource, PinsWlrootsRenderDeviceToConfiguredAdapter) {
   // (which would make wlroots fail instead of falling back), and a node the
   // Polaris user cannot open (no render group) is exactly as fatal as a
   // missing one, so the check must be R_OK|W_OK rather than mere existence.
-  EXPECT_NE(source.find("/dev/dri/"), std::string::npos)
-    << "adapter_name must be validated as a /dev/dri device path";
+  EXPECT_NE(source.find("labwc_environment::valid(key, adapter)"), std::string::npos)
+    << "adapter_name must pass compositor environment validation";
+  const auto validator = read_source("src/platform/linux/labwc_environment.h");
+  EXPECT_NE(validator.find("/dev/dri/renderD"), std::string::npos)
+    << "the compositor must use a render node";
   EXPECT_NE(source.find("access(adapter.c_str(), R_OK | W_OK)"), std::string::npos)
     << "adapter_name must be checked for read/write access before being forced on wlroots";
 

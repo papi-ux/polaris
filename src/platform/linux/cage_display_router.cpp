@@ -22,6 +22,7 @@
 #include "compositor_identity_channel.h"
 #include "../../logging.h"
 #include "../../utility.h"
+#include "labwc_environment.h"
 #include "labwc_startup_diagnostics.h"
 #include "misc.h"
 #include "encoder_probe_identity.h"
@@ -501,7 +502,7 @@ namespace cage_display_router {
       // group membership) is exactly as fatal as a missing one, so the check
       // is R_OK|W_OK, not mere existence.
       const auto adapter = trimmed(config::video.adapter_name);
-      if (adapter.rfind("/dev/dri/", 0) == 0 && access(adapter.c_str(), R_OK | W_OK) == 0) {
+      if (labwc_environment::valid(key, adapter) && access(adapter.c_str(), R_OK | W_OK) == 0) {
         return adapter;
       }
       // No usable adapter_name: pin to the shared default-device choice instead
@@ -511,7 +512,7 @@ namespace cage_display_router {
       // #367: compositor on the APU, encoder on the dGPU, every frame through
       // a CPU copy).
       const auto fallback = platf::default_render_device();
-      if (!fallback.empty() && access(fallback.c_str(), R_OK | W_OK) == 0) {
+      if (labwc_environment::valid(key, fallback) && access(fallback.c_str(), R_OK | W_OK) == 0) {
         return fallback;
       }
       return {};
@@ -520,12 +521,9 @@ namespace cage_display_router {
     return {};
   }
 
-  static std::vector<std::string> labwc_process_environment(bool headless, const std::string &session_instance_id) {
-    auto environment = process_environment::snapshot();
-    for (const auto key : {"MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY"}) environment.erase(key);
-    if (headless) environment.erase("WAYLAND_DISPLAY");
-    if (session_instance_id.empty()) environment.erase("POLARIS_SESSION_INSTANCE_ID");
-    else environment["POLARIS_SESSION_INSTANCE_ID"] = session_instance_id;
+  static labwc_environment::settings_t labwc_process_environment(bool headless, const std::string &session_instance_id) {
+    labwc_environment::settings_t environment;
+    if (!session_instance_id.empty()) environment["POLARIS_SESSION_INSTANCE_ID"] = session_instance_id;
     environment["POLARIS_PRIVATE_SESSION"] = "1";
     const auto adapter = trimmed(config::video.adapter_name);
     for (std::string_view key : {
@@ -562,6 +560,14 @@ namespace cage_display_router {
                                  "pinning the private compositor to the default render device ["s + pinned + "] instead"s);
       }
     }
+    return environment;
+  }
+
+  static std::vector<std::string> supervisor_environment(bool headless) {
+    auto environment = process_environment::snapshot();
+    std::erase_if(environment, [](const auto &entry) { return labwc_environment::child_only(entry.first); });
+    for (const auto key : {"MANGOHUD", "MANGOHUD_DLSYM", "MANGOHUD_CONFIG", "DISPLAY"}) environment.erase(key);
+    if (headless) environment.erase("WAYLAND_DISPLAY");
     std::vector<std::string> result;
     result.reserve(environment.size());
     for (const auto &[key, value] : environment) result.push_back(key + "=" + value);
@@ -1265,7 +1271,7 @@ namespace cage_display_router {
     // Prepare every allocation, GPU lookup, environment value and diagnostic
     // command in the host. The spawned image enters the supervisor before any
     // host logging, config parsing or worker threads are initialized.
-    auto environment_storage = labwc_process_environment(headless, session_instance_id);
+    auto environment_storage = supervisor_environment(headless);
     std::vector<char *> environment;
     for (auto &entry : environment_storage) environment.push_back(entry.data());
     environment.push_back(nullptr);
@@ -1278,7 +1284,7 @@ namespace cage_display_router {
     bool identity_enabled = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, identity_sockets.data()) == 0 &&
                             compositor_identity::prepare_receiver(identity_sockets[0]);
     if (identity_enabled) {
-      identity_copy = fcntl(identity_sockets[1], F_DUPFD_CLOEXEC, 6);
+      identity_copy = fcntl(identity_sockets[1], F_DUPFD_CLOEXEC, labwc_environment::first_source_fd);
       identity_enabled = identity_copy >= 0;
     }
     compositor_identity::unique_fd_t identity_receiver {identity_enabled ? identity_sockets[0] : -1};
@@ -1291,10 +1297,9 @@ namespace cage_display_router {
     std::array<int, 2> diagnostic_copies {-1, -1};
     bool child_diagnostics_enabled = startup_diagnostics_enabled;
     if (child_diagnostics_enabled) {
-      // Reserve sources above every fixed child destination (3, 4 and the identity channel 5) to avoid
-      // dup2 cycles.
-      diagnostic_copies[0] = fcntl(startup_stderr_pipe[1], F_DUPFD_CLOEXEC, 6);
-      diagnostic_copies[1] = fcntl(startup_status_pipe[1], F_DUPFD_CLOEXEC, 6);
+      // Reserve sources above every fixed child destination to avoid dup2 cycles.
+      diagnostic_copies[0] = fcntl(startup_stderr_pipe[1], F_DUPFD_CLOEXEC, labwc_environment::first_source_fd);
+      diagnostic_copies[1] = fcntl(startup_status_pipe[1], F_DUPFD_CLOEXEC, labwc_environment::first_source_fd);
       child_diagnostics_enabled = diagnostic_copies[0] >= 0 && diagnostic_copies[1] >= 0;
     }
     auto close_copies = util::fail_guard([&] {
@@ -1315,7 +1320,8 @@ namespace cage_display_router {
 
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
-    int spawn_error = posix_spawn_file_actions_init(&actions);
+    auto environment_reader = labwc_environment::prepare_reader(labwc_process_environment(headless, session_instance_id));
+    int spawn_error = environment_reader ? posix_spawn_file_actions_init(&actions) : (errno ? errno : EIO);
     bool actions_ready = spawn_error == 0;
     if (!spawn_error) spawn_error = posix_spawnattr_init(&attributes);
     bool attributes_ready = spawn_error == 0;
@@ -1329,20 +1335,18 @@ namespace cage_display_router {
       if (child_diagnostics_enabled) {
         record_error(posix_spawn_file_actions_adddup2(&actions, diagnostic_copies[0], 3));
         record_error(posix_spawn_file_actions_adddup2(&actions, diagnostic_copies[1], 4));
-      } else if (identity_enabled) {
-        // closefrom(6) would leave unrelated low host descriptors at 3 and 4. Replace them with
-        // CLOEXEC placeholders that the exec then closes, so the supervisor starts with exactly
-        // 0-2 and 5, as it had 0-2 alone before.
-        record_error(posix_spawn_file_actions_addopen(&actions, 3, "/dev/null", O_RDONLY | O_CLOEXEC, 0));
-        record_error(posix_spawn_file_actions_addopen(&actions, 4, "/dev/null", O_RDONLY | O_CLOEXEC, 0));
+      } else {
+        record_error(posix_spawn_file_actions_addclose(&actions, 3));
+        record_error(posix_spawn_file_actions_addclose(&actions, 4));
       }
       if (identity_enabled) {
         record_error(posix_spawn_file_actions_adddup2(&actions, identity_copy, compositor_identity::k_channel_fd));
+      } else {
+        record_error(posix_spawn_file_actions_addclose(&actions, compositor_identity::k_channel_fd));
       }
-      // closefrom runs inside spawn, so concurrent host opens cannot leak a
-      // descriptor between a parent-side /proc enumeration and process creation.
-      record_error(posix_spawn_file_actions_addclosefrom_np(
-        &actions, identity_enabled ? compositor_identity::k_channel_fd + 1 : (child_diagnostics_enabled ? 5 : 3)));
+      record_error(posix_spawn_file_actions_adddup2(&actions, environment_reader.get(), labwc_environment::reader_fd));
+      // Close concurrent host opens as well as the remap sources.
+      record_error(posix_spawn_file_actions_addclosefrom_np(&actions, labwc_environment::first_source_fd));
       sigset_t empty, defaults;
       sigemptyset(&empty);
       sigemptyset(&defaults);
@@ -1353,6 +1357,7 @@ namespace cage_display_router {
     }
     pid_t pid = -1;
     if (!spawn_error) spawn_error = posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, argv.data(), environment.data());
+    environment_reader = {};
     for (auto &fd : diagnostic_copies) close_descriptor(fd);
     // The host keeps only the receiving end, so a supervisor that sends nothing reads as closed.
     close_descriptor(identity_copy);
