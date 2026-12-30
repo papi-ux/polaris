@@ -5,6 +5,10 @@ Every public Polaris release, newest first, with what changed in each.
 Older historical tags remain in the repository for continuity, but the current public product line
 starts at `v1.0.0`.
 
+## v1.5.0.2 - 2026-12-29
+
+- On Linux, Private Stream starts and resumes normally again when the DRM/KMS capture helper is on. It could fail with error 503, or open as a window on the PC and then refuse to resume.
+
 ## v1.5.0.1 - 2026-12-07
 
 - On Linux, the DRM/KMS capture helper starts without a tray icon. You can manage the host from the web console.

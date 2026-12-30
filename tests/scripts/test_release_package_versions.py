@@ -147,8 +147,26 @@ class ReleasePackageVersions(unittest.TestCase):
         stale_arch = self.check("v1.5.0.1", version="1.5.0.1", prerelease="false", label="")
         self.assertEqual(stale_arch.returncode, 1)
         self.assertEqual(stale_arch.stderr.count(" needs "), 3, stale_arch.stderr)
-        for tag, version in (("v1.5.0.1-beta.1", "1.5.0.1"), ("v1.5.0.2", "1.5.0.2")):
-            self.assertNotEqual(self.check(tag, version=version).returncode, 0)
+
+    def test_second_stable_fix_resets_arch_release(self):
+        self.assets(rpm="1.5.0.2", deb="1.5.0.2", pacman="1.5.0.2-1")
+        result = self.check("v1.5.0.2", version="1.5.0.2", prerelease="false", label="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 15, result.stdout)
+        for line in result.stdout.splitlines():
+            self.assertTrue(line.endswith(" 1.5.0.2" if ".deb:" in line else " 1.5.0.2-1"), line)
+
+        self.assets(rpm="1.5.0.2", deb="1.5.0.2", pacman="1.5.0.2-1", arch_pacman="1.5.0.2-2")
+        stale_arch = self.check("v1.5.0.2", version="1.5.0.2", prerelease="false", label="")
+        self.assertEqual(stale_arch.returncode, 1)
+        self.assertEqual(stale_arch.stderr.count(" needs "), 3, stale_arch.stderr)
+
+    def test_four_part_versions_are_limited_to_known_stable_tags(self):
+        for version, label in (("1.5.0.1", "beta.1"), ("1.5.0.2", "rc.1"), ("1.5.0.3", "")):
+            tag = f"v{version}-{label}" if label else f"v{version}"
+            result = self.check(tag, version=version, prerelease="true" if label else "false", label=label)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("the release version must be", result.stderr)
 
     def test_a_stable_release_refuses_prerelease_packages(self):
         self.assets(rpm="1.4.13~beta.3", deb="1.4.13~beta.3", pacman="1.4.13beta.3-1")

@@ -34,7 +34,7 @@ PACMAN = re.compile(r"\.pkg\.tar(\.[a-z0-9]+)?$")
 
 def expected_versions(tag, version, prerelease, label):
     """The RPM Version, DEB Version and pacman pkgver-pkgrel the tag calls for."""
-    stable_fix = (tag, version, prerelease, label) == ("v1.5.0.1", "1.5.0.1", "false", "")
+    stable_fix = version in ("1.5.0.1", "1.5.0.2") and prerelease == "false" and not label
     if not stable_fix and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError(f"the release version must be MAJOR.MINOR.PATCH, not {version!r}")
     if prerelease not in ("true", "false"):

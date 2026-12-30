@@ -46,10 +46,10 @@ describe('v1.5.0 release contract', () => {
   // a failed test, which is why they are pinned here where a local run sees them. They moved here
   // from the v1.4.13 contract when 1.4.14 opened, and followed the release when it was renumbered 1.5.0 at beta.2.
   it('pins the version every packaging surface agrees on', () => {
-    expect(read('CMakeLists.txt')).toContain('project(Polaris VERSION 1.5.0.1\n')
+    expect(read('CMakeLists.txt')).toContain('project(Polaris VERSION 1.5.0.2\n')
     expect(read('docs/benchmark-control-openapi.json')).toContain('"collector_version": "1.5.0"')
     expect(read('packaging/linux/SteamOS/namcap-reviewed-warnings.txt')).toContain(
-      'usr/bin/polaris-1.5.0.1',
+      'usr/bin/polaris-1.5.0.2',
     )
     expect(read('scripts/ci/build-steamos-package.sh')).toContain('EXPECTED_PKGVER="${BUILD_VERSION}${POLARIS_PRERELEASE_LABEL}-1"')
   })

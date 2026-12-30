@@ -72,9 +72,9 @@ describe('historical v1.3.13 release contract', () => {
     ]) {
       expect(pkgbuild).toContain(`'${library}'`)
     }
-    expect(workflow).toContain('ARCH_REPOSITORY_SNAPSHOT: 2026/08/19')
-    expect(workflow).toContain('ARCH_BOOST_PACKAGE_VERSION: 1.92.0-1')
-    expect(workflow).toContain('ARCH_BOOST_SHA256: 0d795c6401c8bfa16012ada7e2e7f34934fb268f9174470edac1b389056f79bb')
-    expect(workflow).toContain('ARCH_BOOST_LIBS_SHA256: 4b1392e578e46c1b23910d1c26956927d7e986d6afd5090be59045afb3c04f8d')
+    expect(workflow).toContain('ARCH_REPOSITORY_SNAPSHOT: 2026/12/24')
+    expect(workflow).toContain('ARCH_BOOST_PACKAGE_VERSION: 1.93.0-1')
+    expect(workflow).toContain('ARCH_BOOST_SHA256: 8ee1e13f9e47d11f304e4456e7907ca044924c9bc40e6b9501bc8edf6d5d1ae9')
+    expect(workflow).toContain('ARCH_BOOST_LIBS_SHA256: b74a29795b24591cad043a88c8a29edbb4c436a5a848f7c62a4b4c002df18ef6')
   })
 })

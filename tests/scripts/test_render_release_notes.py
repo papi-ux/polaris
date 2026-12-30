@@ -100,6 +100,12 @@ class RenderReleaseNotes(unittest.TestCase):
             prerelease = "true" if "-" in tag else "false"
         return run_renderer("--tag", tag, "--prerelease", prerelease, "--notes", notes)
 
+    def test_stable_fix_notes_are_unchanged(self):
+        notes = NOTES.with_name("v1.5.0.2.md")
+        result = self.render("v1.5.0.2", notes)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, notes.read_bytes())
+
     def test_a_stable_tag_publishes_the_notes_byte_for_byte(self):
         canonical = NOTES.read_bytes()
         result = self.render("v1.5.0")
@@ -176,7 +182,7 @@ class RenderReleaseNotes(unittest.TestCase):
 
     def test_an_unknown_tag_shape_is_refused(self):
         for tag in (
-            "1.5.0", "v1.5", "v1.5.0.2", "v1.5.0.1-beta.1", "v1.5.0-rc", "v1.5.0-rc.", "v1.5.0-rc.1.2", "v1.5.0rc.1",
+            "1.5.0", "v1.5", "v1.5.0.3", "v1.5.0.2-beta.1", "v1.5.0.1-beta.1", "v1.5.0-rc", "v1.5.0-rc.", "v1.5.0-rc.1.2", "v1.5.0rc.1",
             "v1.5.0-RC.1", "v1.5.0-alpha.1", "v1.5.0-rc-1", "v1.5.0 ", " v1.5.0", "v1.5.0-rc.1\n",
             "refs/tags/v1.5.0", "V1.5.0", "",
         ):
@@ -192,7 +198,7 @@ class RenderReleaseNotes(unittest.TestCase):
         workflow = re.compile(workflow_tag_pattern())
         for tag in (
             "v1.5.0", "v1.5.0-rc.1", "v1.5.0-rc.49", "v1.5.0-beta.2", "v10.20.30-rc.99",
-            "v1.5.0.1", "v1.5.0.2", "v1.5.0.1-rc.1",
+            "v1.5.0.1", "v1.5.0.2", "v1.5.0.3", "v1.5.0.2-rc.1", "v1.5.0.1-rc.1",
             "v1.5.0-rc", "v1.5.0-alpha.1", "v1.5.0-rc.1.2", "v1.5", "1.5.0", "v1.5.0-beta",
         ):
             with self.subTest(tag=tag):

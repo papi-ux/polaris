@@ -1360,7 +1360,7 @@ include("${join(process.cwd(), 'cmake/prep/special_package_configuration.cmake')
     // same version, or the package would say beta and the binary would report the release.
     for (const [path, pkgrel] of [
       ['packaging/linux/SteamOS/PKGBUILD', '1'],
-      ['packaging/linux/Arch/PKGBUILD', '2'],
+      ['packaging/linux/Arch/PKGBUILD', '1'],
     ]) {
       const pkgbuild = readSource(path)
       expect(pkgbuild).toContain(`pkgver=@PROJECT_VERSION@@POLARIS_SUB_VERSION@\npkgrel=${pkgrel}\n`)

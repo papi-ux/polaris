@@ -347,8 +347,8 @@ for required_source_command in (
     # A beta or rc tag is accepted, and only the numeric part of it has to equal the built version.
     # Its label travels to the package builds, which spell it so a prerelease sorts below its release.
     [
-        "if", "[[", "!", "$release_tag", "=~", "^v(1.5.0.1", "|", "[0-9]+.[0-9]+.[0-9]+(-(beta", "|", "rc).[0-9]+)?)$", "]]", ";", "then", ";",
-        "echo", "Expected a release tag (including Stable v1.5.0.1), got $release_tag", ">", "&", "2", ";",
+        "if", "[[", "!", "$release_tag", "=~", "^v(1.5.0.[12]", "|", "[0-9]+.[0-9]+.[0-9]+(-(beta", "|", "rc).[0-9]+)?)$", "]]", ";", "then", ";",
+        "echo", "Expected a release tag (including Stable v1.5.0.2), got $release_tag", ">", "&", "2", ";",
         "exit", "1", ";", "fi",
     ],
     ["release_version=${release_tag#v}"],
@@ -1152,13 +1152,13 @@ for context, script, blocks in (
     )),
     ("Arch package smoke", arch_smoke_script, (
         'release_version="$(grep -Pom1 \'^project\\(Polaris VERSION \\K[^ ]+\' CMakeLists.txt)"\n'
-        'expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-2"\n'
+        'expected_pkgver="${release_version}${POLARIS_PRERELEASE_LABEL}-1"\n'
         'if ! grep -Fqx "pkgver = ${expected_pkgver}" arch-pkgbuild/package-pkginfo.txt; then\n'
         '  echo "Arch package version mismatch: expected ${expected_pkgver}" >&2\n'
         '  exit 1\n'
         'fi\n'
-        'if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-2")" != "-1" ]; then\n'
-        '  echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-2, so an upgrade to that release would not replace it" >&2\n'
+        'if [ -n "$POLARIS_PRERELEASE_LABEL" ] && [ "$(vercmp "$expected_pkgver" "${release_version}-1")" != "-1" ]; then\n'
+        '  echo "Arch prerelease ${expected_pkgver} does not sort below ${release_version}-1, so an upgrade to that release would not replace it" >&2\n'
         '  exit 1\n'
         'fi\n'
         'kms_pkg_path="$(find arch-pkgbuild -maxdepth 1 -type f -name \'polaris-kms-[0-9]*-x86_64.pkg.tar.*\' | sort | head -n 1)"\n'

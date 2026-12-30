@@ -49,8 +49,10 @@ class StableReleaseNotesGate(unittest.TestCase):
         self.assertIn('v9.9.9.md:7: "the prerelease you are reading" sends the reader', result.stderr)
 
     def test_refuses_beta_wording_for_the_stable_fix(self):
-        result = self.run_gate(self.notes("Until 1.5.0.1 ships, use the beta."))
-        self.assertEqual(result.returncode, 1, result.stderr)
+        for version in ("1.5.0.1", "1.5.0.2"):
+            with self.subTest(version=version):
+                result = self.run_gate(self.notes(f"Until {version} ships, use the beta."))
+                self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_refuses_a_matched_nova_release(self):
         result = self.run_gate(self.notes(BETA_NOTES))
