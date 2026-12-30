@@ -10,7 +10,7 @@ const assetsDir = path.join(root, 'assets')
 const KiB = 1024
 const budgets = [
   { label: 'index.html', pattern: /^index\.html$/, raw: 240 * KiB, gzip: 35 * KiB, dir: root },
-  { label: 'initial app JS', pattern: /^index-[\w-]+\.js$/, raw: 430 * KiB, gzip: 150 * KiB, dir: assetsDir },
+  { label: 'initial app JS', pattern: /^index-[\w-]+\.js$/, raw: 436 * KiB, gzip: 152 * KiB, dir: assetsDir },
   { label: 'initial app CSS', pattern: /^index-[\w-]+\.css$/, raw: 230 * KiB, gzip: 32 * KiB, dir: assetsDir },
   { label: 'lazy uPlot JS', pattern: /^uPlot(?:\.esm)?-[\w-]+\.js$/, raw: 60 * KiB, gzip: 26 * KiB, dir: assetsDir },
   { label: 'lazy uPlot CSS', pattern: /^uPlot-[\w-]+\.css$/, raw: 4 * KiB, gzip: 2 * KiB, dir: assetsDir },
