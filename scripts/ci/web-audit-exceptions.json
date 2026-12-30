@@ -1,25 +1,3 @@
 {
-  "exceptions": [
-    {
-      "id": "GHSA-9qc3-h48f-7h96",
-      "package": "vue-i18n",
-      "added": "2026-12-07",
-      "review_by": "2026-12-31",
-      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
-    },
-    {
-      "id": "GHSA-9qc3-h48f-7h96",
-      "package": "@intlify/core-base",
-      "added": "2026-12-07",
-      "review_by": "2026-12-31",
-      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
-    },
-    {
-      "id": "GHSA-9qc3-h48f-7h96",
-      "package": "@intlify/shared",
-      "added": "2026-12-07",
-      "review_by": "2026-12-31",
-      "reason": "The web UI never reaches the vulnerable path: escapeParameter is off, rendering is client-only with no server-side rendering, messages come only from the bundled same-origin locale files, and no translated text is rendered with v-html."
-    }
-  ]
+  "exceptions": []
 }

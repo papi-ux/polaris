@@ -324,8 +324,9 @@ namespace {
                                 const char *path) {
     for (int which = 0; which < 4; ++which) {
       const auto [col, row] = source.centre_of(which);
-      const expected_ycbcr_t want {source.colours[which][0], source.colours[which][1],
-                                   source.colours[which][2]};
+      const expected_ycbcr_t want {static_cast<double>(source.colours[which][0]),
+                                   static_cast<double>(source.colours[which][1]),
+                                   static_cast<double>(source.colours[which][2])};
 
       EXPECT_NEAR(decoded.luma_at(col, row), want.y, 6.0)
         << path << ", quadrant " << which << " luma. Limited range would land sixteen high on black "
@@ -806,8 +807,9 @@ TEST(PyroWaveEncodeTests, AWiderSourceGetsBarsAboveAndBelowWithoutStretching) {
   for (int which = 0; which < 4; ++which) {
     const auto [col, row] = source.centre_of(which);
     const auto [out_col, out_row] = to_output(col, row);
-    const expected_ycbcr_t want {source.colours[which][0], source.colours[which][1],
-                                 source.colours[which][2]};
+    const expected_ycbcr_t want {static_cast<double>(source.colours[which][0]),
+                                 static_cast<double>(source.colours[which][1]),
+                                 static_cast<double>(source.colours[which][2])};
     EXPECT_NEAR(decoded.luma_at(out_col, out_row), want.y, 8.0)
       << "quadrant " << which << " should be at " << out_col << ',' << out_row;
     EXPECT_NEAR(decoded.chroma_v_at(out_col, out_row), want.v, 10.0) << "quadrant " << which << " Cr";
@@ -847,8 +849,9 @@ TEST(PyroWaveEncodeTests, ATallerSourceGetsBarsEitherSide) {
   for (int which = 0; which < 4; ++which) {
     const auto [col, row] = source.centre_of(which);
     const auto [out_col, out_row] = to_output(col, row);
-    const expected_ycbcr_t want {source.colours[which][0], source.colours[which][1],
-                                 source.colours[which][2]};
+    const expected_ycbcr_t want {static_cast<double>(source.colours[which][0]),
+                                 static_cast<double>(source.colours[which][1]),
+                                 static_cast<double>(source.colours[which][2])};
     EXPECT_NEAR(decoded.luma_at(out_col, out_row), want.y, 8.0)
       << "quadrant " << which << " should be at " << out_col << ',' << out_row;
   }
@@ -1123,8 +1126,9 @@ TEST(PyroWaveEncodeTests, AnImportedFrameThatNeedsBarsGetsThemOnTheGpu) {
     const auto [col, row] = picture.centre_of(which);
     const int out_col = col * width / picture.width;
     const int out_row = (row + top_bar) * height / padded_height;
-    const expected_ycbcr_t want {picture.colours[which][0], picture.colours[which][1],
-                                 picture.colours[which][2]};
+    const expected_ycbcr_t want {static_cast<double>(picture.colours[which][0]),
+                                 static_cast<double>(picture.colours[which][1]),
+                                 static_cast<double>(picture.colours[which][2])};
     EXPECT_NEAR(decoded.luma_at(out_col, out_row), want.y, 8.0)
       << "quadrant " << which << " should be at " << out_col << ',' << out_row;
   }
